@@ -88,9 +88,37 @@
   .plans { padding: 8px 12px 12px; border-top: 1px solid var(--line); color: var(--mute); font-size: 12px; }
   .plans b { color: var(--fg); font-weight: 600; }
 
-  .mapwrap { position: relative; min-height: 420px; }
-  #map { width: 100%; height: 100%; display: block; }
-  .kfeed { position: absolute; right: 10px; top: 46px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; pointer-events: none; max-width: 70%; }
+  .mapwrap { position: relative; height: clamp(460px, 64vh, 760px); background: #0b0f15; overflow: hidden; }
+  .mapwrap:fullscreen { height: 100vh; }
+  #view3d { position: absolute; inset: 0; }
+  #view3d canvas { display: block; width: 100%; height: 100%; outline: none; }
+  .radar { position: absolute; left: 10px; bottom: 10px; width: 250px; height: 165px; background: rgba(7,9,13,.82);
+           border: 1px solid var(--line2); border-radius: 3px; }
+  .radar.big { width: auto; right: 10px; top: 10px; height: auto; }
+  #map { width: 100%; height: 100%; display: block; cursor: pointer; }
+  .modes { display: flex; gap: 4px; flex-wrap: wrap; }
+  .btn { border: 1px solid var(--line2); background: var(--panel2); color: var(--mute); font: 700 12px var(--cond); letter-spacing: .12em;
+         text-transform: uppercase; padding: 5px 10px; border-radius: 2px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { color: var(--fg); }
+  .btn.on { color: #000; background: var(--accent); border-color: var(--accent); }
+  .ctrl { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .ctrl input[type=range] { flex: 1; min-width: 140px; accent-color: #d7ff3a; }
+  .ctrl .tm { font: 700 14px var(--cond); font-variant-numeric: tabular-nums; min-width: 92px; color: var(--mute); }
+  .ctrl .sep { width: 1px; height: 20px; background: var(--line2); margin: 0 2px; }
+  .hud { position: absolute; left: 12px; top: 10px; pointer-events: none; display: none; }
+  .hud b { display: block; font: 800 26px/1 var(--cond); text-transform: uppercase; letter-spacing: .04em; text-shadow: 0 2px 8px #000; }
+  .hud span { font: 600 12px var(--cond); color: var(--fg); letter-spacing: .14em; text-transform: uppercase; text-shadow: 0 1px 4px #000; }
+  .hud .hpb { width: 220px; height: 6px; background: rgba(255,255,255,.15); margin-top: 6px; }
+  .hud .hpb i { display: block; height: 100%; }
+  .xhair { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; pointer-events: none; display: none; }
+  .xhair::before, .xhair::after { content: ""; position: absolute; background: rgba(255,255,255,.85); }
+  .xhair::before { left: 8px; top: 0; width: 2px; height: 18px; } .xhair::after { top: 8px; left: 0; height: 2px; width: 18px; }
+  .keys { position: absolute; right: 10px; bottom: 10px; color: var(--mute); font-size: 11.5px; background: rgba(7,9,13,.7); padding: 6px 9px; border-radius: 3px; pointer-events: none; max-width: 330px; text-align: right; }
+  .keys kbd { font: 700 11px var(--cond); color: var(--fg); border: 1px solid var(--line2); border-radius: 2px; padding: 0 4px; }
+  .nogl { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: var(--mute); text-align: center; padding: 20px; }
+  .pl { cursor: pointer; } .pl:hover { background: #1b2230; }
+  .pl.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .kfeed { position: absolute; right: 10px; top: 12px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; pointer-events: none; max-width: 70%; }
   .kf { display: flex; align-items: center; gap: 7px; background: rgba(0,0,0,.78); padding: 4px 9px; border-radius: 2px; font: 700 15px var(--cond);
         letter-spacing: .03em; animation: slidein .25s ease-out; white-space: nowrap; }
   .kf .x { color: var(--mute); font-size: 13px; }
@@ -101,7 +129,7 @@
             text-align: center; border-top: 3px solid var(--tc, var(--accent)); display: none; }
   .banner b { display: block; font: 800 34px/1 var(--cond); text-transform: uppercase; letter-spacing: .05em; }
   .banner span { font: 600 13px var(--cond); color: var(--mute); letter-spacing: .18em; text-transform: uppercase; }
-  .legend { position: absolute; left: 12px; bottom: 10px; display: flex; gap: 14px; color: var(--mute); font-size: 11.5px; flex-wrap: wrap; }
+  .legend { position: absolute; left: 8px; top: 6px; display: flex; gap: 14px; color: var(--mute); font-size: 11.5px; flex-wrap: wrap; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
 
   /* ------------------------------------------------ Analyse */
@@ -158,6 +186,30 @@
     .stage { grid-template-columns: 1fr; }
     .kpis { margin-left: 0; }
   }
+  /* ------------------------------------------------ Abschnitte, Viewer, Archiv */
+  .sec { display: flex; align-items: center; gap: 12px; margin: 18px 0 10px; }
+  .sec h2 { margin: 0; font: 800 20px var(--cond); letter-spacing: .12em; text-transform: uppercase; }
+  .sec .tag { font: 700 12px var(--cond); letter-spacing: .14em; padding: 3px 8px; border-radius: 2px; background: var(--live); }
+  .sec .tag.rp { background: var(--accent); color: #000; }
+  .sec small { color: var(--mute); }
+  .sec .line { flex: 1; height: 1px; background: var(--line); }
+  .viewer .empty { padding: 60px 20px; text-align: center; color: var(--mute); }
+  .arch { display: grid; grid-template-columns: 1fr; gap: 12px; }
+  .arch .list { max-height: 330px; overflow: auto; }
+  .arch .head { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); z-index: 2; }
+  .arch .head .filters { border: 0; }
+  .rl { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); }
+  .filters { display: flex; gap: 4px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .rl { list-style: none; margin: 0; padding: 0; }
+  .rl li { padding: 9px 12px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); cursor: pointer; display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; }
+  .rl li:hover { background: var(--panel2); }
+  .rl li.on { background: var(--panel2); box-shadow: inset 3px 0 0 var(--accent); }
+  .rl b { font: 700 15px var(--cond); letter-spacing: .04em; text-transform: uppercase; }
+  .rl small { color: var(--mute); font-size: 11.5px; grid-column: 1 / -1; }
+  .rl .bd { display: flex; gap: 4px; justify-content: flex-end; align-items: center; }
+  .bdg { font: 700 10.5px var(--cond); letter-spacing: .12em; text-transform: uppercase; padding: 1px 6px; border-radius: 2px; background: var(--line2); color: var(--fg); }
+  .bdg.hl { background: var(--accent); color: #000; } .bdg.ft { background: var(--live); }
+
 </style>
 </head>
 <body>
@@ -182,28 +234,26 @@
     <p>Im Repo-Ordner starten: <code>python -m r6sim.train</code><br>dann <code>http://localhost:8765</code> öffnen.</p>
   </div>
 
-  <section class="score" id="scorebar">
-    <div class="team l"><div><div class="nm" id="t0-name">–</div><div class="meta"><span id="t0-rank">–</span> <span class="side" id="t0-side">ATK</span></div></div><div class="pts" id="t0-pts">0</div></div>
-    <div class="center">
-      <div class="clock" id="clock">3:00</div>
-      <div class="rinfo" id="rinfo">Runde – · –</div>
-      <div class="pips" id="pips"></div>
+
+  <div class="sec"><span class="tag">● Live</span><h2>Aus dem Training</h2><small>läuft durchgehend weiter, jede Featured-Runde wird live gezeigt</small><span class="line"></span></div>
+  <div id="v-live"></div>
+
+  <div class="sec"><span class="tag rp">Replays</span><h2>Runden anschauen</h2><small>Highlights, Featured-Runden und Stichproben aus dem Training</small><span class="line"></span></div>
+  <section class="arch">
+    <div class="panel list">
+      <div class="head"><div class="ph" style="border:0;flex:1"><h2>Rundenarchiv</h2><small id="arch-n">–</small></div>
+      <div class="filters" id="arch-f">
+        <button class="btn on" data-k="">Alle</button><button class="btn" data-k="highlight">Highlights</button>
+        <button class="btn" data-k="featured">Featured</button><button class="btn" data-k="sample">Stichproben</button>
+      </div>
+      <div class="filters"><select id="arch-map" aria-label="Map"><option value="">Alle Maps</option></select>
+        <select id="arch-rank" aria-label="Rang"><option value="">Alle Ränge</option></select></div></div>
+      <ul class="rl" id="arch-list"></ul>
     </div>
-    <div class="team r"><div><div class="nm" id="t1-name">–</div><div class="meta"><span class="side" id="t1-side">DEF</span> <span id="t1-rank">–</span></div></div><div class="pts" id="t1-pts">0</div></div>
+    <div id="v-replay"></div>
   </section>
 
-  <section class="stage">
-    <div class="panel" style="--tc:var(--a)"><div class="ph"><h2>Lineup</h2><small id="t0-short">–</small></div><div class="roster" id="roster0"></div><div class="plans" id="plan0"></div></div>
-    <div class="panel mapcol">
-      <div class="ph"><h2>Live-Minimap</h2><small id="mapinfo">–</small></div>
-      <div class="mapwrap" id="mapwrap"><canvas id="map"></canvas>
-        <div class="kfeed" id="kfeed"></div>
-        <div class="banner" id="banner"><b id="banner-t">–</b><span id="banner-s">–</span></div>
-        <div class="legend"><span><i style="background:var(--a)"></i><span id="lg0">Team A</span></span><span><i style="background:var(--b)"></i><span id="lg1">Team B</span></span><span><i style="background:transparent;border:2px solid var(--accent);border-radius:1px;transform:rotate(45deg)"></i>Defuser / Site</span></div>
-      </div>
-    </div>
-    <div class="panel" style="--tc:var(--b)"><div class="ph"><h2>Lineup</h2><small id="t1-short">–</small></div><div class="roster" id="roster1"></div><div class="plans" id="plan1"></div></div>
-  </section>
+  <div class="sec"><span class="tag rp">Training</span><h2>Lernfortschritt</h2><span class="line"></span></div>
 
   <section class="grid2">
     <div class="panel">
@@ -241,20 +291,373 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 const fmtT = s => { s = Math.max(0, Math.ceil(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const pct = v => v == null ? '–' : Math.round(v * 100) + ' %';
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-
-let S = null, F = null, fStart = 0, lastFid = null, rankOn = new Set(['copper','gold','diamond','champion']);
+const REASON = {eliminated: 'Gegner eliminiert', defused: 'Defuser entschärft', detonated: 'Defuser detoniert', time: 'Zeit abgelaufen'};
+const FLOOR_DE = {'-1': 'Keller', '0': 'EG', '1': 'OG', '2': 'Dach'};
+let S = null, rankOn = new Set(['copper','gold','diamond','champion']);
 let evalOn = new Set(['learned','base']);
+let createArena = null, activeViewer = null;
+const viewers = [];
 
-// ------------------------------------------------------------------ Daten
+// ================================================================== Viewer
+// Ein Viewer = Scoreboard + Lineups + 3D-Arena + Radar + Kill-Feed + Steuerung.
+// Live und Replay benutzen dieselbe Klasse.
+const TPL = `
+  <section class="score">
+    <div class="team l"><div><div class="nm" data-r="t0-name">–</div><div class="meta"><span data-r="t0-rank">–</span> <span class="side" data-r="t0-side">–</span></div></div><div class="pts" data-r="t0-pts">0</div></div>
+    <div class="center"><div class="clock" data-r="clock">3:00</div><div class="rinfo" data-r="rinfo">–</div><div class="pips" data-r="pips"></div></div>
+    <div class="team r"><div><div class="nm" data-r="t1-name">–</div><div class="meta"><span class="side" data-r="t1-side">–</span> <span data-r="t1-rank">–</span></div></div><div class="pts" data-r="t1-pts">0</div></div>
+  </section>
+  <section class="stage">
+    <div class="panel" style="--tc:var(--a)"><div class="ph"><h2>Lineup</h2><small data-r="t0-short">–</small></div><div class="roster" data-r="roster0"></div><div class="plans" data-r="plan0"></div></div>
+    <div class="panel mapcol">
+      <div class="ph"><h2 data-r="title">Arena 3D</h2>
+        <div class="modes" data-r="modes">
+          <button class="btn on" data-m="overview" title="Taste 1">Übersicht</button><button class="btn" data-m="follow" title="Taste 2">Verfolgen</button>
+          <button class="btn" data-m="pov" title="Taste 3">Ego-Sicht</button><button class="btn" data-m="free" title="Taste 4">Frei laufen</button>
+        </div></div>
+      <div class="mapwrap" data-r="wrap">
+        <div class="v3d" data-r="v3d" style="position:absolute;inset:0"></div>
+        <div class="nogl" data-r="nogl">3D-Ansicht konnte nicht geladen werden (keine Internetverbindung für three.js oder kein WebGL). Die 2D-Karte läuft weiter.</div>
+        <div class="hud" data-r="hud"><b data-r="hud-n">–</b><span data-r="hud-s">–</span><div class="hpb"><i data-r="hud-hp"></i></div></div>
+        <div class="xhair" data-r="xhair"></div>
+        <div class="radar" data-r="radar"><canvas data-r="map" title="Klick: Karte groß/klein"></canvas></div>
+        <div class="kfeed" data-r="kfeed"></div>
+        <div class="banner" data-r="banner"><b data-r="banner-t">–</b><span data-r="banner-s">–</span></div>
+        <div class="keys" data-r="keys"></div>
+        <div class="empty" data-r="empty" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center"></div>
+      </div>
+      <div class="ctrl">
+        <button class="btn" data-r="play" title="P / Leertaste">❚❚</button>
+        <span class="tm" data-r="tm">0:00 / 0:00</span>
+        <input type="range" data-r="scrub" min="0" max="1000" value="0" aria-label="Zeitleiste">
+        <select data-r="spd" aria-label="Tempo"><option value="0.5">0,5×</option><option value="1">1×</option><option value="2">2×</option><option value="4" selected>4×</option><option value="8">8×</option></select>
+        <button class="btn on" data-r="live">Live</button>
+        <span class="sep"></span><span class="modes" data-r="floors"></span><span class="sep"></span>
+        <button class="btn on" data-r="xray" title="Spieler durch Wände (X)">X-Ray</button>
+        <button class="btn" data-r="fs" title="Vollbild (F)">⛶</button>
+      </div>
+      <div class="hint" data-r="mapinfo" style="padding-top:8px">–</div>
+    </div>
+    <div class="panel" style="--tc:var(--b)"><div class="ph"><h2>Lineup</h2><small data-r="t1-short">–</small></div><div class="roster" data-r="roster1"></div><div class="plans" data-r="plan1"></div></div>
+  </section>`;
+
+class Viewer {
+  constructor(root, opts) {
+    this.root = root; this.opts = opts; root.className = 'viewer'; root.innerHTML = TPL;
+    this.r = {}; root.querySelectorAll('[data-r]').forEach(e => this.r[e.dataset.r] = e);
+    this.F = null; this.pending = null; this.arena = null;
+    this.clock = {t: 0, playing: true, speed: opts.live ? 4 : 2, live: !!opts.live, last: performance.now(), endedAt: 0};
+    this.sel = null; this.mode = 'overview'; this.xray = true; this.cut = null; this.autoCut = true;
+    this.shownEv = 0; this.lastFeedT = 0; this.geomKey = null; this.deadSince = 0;
+    this.cx = this.r.map.getContext('2d');
+    this.r.title.textContent = opts.live ? 'Live-Arena 3D' : 'Replay 3D';
+    this.r.spd.value = this.clock.speed;
+    if (!opts.live) this.r.live.style.display = 'none';
+    this.r.empty.innerHTML = opts.empty || '';
+    this.bind();
+    this.setMode('overview');
+    root.addEventListener('pointerenter', () => activeViewer = this);
+    root.addEventListener('pointerdown', () => activeViewer = this);
+    if (createArena) this.attach3D();
+    viewers.push(this);
+  }
+  attach3D() {
+    if (this.arena || !createArena) return;
+    try { this.arena = createArena(this.r.v3d, {onPick: id => this.select(id), onFloors: f => this.floors(f)}); }
+    catch (e) { console.warn(e); this.fail3D(); return; }
+    this.arena.setMode(this.mode);
+    if (this.F) this.arena.setReplay(this.F);
+  }
+  fail3D() { this.r.nogl.style.display = 'flex'; this.r.radar.classList.add('big'); this.geomKey = null; }
+  bind() {
+    const r = this.r;
+    r.modes.onclick = e => { const m = e.target.dataset && e.target.dataset.m; if (m) this.setMode(m); };
+    r.play.onclick = () => { this.clock.playing = !this.clock.playing; if (!this.clock.playing) this.clock.live = false; this.syncCtrl(); };
+    r.spd.onchange = e => { this.clock.speed = +e.target.value; };
+    r.scrub.oninput = e => { if (!this.F) return; this.clock.t = +e.target.value / 1000 * this.F.end; this.clock.live = false; this.syncCtrl(); };
+    r.live.onclick = () => { this.clock.live = true; this.clock.playing = true; this.clock.speed = 4; r.spd.value = 4; if (this.pending) this.load(this.pending); this.syncCtrl(); };
+    r.xray.onclick = () => { this.xray = !this.xray; this.syncCtrl(); };
+    r.fs.onclick = () => { document.fullscreenElement ? document.exitFullscreen() : r.wrap.requestFullscreen && r.wrap.requestFullscreen(); };
+    r.radar.onclick = () => { r.radar.classList.toggle('big'); this.geomKey = null; };
+    for (const i of [0, 1]) r['roster' + i].onclick = e => { const el = e.target.closest('.pl'); if (el) this.select(+el.dataset.id); };
+  }
+  load(f) {
+    const R = f.replay;
+    R.roomById = Object.fromEntries(R.rooms.map(x => [x.id, x]));
+    f.teamOfSide = {attack: f.atk_team, defend: 1 - f.atk_team};
+    f.end = R.frames[R.frames.length - 1].t;
+    this.F = f; this.pending = null; this.clock.t = 0; this.clock.endedAt = 0; this.geomKey = null;
+    this.r.kfeed.innerHTML = ''; this.shownEv = 0; this.lastFeedT = 0;
+    if (this.sel != null && !(this.sel in R.names)) this.sel = null;
+    this.r.empty.style.display = 'none';
+    if (this.arena) this.arena.setReplay(f);
+  }
+  offer(f) {   // Live: neue Featured-Runde vom Server
+    if (this.clock.live && (!this.F || this.clock.t >= this.F.end)) this.load(f); else this.pending = f;
+  }
+  floors(list) {
+    const box = this.r.floors;
+    box.innerHTML = [`<button class="btn on" data-f="auto" title="Beim Verfolgen automatisch die Etage des Spielers schneiden">Auto</button>`, `<button class="btn" data-f="">Alle</button>`]
+      .concat(list.map(f => `<button class="btn" data-f="${f}" title="Etagen darüber ausblenden">${FLOOR_DE[f] || 'E' + f}</button>`)).join('');
+    box.onclick = e => {
+      const d = e.target.dataset; if (!d || d.f === undefined) return;
+      this.autoCut = d.f === 'auto'; this.cut = d.f === '' || d.f === 'auto' ? null : +d.f;
+      for (const b of box.children) b.classList.toggle('on', b === e.target);
+    };
+  }
+  setMode(m) {
+    this.mode = m;
+    for (const b of this.r.modes.children) b.classList.toggle('on', b.dataset.m === m);
+    if ((m === 'follow' || m === 'pov') && this.sel == null && this.F) this.sel = this.pickDefault();
+    if (this.arena) this.arena.setMode(m);
+    this.r.xhair.style.display = m === 'pov' || m === 'free' ? 'block' : 'none';
+    const k = {
+      overview: '<kbd>Ziehen</kbd> drehen · <kbd>Rechts</kbd> verschieben · <kbd>Rad</kbd> zoomen · Spieler anklicken',
+      follow: '<kbd>Ziehen</kbd> drehen · <kbd>Rad</kbd> Abstand · <kbd>N</kbd>/<kbd>B</kbd> Spieler wechseln',
+      pov: 'Blick des Bots · <kbd>Ziehen</kbd> umschauen · <kbd>N</kbd>/<kbd>B</kbd> Spieler wechseln',
+      free: '<kbd>Klick</kbd> Maus fangen · <kbd>WASD</kbd> laufen · <kbd>Leertaste</kbd>/<kbd>C</kbd> hoch/runter · <kbd>Shift</kbd> schnell · <kbd>Esc</kbd> los',
+    }[m];
+    this.r.keys.innerHTML = k + '<br><kbd>1–4</kbd> Ansicht · <kbd>P</kbd> Pause · <kbd>←/→</kbd> ±5 s · <kbd>X</kbd> X-Ray · <kbd>F</kbd> Vollbild';
+  }
+  frameAt(t) {
+    const fr = this.F.replay.frames;
+    let i = Math.min(fr.length - 1, Math.max(0, Math.floor(t / 0.5)));
+    while (i < fr.length - 1 && fr[i + 1].t <= t) i++;
+    while (i > 0 && fr[i].t > t) i--;
+    const a = fr[i], b = fr[Math.min(i + 1, fr.length - 1)];
+    return {a, b, k: b.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t))) : 0};
+  }
+  pickDefault() {
+    const alive = this.frameAt(this.clock.t).b.agents.filter(a => a[7]);
+    return (alive.find(a => a[8]) || alive[0] || this.F.replay.frames[0].agents[0])[0];
+  }
+  select(id) { this.sel = id; this.deadSince = 0; if (this.mode === 'overview') this.setMode('follow'); }
+  cycle(dir = 1, sameTeam = false) {
+    if (!this.F) return;
+    const ags = this.frameAt(this.clock.t).b.agents;
+    const me = ags.find(a => a[0] === this.sel);
+    const alive = ags.filter(a => a[7] && (!sameTeam || !me || a[1] === me[1])).map(a => a[0]);
+    if (!alive.length) return;
+    const i = alive.indexOf(this.sel);
+    this.sel = alive[(i + dir + alive.length) % alive.length]; this.deadSince = 0;
+  }
+  key(e) {
+    if (this.mode === 'free' && ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'KeyC', 'ShiftLeft', 'ShiftRight'].includes(e.code)) return;
+    if (e.key >= '1' && e.key <= '4') this.setMode(['overview', 'follow', 'pov', 'free'][+e.key - 1]);
+    else if (e.code === 'KeyP' || e.code === 'Space') { e.preventDefault(); this.r.play.click(); }
+    else if (e.code === 'KeyN') this.cycle(1);
+    else if (e.code === 'KeyB') this.cycle(-1);
+    else if (e.code === 'KeyX') this.r.xray.click();
+    else if (e.code === 'KeyF') this.r.fs.click();
+    else if ((e.code === 'ArrowRight' || e.code === 'ArrowLeft') && this.F) {
+      this.clock.t = Math.max(0, Math.min(this.F.end, this.clock.t + (e.code === 'ArrowRight' ? 5 : -5))); this.clock.live = false;
+    }
+  }
+  syncCtrl() {
+    const r = this.r;
+    r.play.textContent = this.clock.playing ? '❚❚' : '▶';
+    r.live.classList.toggle('on', this.clock.live);
+    r.live.textContent = this.pending && !this.clock.live ? 'Live •' : 'Live';
+    r.xray.classList.toggle('on', this.xray);
+  }
+  tick(now) {
+    const r = this.r, c = this.clock;
+    const dt = Math.min(0.1, (now - c.last) / 1000); c.last = now;
+    if (!this.F) { this.drawEmpty(); if (this.arena) this.arena.render(null); return; }
+    if (c.playing) c.t = Math.min(this.F.end, c.t + dt * c.speed);
+    const t = c.t, F = this.F, R = F.replay, ser = F.series_after, tA = F.atk_team;
+    const done = t >= F.end;
+    if (done && !c.endedAt) c.endedAt = now;
+    if (!done) c.endedAt = 0;
+    if (done && c.live && this.pending && now - c.endedAt > 4000) { this.load(this.pending); return; }
+    if (document.activeElement !== r.scrub) r.scrub.value = Math.round(t / F.end * 1000);
+    r.tm.textContent = fmtT(t) + ' / ' + fmtT(F.end);
+    this.syncCtrl();
+    for (const i of [0, 1]) {
+      let pts = ser.teams[i].score;
+      if (!done && F.winner_team === i) pts--;
+      r['t' + i + '-pts'].textContent = pts;
+      r['t' + i + '-name'].textContent = ser.teams[i].name;
+      r['t' + i + '-rank'].textContent = RANK_DE[ser.teams[i].rank] || ser.teams[i].rank;
+      r['t' + i + '-short'].textContent = RANK_DE[ser.teams[i].rank] || '';
+      const sd = r['t' + i + '-side']; sd.textContent = i === tA ? 'Angriff' : 'Verteidigung'; sd.className = 'side ' + (i === tA ? 'atk' : 'def');
+    }
+    const hist = ser.history.slice(0, done ? undefined : -1);
+    r.pips.innerHTML = hist.map(h => `<i class="${h.winner === 0 ? 'a' : 'b'}"></i>`).join('');
+    const plant = R.events.find(e => e.type === 'plant' && e.t <= t);
+    if (plant) { r.clock.textContent = fmtT(45 - (t - plant.t)); r.clock.className = 'clock fuse'; }
+    else { r.clock.textContent = fmtT(180 - t); r.clock.className = 'clock'; }
+    r.rinfo.textContent = `${this.opts.live ? 'Runde ' + F.round : 'Trainingsrunde #' + F.round.toLocaleString('de-DE')} · ${R.map} · ${R.site}`;
+    r.mapinfo.textContent = `${R.map} · Ziel: ${R.site} · Angriff: ${R.plans.attack} · Verteidigung: ${R.plans.defend}`;
+    const {a, b, k} = this.frameAt(t);
+    // Verfolgter Spieler tot: nach 2 s zum nächsten lebenden Teamkollegen
+    if ((this.mode === 'follow' || this.mode === 'pov') && this.sel != null) {
+      const me = b.agents.find(x => x[0] === this.sel);
+      if (me && !me[7]) { if (!this.deadSince) this.deadSince = now; else if (now - this.deadSince > 2000) this.cycle(1, true); }
+    }
+    let cut = this.cut;
+    if (this.autoCut && (this.mode === 'follow' || this.mode === 'pov') && this.sel != null) {
+      const me = b.agents.find(x => x[0] === this.sel); if (me) cut = me[4];
+    }
+    this.drawMap(R, a, b, k, plant);
+    if (this.arena) this.arena.render({a, b, k, t, plant, sel: this.sel, xray: this.xray, cut});
+    this.renderHud(R, b, tA);
+    this.renderRoster(R, b, tA);
+    this.renderFeed(R, t);
+    r['plan' + tA].innerHTML = `Plan: <b>${esc(R.plans.attack)}</b>`;
+    r['plan' + (1 - tA)].innerHTML = `Plan: <b>${esc(R.plans.defend)}</b>`;
+    if (done) {
+      const w = ser.teams[F.winner_team];
+      r.banner.style.display = 'block'; r.banner.style.setProperty('--tc', TEAM_COL[F.winner_team]);
+      r['banner-t'].textContent = w.name + ' gewinnt';
+      r['banner-s'].textContent = (REASON[R.reason] || R.reason) + (ser.winner != null ? ` · ${ser.teams[ser.winner].name} gewinnt die Serie` : '');
+    } else r.banner.style.display = 'none';
+  }
+  renderHud(R, fr, tA) {
+    const r = this.r, show = (this.mode === 'follow' || this.mode === 'pov') && this.sel != null;
+    r.hud.style.display = show ? 'block' : 'none';
+    if (!show) return;
+    const ag = fr.agents.find(a => a[0] === this.sel); if (!ag) return;
+    const ti = ag[1] === 'attack' ? tA : 1 - tA;
+    r['hud-n'].textContent = R.names[this.sel]; r['hud-n'].style.color = TEAM_COL[ti];
+    r['hud-s'].textContent = `${ag[1] === 'attack' ? 'Angriff' : 'Verteidigung'} · ${(R.roomById[ag[5]] || {}).name || ''}${ag[7] ? (ag[9] ? ' · ' + ag[9] : '') : ' · ausgeschaltet'}`;
+    r['hud-hp'].style.width = ag[6] + '%'; r['hud-hp'].style.background = TEAM_COL[ti];
+  }
+  renderRoster(R, fr, tA) {
+    const teams = [[], []], kills = {};
+    for (const e of R.events) if (e.type === 'kill' && e.t <= fr.t) kills[e.by] = (kills[e.by] || 0) + 1;
+    for (const [id, team, , , , room, hp, alive, def, note] of fr.agents) {
+      teams[team === 'attack' ? tA : 1 - tA].push({id, hp, alive, def, note, room, name: R.names[id], k: kills[id] || 0});
+    }
+    for (const i of [0, 1]) {
+      const html = teams[i].map(p => `
+        <div class="pl ${p.alive ? '' : 'dead'} ${p.id === this.sel ? 'sel' : ''}" data-id="${p.id}" style="--tc:${TEAM_COL[i]}" title="Anklicken: verfolgen">
+          <div class="n">${esc(p.name)} ${p.def ? '<span class="def" title="trägt Defuser"></span>' : ''}</div>
+          <div class="k">${p.k}<small>K</small></div>
+          <div class="hp"><i style="width:${p.hp}%"></i></div>
+          <div class="note">${p.alive ? esc((R.roomById[p.room] || {}).name || '') + (p.note ? ' · ' + esc(p.note) : '') : 'ausgeschaltet'}</div>
+        </div>`).join('');
+      if (this.r['roster' + i]._h !== html) { this.r['roster' + i].innerHTML = html; this.r['roster' + i]._h = html; }
+    }
+  }
+  renderFeed(R, t) {
+    if (t < this.lastFeedT) { this.r.kfeed.innerHTML = ''; this.shownEv = 0; }
+    this.lastFeedT = t;
+    const evs = R.events.filter(e => ['kill', 'plant', 'defuse', 'breach', 'gadget'].includes(e.type) && e.t <= t);
+    if (evs.length === this.shownEv) return;
+    const box = this.r.kfeed, F = this.F;
+    const team = id => (id >= 5 ? F.teamOfSide.attack : F.teamOfSide.defend);
+    const nm = id => `<span style="color:${TEAM_COL[team(id)]}">${esc(R.names[id])}</span>`;
+    for (const e of evs.slice(this.shownEv)) {
+      const d = document.createElement('div');
+      if (e.type === 'kill') { d.className = 'kf' + (e.hs ? ' hs' : ''); d.innerHTML = `${nm(e.by)}<span class="x">${e.hs ? '◎ HS' : '✕'}</span>${nm(e.victim)}`; }
+      else if (e.type === 'plant') { d.className = 'kf obj'; d.textContent = `${R.names[e.by]} plantet den Defuser`; }
+      else if (e.type === 'defuse') { d.className = 'kf obj'; d.textContent = `${R.names[e.by]} entschärft`; }
+      else if (e.type === 'gadget') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">${esc(e.gadget)}</span>`; }
+      else { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">öffnet Wand</span>`; }
+      box.prepend(d);
+    }
+    while (box.children.length > 6) box.lastChild.remove();
+    this.shownEv = evs.length;
+  }
+  // ---------------------------------------------------------------- Radar (2D)
+  sizeCanvas() {
+    const w = this.r.radar.clientWidth, h = this.r.radar.clientHeight, cv = this.r.map;
+    const dpr = window.devicePixelRatio || 1;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = w * dpr; cv.height = h * dpr; }
+    this.cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.cx.clearRect(0, 0, w, h);
+    return [w, h];
+  }
+  geometry(R, w, h) {
+    const key = R.map + w + 'x' + h;
+    if (this.geomKey === key) return this.G;
+    const floors = [...new Set(R.rooms.map(r => r.floor))].sort((a, b) => a - b);
+    const X0 = Math.min(...R.rooms.map(r => r.x)), X1 = Math.max(...R.rooms.map(r => r.x));
+    const Y0 = Math.min(...R.rooms.map(r => r.y)), Y1 = Math.max(...R.rooms.map(r => r.y));
+    const pad = 10, head = 18, n = floors.length;
+    const spanX = Math.max(X1 - X0, 1), spanY = Math.max(Y1 - Y0, 1);
+    let best = null;
+    for (let rows = 1; rows <= n; rows++) {
+      const cols = Math.ceil(n / rows);
+      const pw = (w - pad * (cols + 1)) / cols, ph = (h - 6 - rows * (head + pad)) / rows;
+      const sc = Math.min(pw / (spanX + 8), ph / (spanY + 6));
+      if (!best || sc > best.s) best = {rows, cols, pw, ph, s: sc};
+    }
+    const {cols, pw, ph, s} = best;
+    const ox = (pw - spanX * s) / 2, oy = (ph - spanY * s) / 2;
+    const cell = c => [pad + (c % cols) * (pw + pad), 4 + head + Math.floor(c / cols) * (ph + head + pad)];
+    this.G = {floors, pw, ph, cell, bw: Math.max(14, Math.min(58, s * 7)), pos: (f, x, y) => {
+      const [x0, y0] = cell(floors.indexOf(f));
+      return [x0 + ox + (x - X0) * s, y0 + oy + (y - Y0) * s];
+    }};
+    this.geomKey = key; return this.G;
+  }
+  drawEmpty() { this.sizeCanvas(); }
+  drawMap(R, fa, fb, k, plant) {
+    const cx = this.cx, [w, h] = this.sizeCanvas(), g = this.geometry(R, w, h);
+    g.floors.forEach((f, c) => {
+      const [x, y] = g.cell(c);
+      cx.fillStyle = 'rgba(255,255,255,.025)'; cx.fillRect(x - 4, y - 14, g.pw + 8, g.ph + 18);
+      cx.fillStyle = '#8b96a8'; cx.font = '700 11px ' + css('--cond');
+      cx.fillText((FLOOR_DE[f] || 'Etage ' + f).toUpperCase(), x, y - 3);
+    });
+    const rooms = R.roomById;
+    cx.lineWidth = 1.5;
+    for (const l of R.links) {
+      const a = rooms[l.a], b = rooms[l.b];
+      if (a.floor !== b.floor || l.kind.includes('wall')) continue;
+      const [x1, y1] = g.pos(a.floor, a.x, a.y), [x2, y2] = g.pos(b.floor, b.x, b.y);
+      cx.strokeStyle = 'rgba(150,170,200,.22)'; cx.beginPath(); cx.moveTo(x1, y1); cx.lineTo(x2, y2); cx.stroke();
+    }
+    const site = new Set(R.site_rooms || []);
+    for (const r of R.rooms) {
+      const [x, y] = g.pos(r.floor, r.x, r.y);
+      const bw = g.bw, bh = bw * .55;
+      cx.fillStyle = r.outside ? 'rgba(80,110,90,.15)' : site.has(r.id) ? 'rgba(215,255,58,.16)' : 'rgba(150,170,200,.08)';
+      cx.strokeStyle = site.has(r.id) ? 'rgba(215,255,58,.7)' : 'rgba(150,170,200,.18)';
+      cx.fillRect(x - bw / 2, y - bh / 2, bw, bh); cx.strokeRect(x - bw / 2, y - bh / 2, bw, bh);
+    }
+    const B = Object.fromEntries(fb.agents.map(a => [a[0], a]));
+    for (const ag of fa.agents) {
+      const nb = B[ag[0]]; let x = ag[2] + (nb[2] - ag[2]) * k, y = ag[3] + (nb[3] - ag[3]) * k, f = nb[4];
+      if (ag[4] !== nb[4] && k < .5) { f = ag[4]; x = ag[2]; y = ag[3]; }
+      const [px, py] = g.pos(f, x, y), ti = ag[1] === 'attack' ? this.F.atk_team : 1 - this.F.atk_team;
+      if (!nb[7]) { cx.strokeStyle = TEAM_COL[ti]; cx.globalAlpha = .45; cx.beginPath(); cx.moveTo(px - 3, py - 3); cx.lineTo(px + 3, py + 3); cx.moveTo(px + 3, py - 3); cx.lineTo(px - 3, py + 3); cx.stroke(); cx.globalAlpha = 1; continue; }
+      cx.fillStyle = TEAM_COL[ti]; cx.beginPath(); cx.arc(px, py, 4.5, 0, 7); cx.fill();
+      if (ag[0] === this.sel) { cx.strokeStyle = '#d7ff3a'; cx.lineWidth = 2; cx.beginPath(); cx.arc(px, py, 7.5, 0, 7); cx.stroke(); cx.lineWidth = 1.5; }
+      else if (nb[8]) { cx.strokeStyle = '#fff'; cx.beginPath(); cx.arc(px, py, 6.5, 0, 7); cx.stroke(); }
+    }
+    if (plant) {
+      const r = rooms[plant.room], [x, y] = g.pos(r.floor, r.x, r.y);
+      cx.strokeStyle = '#ff3b4f'; cx.lineWidth = 2; cx.beginPath(); cx.arc(x, y, 9 + 3 * Math.sin(performance.now() / 200), 0, 7); cx.stroke();
+    }
+  }
+}
+
+window.addEventListener('keydown', e => {
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  (activeViewer || live).key(e);
+});
+function loop(now) { requestAnimationFrame(loop); for (const v of viewers) v.tick(now); }
+
+const live = new Viewer($('v-live'), {live: true, empty: 'Warte auf die erste Featured-Runde …'});
+const replay = new Viewer($('v-replay'), {live: false, empty: 'Links eine Runde auswählen, um sie als Replay anzuschauen.'});
+activeViewer = live;
+requestAnimationFrame(loop);
+window.arenaReady = fn => { createArena = fn; viewers.forEach(v => v.attach3D()); };
+window.arenaFail = () => viewers.forEach(v => v.fail3D());
+
+// ================================================================== Daten
+let lastFid = null;
 async function poll() {
   try {
-    const r = await fetch('/api/state', {cache: 'no-store'});
-    S = await r.json();
+    S = await (await fetch('/api/state', {cache: 'no-store'})).json();
     $('live').className = 'live'; $('live').querySelector('span').textContent = 'Live';
     $('offline').style.display = 'none';
     if (S.featured_id && S.featured_id !== lastFid) {
       const f = await (await fetch('/api/featured', {cache: 'no-store'})).json();
-      if (f.id) { F = prepFeatured(f); lastFid = f.id; fStart = performance.now(); $('kfeed').innerHTML = ''; shownEv = 0; }
+      if (f.id) { lastFid = f.id; live.offer(f); }
     }
     renderStats();
   } catch (e) {
@@ -264,214 +667,44 @@ async function poll() {
 }
 setInterval(poll, 1500); poll();
 
-function prepFeatured(f) {
-  const R = f.replay;
-  R.roomById = Object.fromEntries(R.rooms.map(r => [r.id, r]));
-  f.teamOfSide = {attack: f.atk_team, defend: 1 - f.atk_team};
-  f.end = R.frames[R.frames.length - 1].t;
-  return f;
+// ================================================================== Rundenarchiv
+let archive = [], archKind = '', archSel = null;
+async function pollArchive() {
+  try { archive = await (await fetch('/api/rounds', {cache: 'no-store'})).json(); renderArchive(); } catch (e) {}
 }
-
-// ------------------------------------------------------------------ Featured-Wiedergabe
-let shownEv = 0;
-function frameAt(t) {
-  const fr = F.replay.frames;
-  let i = Math.min(fr.length - 1, Math.max(0, Math.floor(t / 0.5)));
-  while (i < fr.length - 1 && fr[i + 1].t <= t) i++;
-  while (i > 0 && fr[i].t > t) i--;
-  const a = fr[i], b = fr[Math.min(i + 1, fr.length - 1)];
-  const k = b.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t))) : 0;
-  return {a, b, k};
+setInterval(pollArchive, 4000); pollArchive();
+$('arch-f').onclick = e => {
+  if (e.target.dataset.k === undefined) return;
+  archKind = e.target.dataset.k;
+  for (const b of $('arch-f').children) b.classList.toggle('on', b === e.target);
+  renderArchive();
+};
+$('arch-map').onchange = $('arch-rank').onchange = () => renderArchive();
+Object.entries(RANK_DE).forEach(([k, v]) => $('arch-rank').add(new Option(v, k)));
+function renderArchive() {
+  const ms = $('arch-map'); const known = new Set([...ms.options].map(o => o.value));
+  for (const m of new Set(archive.map(a => a.map))) if (!known.has(m)) ms.add(new Option(m, m));
+  const map = ms.value, rank = $('arch-rank').value;
+  const list = archive.filter(a => (!archKind || a.kind === archKind) && (!map || a.map === map) && (!rank || a.atk === rank || a.def === rank));
+  $('arch-n').textContent = `${list.length} von ${archive.length} Runden`;
+  const ago = s => { const d = Math.max(0, Date.now() / 1000 - s); return d < 60 ? 'gerade eben' : d < 3600 ? `vor ${Math.floor(d / 60)} min` : `vor ${Math.floor(d / 3600)} h`; };
+  const html = list.slice(0, 200).map(a => `<li data-id="${esc(a.id)}" class="${a.id === archSel ? 'on' : ''}">
+      <b>${esc(a.title)}</b>
+      <span class="bd">${a.kind === 'featured' ? '<span class="bdg ft">Featured</span>' : ''}${a.tags.map(t => `<span class="bdg hl">${esc(t)}</span>`).join('')}</span>
+      <small>#${a.n.toLocaleString('de-DE')} · ${esc(a.map)} · ${a.winner === 'attack' ? 'Angriff' : 'Verteidigung'} gewinnt (${REASON[a.reason] || a.reason}) · ${a.kills} Kills · ${fmtT(a.duration)} · ${ago(a.wall)}</small>
+      <small>Pläne: ${esc(a.plan_atk)} gegen ${esc(a.plan_def)}</small></li>`).join('');
+  if ($('arch-list')._h !== html) { $('arch-list').innerHTML = html || '<li><small>Noch keine Runden in dieser Auswahl.</small></li>'; $('arch-list')._h = html; }
 }
-function tick() {
-  requestAnimationFrame(tick);
-  if (!F) { drawEmpty(); return; }
-  const t = Math.min(F.end, (performance.now() - fStart) / 1000 * F.speed);
-  const done = t >= F.end;
-  const R = F.replay, ser = F.series_after;
-  const tA = F.atk_team;
-  // Punktestand: vor Rundenende noch ohne diese Runde
-  for (const i of [0, 1]) {
-    let pts = ser.teams[i].score;
-    if (!done && F.winner_team === i) pts--;
-    $('t' + i + '-pts').textContent = pts;
-    $('t' + i + '-name').textContent = ser.teams[i].name;
-    $('t' + i + '-rank').textContent = RANK_DE[ser.teams[i].rank] || ser.teams[i].rank;
-    $('t' + i + '-short').textContent = ser.teams[i].name + ' · ' + (RANK_DE[ser.teams[i].rank] || '');
-    $('lg' + i).textContent = ser.teams[i].name;
-    const sd = $('t' + i + '-side'); sd.textContent = i === tA ? 'Angriff' : 'Verteidigung'; sd.className = 'side ' + (i === tA ? 'atk' : 'def');
-  }
-  const hist = ser.history.slice(0, done ? undefined : -1);
-  $('pips').innerHTML = hist.map(h => `<i class="${h.winner === 0 ? 'a' : 'b'}" title="Runde ${h.round}"></i>`).join('');
-  const plant = R.events.find(e => e.type === 'plant' && e.t <= t);
-  const clock = $('clock');
-  if (plant) { clock.textContent = fmtT(45 - (t - plant.t)); clock.className = 'clock fuse'; }
-  else { clock.textContent = fmtT(180 - t); clock.className = 'clock'; }
-  $('rinfo').textContent = `Runde ${F.round} · ${R.map} · ${R.site}`;
-  $('mapinfo').textContent = `${R.map} · Ziel: ${R.site} · ${F.speed}× Tempo`;
-
-  const {a, b, k} = frameAt(t);
-  drawMap(R, a, b, k, plant);
-  renderRoster(R, b, tA);
-  renderFeed(R, t);
-  $('plan' + tA).innerHTML = `Gelernter Plan: <b>${esc(R.plans.attack)}</b>`;
-  $('plan' + (1 - tA)).innerHTML = `Gelernter Plan: <b>${esc(R.plans.defend)}</b>`;
-  const bn = $('banner');
-  if (done) {
-    const w = ser.teams[F.winner_team];
-    const reason = {eliminated: 'Gegner eliminiert', defused: 'Defuser entschärft', detonated: 'Defuser detoniert', time: 'Zeit abgelaufen'}[R.reason] || R.reason;
-    bn.style.display = 'block'; bn.style.setProperty('--tc', TEAM_COL[F.winner_team]);
-    const series = ser.winner != null ? ` · ${ser.teams[ser.winner].name} gewinnt die Serie` : '';
-    $('banner-t').textContent = w.name + ' gewinnt die Runde';
-    $('banner-s').textContent = reason + series;
-  } else bn.style.display = 'none';
-}
-requestAnimationFrame(tick);
-
-function renderRoster(R, fr, tA) {
-  const teams = [[], []];
-  const kills = {};
-  for (const e of R.events) if (e.type === 'kill' && e.t <= fr.t) kills[e.by] = (kills[e.by] || 0) + 1;
-  for (const [id, team, , , , room, hp, alive, def, note] of fr.agents) {
-    const ti = team === 'attack' ? tA : 1 - tA;
-    teams[ti].push({id, hp, alive, def, note, room, name: R.names[id], k: kills[id] || 0});
-  }
-  for (const i of [0, 1]) {
-    $('roster' + i).innerHTML = teams[i].map(p => `
-      <div class="pl ${p.alive ? '' : 'dead'}" style="--tc:${TEAM_COL[i]}">
-        <div class="n">${esc(p.name)} ${p.def ? '<span class="def" title="trägt Defuser"></span>' : ''}</div>
-        <div class="k">${p.k}<small>K</small></div>
-        <div class="hp"><i style="width:${p.hp}%"></i></div>
-        <div class="note">${p.alive ? esc((R.roomById[p.room] || {}).name || '') + (p.note ? ' · ' + esc(p.note) : '') : 'ausgeschaltet'}</div>
-      </div>`).join('');
-  }
-}
-
-function renderFeed(R, t) {
-  const evs = R.events.filter(e => ['kill', 'plant', 'defuse', 'breach'].includes(e.type) && e.t <= t);
-  if (evs.length === shownEv) return;
-  const box = $('kfeed');
-  const team = id => (id >= 5 ? F.teamOfSide.attack : F.teamOfSide.defend);
-  for (const e of evs.slice(shownEv)) {
-    const d = document.createElement('div');
-    if (e.type === 'kill') {
-      d.className = 'kf' + (e.hs ? ' hs' : '');
-      d.innerHTML = `<span style="color:${TEAM_COL[team(e.by)]}">${esc(R.names[e.by])}</span><span class="x">${e.hs ? '◎ HS' : '✕'}</span><span style="color:${TEAM_COL[team(e.victim)]}">${esc(R.names[e.victim])}</span>`;
-    } else if (e.type === 'plant') {
-      d.className = 'kf obj'; d.textContent = `${R.names[e.by]} plantet den Defuser`;
-    } else if (e.type === 'defuse') {
-      d.className = 'kf obj'; d.textContent = `${R.names[e.by]} entschärft`;
-    } else {
-      d.className = 'kf'; d.innerHTML = `<span style="color:${TEAM_COL[team(e.by)]}">${esc(R.names[e.by])}</span><span class="x">öffnet Wand</span>`;
-    }
-    box.prepend(d);
-  }
-  while (box.children.length > 6) box.lastChild.remove();
-  shownEv = evs.length;
-}
-
-// ------------------------------------------------------------------ Minimap
-const cv = $('map'), cx = cv.getContext('2d');
-function sizeCanvas() {
-  const w = $('mapwrap').clientWidth, h = Math.max(440, Math.min(600, w * 0.58));
-  const dpr = window.devicePixelRatio || 1;
-  cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px';
-  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return [w, h];
-}
-let geomKey = null, G = null;
-function geometry(R, w, h) {
-  const key = R.map + w + 'x' + h;
-  if (geomKey === key) return G;
-  const floors = [...new Set(R.rooms.map(r => r.floor))].sort((a, b) => a - b);
-  const X0 = Math.min(...R.rooms.map(r => r.x)), X1 = Math.max(...R.rooms.map(r => r.x));
-  const Y0 = Math.min(...R.rooms.map(r => r.y)), Y1 = Math.max(...R.rooms.map(r => r.y));
-  const pad = 18, head = 26, feed = w > 760 ? 200 : 0, n = floors.length;
-  const spanX = Math.max(X1 - X0, 1), spanY = Math.max(Y1 - Y0, 1);
-  // Etagen als Raster anordnen (1 Reihe oder 2x2 …), je nachdem was größer wird
-  let best = null;
-  for (let rows = 1; rows <= n; rows++) {
-    const cols = Math.ceil(n / rows);
-    const pw = (w - feed - pad * (cols + 1)) / cols, ph = (h - 18 - rows * (head + pad)) / rows;
-    const sc = Math.min(pw / (spanX + 12), ph / (spanY + 8));
-    if (!best || sc > best.s) best = {rows, cols, pw, ph, s: sc};
-  }
-  const {cols, pw, ph, s} = best;
-  const ox = (pw - spanX * s) / 2, oy = (ph - spanY * s) / 2;
-  const cell = c => [pad + (c % cols) * (pw + pad), 10 + head + Math.floor(c / cols) * (ph + head + pad)];
-  G = {floors, pw, ph, cell, bw: Math.max(30, Math.min(58, s * 7)), pos: (f, x, y) => {
-    const [cx0, cy0] = cell(floors.indexOf(f));
-    return [cx0 + ox + (x - X0) * s, cy0 + oy + (y - Y0) * s];
-  }};
-  geomKey = key; return G;
-}
-function drawEmpty() {
-  const [w, h] = sizeCanvas();
-  cx.fillStyle = css('--dim'); cx.font = '600 14px ' + css('--cond');
-  cx.textAlign = 'center'; cx.fillText('Warte auf die erste Featured-Runde …', w / 2, h / 2); cx.textAlign = 'left';
-}
-function drawMap(R, fa, fb, k, plant) {
-  const [w, h] = sizeCanvas();
-  const g = geometry(R, w, h);
-  const fname = {'-1': 'Keller', '0': 'Erdgeschoss', '1': 'Obergeschoss', '2': 'Dach'};
-  g.floors.forEach((f, c) => {
-    const [x, y] = g.cell(c);
-    cx.fillStyle = 'rgba(255,255,255,.022)'; cx.fillRect(x - 6, y - 20, g.pw + 12, g.ph + 26);
-    cx.fillStyle = css('--mute'); cx.font = '700 12px ' + css('--cond');
-    cx.fillText((fname[f] || 'Etage ' + f).toUpperCase(), x, y - 6);
-  });
-  const rooms = R.roomById;
-  for (const l of R.links) {
-    const a = rooms[l.a], b = rooms[l.b];
-    if (a.floor !== b.floor) continue;
-    const [x1, y1] = g.pos(a.floor, a.x, a.y), [x2, y2] = g.pos(b.floor, b.x, b.y);
-    const wall = l.kind.includes('wall');
-    cx.strokeStyle = l.kind === 'soft_wall' ? 'rgba(255,90,90,.28)' : wall ? 'rgba(255,255,255,.06)' : 'rgba(150,170,200,.28)';
-    cx.lineWidth = wall ? 1 : 2; cx.setLineDash(wall ? [3, 4] : []);
-    cx.beginPath(); cx.moveTo(x1, y1); cx.lineTo(x2, y2); cx.stroke();
-  }
-  cx.setLineDash([]);
-  const siteRooms = new Set(R.site_rooms || []);
-  if (plant) siteRooms.add(plant.room);
-  for (const r of R.rooms) {
-    const [x, y] = g.pos(r.floor, r.x, r.y);
-    const site = siteRooms.has(r.id);
-    cx.fillStyle = r.outside ? 'rgba(80,110,90,.18)' : site ? 'rgba(215,255,58,.12)' : 'rgba(150,170,200,.1)';
-    cx.strokeStyle = site ? 'rgba(215,255,58,.7)' : 'rgba(150,170,200,.22)';
-    cx.lineWidth = 1;
-    const bw = g.bw, bh = bw * .5;
-    roundRect(x - bw / 2, y - bh / 2, bw, bh, 3); cx.fill(); cx.stroke();
-    if (site || g.bw >= 40) { cx.fillStyle = site ? '#d7ff3a' : '#6f7b8e'; cx.font = (site ? '600 ' : '500 ') + '9.5px ' + css('--sans');
-      cx.textAlign = 'center'; cx.fillText(trunc(r.name, 14), x, y - bh / 2 - 3); cx.textAlign = 'left'; }
-  }
-  if (plant) {
-    const r = rooms[plant.room]; const [x, y] = g.pos(r.floor, r.x, r.y);
-    const pulse = 10 + 6 * Math.abs(Math.sin(performance.now() / 300));
-    cx.strokeStyle = '#ff3b4f'; cx.lineWidth = 2; cx.beginPath(); cx.arc(x, y, pulse + 8, 0, 7); cx.stroke();
-  }
-  const B = Object.fromEntries(fb.agents.map(a => [a[0], a]));
-  for (const ag of fa.agents) {
-    const [id, team, x0, y0, f0] = ag; const nb = B[id];
-    const alive = nb[7], def = nb[8];
-    let x = x0 + (nb[2] - x0) * k, y = y0 + (nb[3] - y0) * k, f = nb[4];
-    if (f0 !== nb[4] && k < .5) { f = f0; x = x0; y = y0; }
-    const [px, py] = g.pos(f, x, y);
-    const ti = team === 'attack' ? F.atk_team : 1 - F.atk_team;
-    const col = TEAM_COL[ti];
-    if (!alive) {
-      cx.strokeStyle = col; cx.globalAlpha = .45; cx.lineWidth = 2;
-      cx.beginPath(); cx.moveTo(px - 4, py - 4); cx.lineTo(px + 4, py + 4); cx.moveTo(px + 4, py - 4); cx.lineTo(px - 4, py + 4); cx.stroke();
-      cx.globalAlpha = 1; continue;
-    }
-    cx.fillStyle = col; cx.strokeStyle = '#07090d'; cx.lineWidth = 2;
-    cx.beginPath(); cx.arc(px, py, 7, 0, 7); cx.fill(); cx.stroke();
-    if (def) { cx.strokeStyle = '#d7ff3a'; cx.lineWidth = 2; cx.beginPath(); cx.arc(px, py, 10.5, 0, 7); cx.stroke(); }
-    cx.fillStyle = '#000'; cx.font = '700 9px ' + css('--sans'); cx.textAlign = 'center';
-    cx.fillText(String((id % 5) + 1), px, py + 3); cx.textAlign = 'left';
-  }
-}
-function roundRect(x, y, w, h, r) { cx.beginPath(); cx.moveTo(x + r, y); cx.arcTo(x + w, y, x + w, y + h, r); cx.arcTo(x + w, y + h, x, y + h, r); cx.arcTo(x, y + h, x, y, r); cx.arcTo(x, y, x + w, y, r); cx.closePath(); }
-function trunc(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+$('arch-list').onclick = async e => {
+  const li = e.target.closest('li[data-id]'); if (!li) return;
+  archSel = li.dataset.id; renderArchive();
+  const r = await fetch('/api/round?id=' + encodeURIComponent(archSel));
+  if (!r.ok) { replay.r.empty.style.display = 'flex'; replay.r.empty.textContent = 'Diese Runde ist nicht mehr im Archiv.'; return; }
+  replay.load(await r.json());
+  replay.clock.playing = true;
+  activeViewer = replay;
+  $('v-replay').scrollIntoView({behavior: 'smooth', block: 'start'});
+};
 
 // ------------------------------------------------------------------ Statistik
 function renderStats() {
@@ -580,7 +813,14 @@ function ticker() {
     <span class="mu"><b>${RANK_DE[f.atk]} <span style="color:var(--mute)">greift an</span> ${RANK_DE[f.def]}</b><small>${esc(f.map)} · ${esc(f.plan_atk)} gegen ${esc(f.plan_def)}</small></span>
     <span class="res" style="color:${f.winner === 'attack' ? 'var(--fg)' : 'var(--mute)'}">${f.winner === 'attack' ? 'Angriff' : 'Verteid.'} · ${reason[f.reason] || f.reason}</span></li>`).join('');
 }
-window.addEventListener('resize', () => { geomKey = null; if (S) { rankChart(); evalChart(); } });
+window.addEventListener('resize', () => { viewers.forEach(v => v.geomKey = null); if (S) { rankChart(); evalChart(); } });
+</script>
+
+<script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import('./arena.js').then(m => window.arenaReady(m.createArena))
+  .catch(err => { console.warn('3D nicht verfügbar', err); window.arenaFail(); });
 </script>
 </body>
 </html>

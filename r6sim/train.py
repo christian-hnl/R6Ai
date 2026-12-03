@@ -15,16 +15,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 from r6brain import RANKS, Layout, StrategyLearner
 from r6brain.learn import arm_label
 from r6sim.sim import simulate_round
+
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+from blockout_geometry import build_boxes  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DASHBOARD = os.path.join(ROOT, "tools", "dashboard.html")
@@ -32,6 +38,8 @@ DASHBOARD = os.path.join(ROOT, "tools", "dashboard.html")
 # Frei erfundene Teamnamen und Spielernamen (kein echtes Team, keine echten Spieler)
 TEAM_NAMES = ["Nordlicht", "Graphit", "Kobalt", "Vulkan", "Sturmhaus", "Eisfuchs", "Funkturm",
               "Bergwerk", "Leuchtfeuer", "Polarstern", "Rotdorn", "Hafenkran"]
+RANK_DE = {"copper": "Kupfer", "bronze": "Bronze", "silver": "Silber", "gold": "Gold", "platinum": "Platin",
+           "emerald": "Smaragd", "diamond": "Diamant", "champion": "Champion"}
 HANDLES = ["Kiesel", "Mops", "Fjord", "Zander", "Brösel", "Lynx", "Halm", "Quarz", "Wotan", "Pixel",
            "Rauch", "Taube", "Moos", "Kralle", "Nebel", "Ahorn", "Dachs", "Frost", "Spule", "Zunder"]
 
@@ -40,6 +48,8 @@ class Trainer:
     def __init__(self, maps: list[str], state_path: str | None, seed: int = 1,
                  eval_every: int = 300, eval_rounds: int = 48, air_speed: float = 4.0):
         self.layouts = [Layout.load(m) for m in maps]
+        self.map_paths = {L.name: p for L, p in zip(self.layouts, maps)}
+        self._geom: dict[str, bytes] = {}
         self.rng = random.Random(seed)
         self.state_path = state_path
         self.eval_every, self.eval_rounds, self.air_speed = eval_every, eval_rounds, air_speed
@@ -51,6 +61,8 @@ class Trainer:
         self.started = time.time()
         self.recent = deque(maxlen=400)           # (atk_rank, def_rank, winner, duration, map)
         self.feed = deque(maxlen=14)              # letzte Trainingsrunden (Ticker)
+        self.archive: OrderedDict = OrderedDict()  # Runden-Replays (id -> meta + Ansicht)
+        self.archive_max, self.sample_every = 600, 60
         self.curves = {"x": [], "rank_wr": {r: [] for r in RANKS}, "attack_wr": [],
                        "eval": [], "certainty": []}
         self.featured: dict | None = None
@@ -90,8 +102,10 @@ class Trainer:
     def _play(self, L: Layout, atk: str, dfn: str, record=False, explore=True):
         ia, pa = self.learner.choose(L.name, atk, "attack", self.rng, greedy=not explore)
         idf, pd = self.learner.choose(L.name, dfn, "defend", self.rng, greedy=not explore)
-        res = simulate_round(L, atk, dfn, self.rng.randrange(1 << 30), record=record,
-                             plans={"attack": pa, "defend": pd})
+        seed = self.rng.randrange(1 << 30)
+        plans = {"attack": pa, "defend": pd}
+        res = simulate_round(L, atk, dfn, seed, record=record, plans=plans)
+        tags = _highlights(res)
         win = 1.0 if res.winner == "attack" else 0.0
         with self.lock:
             self.learner.update(L.name, atk, "attack", ia, win)
@@ -104,7 +118,45 @@ class Trainer:
             self.feed.appendleft({"n": self.rounds, "map": L.name, "atk": atk, "def": dfn,
                                   "winner": res.winner, "reason": res.reason,
                                   "plan_atk": arm_label("attack", pa), "plan_def": arm_label("defend", pd)})
+            n = self.rounds
+        # Archiv: Highlights immer, sonst jede 40. Runde. Die Sim ist deterministisch,
+        # also wird eine ausgewählte Runde mit gleichem Seed noch einmal aufgezeichnet.
+        big = any(t == "Ace" or (t.startswith("Clutch") and not t.endswith("1v2")) for t in tags)
+        if not record and (big or n % self.sample_every == 0):
+            rep = simulate_round(L, atk, dfn, seed, record=True, plans=plans).replay
+            self._archive(n, "highlight" if big else "sample", tags, L, atk, dfn, res, pa, pd, rep)
         return res, pa, pd
+
+    def _archive(self, n, kind, tags, L, atk, dfn, res, pa, pd, rep, view=None, rid=None):
+        rid = rid or f"r{n}"
+        if view is None:
+            hand = random.Random(n).sample(HANDLES, 10)
+            teams = [{"name": f"{RANK_DE[atk]} (Angriff)", "rank": atk, "players": hand[:5], "score": 0},
+                     {"name": f"{RANK_DE[dfn]} (Verteidigung)", "rank": dfn, "players": hand[5:], "score": 0}]
+            rep["names"] = {i: teams[1]["players"][i] for i in range(5)}
+            rep["names"].update({5 + i: teams[0]["players"][i] for i in range(5)})
+            rep["plans"] = {"attack": arm_label("attack", pa), "defend": arm_label("defend", pd)}
+            atk_team = 0
+            winner_team = 0 if res.winner == "attack" else 1
+            teams[winner_team]["score"] = 1
+            view = {"id": rid, "speed": self.air_speed, "atk_team": atk_team, "round": n,
+                    "winner_team": winner_team, "replay": rep,
+                    "series_after": {"teams": teams, "history": [{"round": n, "winner": winner_team}],
+                                     "winner": None}}
+        meta = {"id": rid, "n": n, "kind": kind, "tags": tags, "map": L.name, "atk": atk, "def": dfn,
+                "winner": res.winner, "reason": res.reason, "duration": res.duration,
+                "kills": len(res.kills), "plan_atk": arm_label("attack", pa),
+                "plan_def": arm_label("defend", pd), "wall": time.time(),
+                "title": (f"{view['series_after']['teams'][0]['name']} vs. {view['series_after']['teams'][1]['name']}"
+                          if kind == "featured" else f"{RANK_DE[atk]} greift {RANK_DE[dfn]} an")}
+        with self.lock:
+            self.archive[rid] = {"meta": meta, "view": view}
+            # Featured-Runden bleiben länger: zuerst die ältesten Trainingsrunden entfernen
+            while len(self.archive) > self.archive_max:
+                feat = sum(1 for e in self.archive.values() if e["meta"]["kind"] == "featured")
+                old = next((k for k, e in self.archive.items()
+                            if e["meta"]["kind"] != "featured" or feat > 150), None)
+                self.archive.pop(old if old is not None else next(iter(self.archive)))
 
     def train_step(self):
         L = self.rng.choice(self.layouts)
@@ -193,6 +245,19 @@ class Trainer:
                              "round": s["round"], "winner_team": winner_idx,
                              "series_after": json.loads(json.dumps(s)), "replay": rep}
         self.next_air = time.time() + res.duration / self.air_speed + 6.0
+        self._archive(self.rounds, "featured", _highlights(res), L, ta["rank"], td["rank"], res, pa, pd, rep,
+                      view=self.featured, rid=self.featured["id"])
+
+    # ------------------------------------------------------------ 3D-Geometrie
+    def geometry(self, map_name: str) -> bytes:
+        """Quader für die 3D-Ansicht (gleicher Generator wie der Blender-Blockout)."""
+        if map_name not in self._geom:
+            with open(self.map_paths[map_name], encoding="utf-8") as f:
+                data = json.load(f)
+            _estimate_sizes(data)
+            boxes, _ = build_boxes(data)
+            self._geom[map_name] = json.dumps({"map": map_name, "boxes": boxes}).encode()
+        return self._geom[map_name]
 
     # --------------------------------------------------------------- State
     def snapshot(self) -> dict:
@@ -232,6 +297,38 @@ class Trainer:
         self.save()
 
 
+def _highlights(res) -> list[str]:
+    """Sehenswerte Runden: Ace (ein Spieler macht 5 Kills) und Clutch (letzter Überlebender
+    gewinnt aus einem 1 gegen mindestens 2)."""
+    tags = []
+    per = {}
+    for k in res.kills:
+        per[k[1]] = per.get(k[1], 0) + 1
+    if per and max(per.values()) >= 5:
+        tags.append("Ace")
+    team_of = {a[0]: a[1] for a in res.agents}
+    alive = {"attack": 5, "defend": 5}
+    for k in sorted(res.kills):
+        alive[team_of[k[3]]] -= 1
+        w, l = res.winner, ("defend" if res.winner == "attack" else "attack")
+        if alive[w] == 1 and alive[l] >= 2:
+            tags.append(f"Clutch 1v{alive[l]}")
+            break
+    return tags
+
+
+def _estimate_sizes(data: dict):
+    """Maps ohne Raumgrößen (z. B. Lagerhaus) bekommen geschätzte Rechtecke."""
+    rooms = data["rooms"]
+    for r in rooms:
+        if "w" in r and "d" in r:
+            continue
+        near = [math.hypot(o["x"] - r["x"], o["y"] - r["y"]) for o in rooms
+                if o is not r and o["floor"] == r["floor"]]
+        size = min(max(min(near, default=10) * 0.9, 5.0), 16.0)
+        r["w"] = r["d"] = size
+
+
 def make_handler(trainer: Trainer):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -250,8 +347,28 @@ def make_handler(trainer: Trainer):
             if path in ("/", "/index.html"):
                 with open(DASHBOARD, "rb") as f:
                     return self._send(200, f.read(), "text/html")
+            if path == "/arena.js":
+                with open(os.path.join(ROOT, "tools", "arena.js"), "rb") as f:
+                    return self._send(200, f.read(), "text/javascript")
             if path == "/api/state":
                 return self._send(200, json.dumps(trainer.snapshot(), ensure_ascii=False).encode())
+            if path == "/api/geometry":
+                q = parse_qs(urlparse(self.path).query).get("map", [""])[0]
+                if q not in trainer.map_paths:
+                    return self._send(404, b'{"error":"unknown map"}')
+                return self._send(200, trainer.geometry(q))
+            if path == "/api/rounds":
+                with trainer.lock:
+                    metas = [e["meta"] for e in reversed(trainer.archive.values())]
+                return self._send(200, json.dumps(metas, ensure_ascii=False).encode())
+            if path == "/api/round":
+                rid = parse_qs(urlparse(self.path).query).get("id", [""])[0]
+                with trainer.lock:
+                    e = trainer.archive.get(rid)
+                    body = json.dumps(e["view"], ensure_ascii=False) if e else None
+                if body is None:
+                    return self._send(404, b'{"error":"Runde nicht mehr im Archiv"}')
+                return self._send(200, body.encode())
             if path == "/api/featured":
                 with trainer.lock:
                     body = json.dumps(trainer.featured or {}, ensure_ascii=False)
