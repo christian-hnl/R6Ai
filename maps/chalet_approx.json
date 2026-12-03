@@ -1,0 +1,732 @@
+{
+ "name": "Chalet (ungefährer Nachbau)",
+ "note": "NUR FÜR PRIVATES TRAINING. Ungefährer Raum-Graph von Chalet nach öffentlich zugänglichen Callout-Namen und Site-Paaren (rainbowsix.fandom.com, siegestrats.com). Lage, Größe und Verbindungen der Räume sind geschätzt, nicht aus Spieldaten. Nicht in ein verkauftes Produkt übernehmen.",
+ "rooms": [
+  {
+   "id": "front_yard",
+   "name": "Front Yard",
+   "floor": 0,
+   "x": 26,
+   "y": 58,
+   "w": 30,
+   "d": 10,
+   "outside": true,
+   "spawn": "attack"
+  },
+  {
+   "id": "campfire",
+   "name": "Campfire",
+   "floor": 0,
+   "x": 60,
+   "y": 30,
+   "w": 10,
+   "d": 24,
+   "outside": true,
+   "spawn": "attack"
+  },
+  {
+   "id": "cliffside",
+   "name": "Cliffside",
+   "floor": 0,
+   "x": -8,
+   "y": 22,
+   "w": 10,
+   "d": 30,
+   "outside": true,
+   "spawn": "attack"
+  },
+  {
+   "id": "lakeside",
+   "name": "Lakeside",
+   "floor": -1,
+   "x": 30,
+   "y": -10,
+   "w": 30,
+   "d": 10,
+   "outside": true,
+   "spawn": "attack"
+  },
+  {
+   "id": "backyard",
+   "name": "Backyard",
+   "floor": 0,
+   "x": 52,
+   "y": 0,
+   "w": 12,
+   "d": 10,
+   "outside": true
+  },
+  {
+   "id": "balcony",
+   "name": "Balkon",
+   "floor": 1,
+   "x": 52,
+   "y": 12,
+   "w": 6,
+   "d": 8,
+   "outside": true
+  },
+  {
+   "id": "roof",
+   "name": "Dach",
+   "floor": 2,
+   "x": 26,
+   "y": 22,
+   "w": 40,
+   "d": 40,
+   "outside": true
+  },
+  {
+   "id": "wine_cellar",
+   "name": "Wine Cellar",
+   "floor": -1,
+   "x": 10,
+   "y": 10,
+   "w": 12,
+   "d": 10
+  },
+  {
+   "id": "snowmobile",
+   "name": "Snowmobile Garage",
+   "floor": -1,
+   "x": 30,
+   "y": 8,
+   "w": 16,
+   "d": 12
+  },
+  {
+   "id": "wine_stock",
+   "name": "Wine Stock",
+   "floor": -1,
+   "x": 10,
+   "y": 24,
+   "w": 10,
+   "d": 8
+  },
+  {
+   "id": "b_hall",
+   "name": "Basement Hallway",
+   "floor": -1,
+   "x": 26,
+   "y": 24,
+   "w": 16,
+   "d": 6
+  },
+  {
+   "id": "b_stairs",
+   "name": "Basement Stairs",
+   "floor": -1,
+   "x": 40,
+   "y": 24,
+   "w": 6,
+   "d": 8
+  },
+  {
+   "id": "lobby",
+   "name": "Main Entrance / Lobby",
+   "floor": 0,
+   "x": 26,
+   "y": 46,
+   "w": 12,
+   "d": 8
+  },
+  {
+   "id": "mudroom",
+   "name": "Mudroom",
+   "floor": 0,
+   "x": 46,
+   "y": 40,
+   "w": 8,
+   "d": 8
+  },
+  {
+   "id": "great_room",
+   "name": "Great Room",
+   "floor": 0,
+   "x": 30,
+   "y": 32,
+   "w": 14,
+   "d": 10
+  },
+  {
+   "id": "fireplace",
+   "name": "Fireplace",
+   "floor": 0,
+   "x": 14,
+   "y": 32,
+   "w": 10,
+   "d": 10
+  },
+  {
+   "id": "trophy",
+   "name": "Trophy Room",
+   "floor": 0,
+   "x": 4,
+   "y": 22,
+   "w": 8,
+   "d": 10
+  },
+  {
+   "id": "bar",
+   "name": "Bar",
+   "floor": 0,
+   "x": 12,
+   "y": 12,
+   "w": 10,
+   "d": 10
+  },
+  {
+   "id": "bar_stock",
+   "name": "Bar Stock",
+   "floor": 0,
+   "x": 4,
+   "y": 6,
+   "w": 6,
+   "d": 6
+  },
+  {
+   "id": "gaming",
+   "name": "Gaming Room",
+   "floor": 0,
+   "x": 26,
+   "y": 10,
+   "w": 12,
+   "d": 10
+  },
+  {
+   "id": "gaming_hall",
+   "name": "Gaming Room Hallway",
+   "floor": 0,
+   "x": 22,
+   "y": 20,
+   "w": 12,
+   "d": 4
+  },
+  {
+   "id": "dining",
+   "name": "Dining Room",
+   "floor": 0,
+   "x": 38,
+   "y": 20,
+   "w": 10,
+   "d": 10
+  },
+  {
+   "id": "kitchen",
+   "name": "Kitchen",
+   "floor": 0,
+   "x": 46,
+   "y": 10,
+   "w": 10,
+   "d": 10
+  },
+  {
+   "id": "kitchen_stairs",
+   "name": "Kitchen Stairs",
+   "floor": 0,
+   "x": 46,
+   "y": 22,
+   "w": 6,
+   "d": 6
+  },
+  {
+   "id": "main_stairs_1",
+   "name": "Main Stairs EG",
+   "floor": 0,
+   "x": 36,
+   "y": 42,
+   "w": 6,
+   "d": 6
+  },
+  {
+   "id": "main_stairs_2",
+   "name": "Main Stairs OG",
+   "floor": 1,
+   "x": 36,
+   "y": 42,
+   "w": 6,
+   "d": 6
+  },
+  {
+   "id": "piano",
+   "name": "Piano Room",
+   "floor": 1,
+   "x": 26,
+   "y": 42,
+   "w": 12,
+   "d": 8
+  },
+  {
+   "id": "mezzanine",
+   "name": "Mezzanine",
+   "floor": 1,
+   "x": 14,
+   "y": 32,
+   "w": 10,
+   "d": 10
+  },
+  {
+   "id": "library",
+   "name": "Library",
+   "floor": 1,
+   "x": 10,
+   "y": 18,
+   "w": 12,
+   "d": 12
+  },
+  {
+   "id": "library_stairs",
+   "name": "Library Stairs",
+   "floor": 1,
+   "x": 2,
+   "y": 32,
+   "w": 6,
+   "d": 8
+  },
+  {
+   "id": "solarium",
+   "name": "Solarium",
+   "floor": 1,
+   "x": 46,
+   "y": 32,
+   "w": 10,
+   "d": 10
+  },
+  {
+   "id": "bed_hall",
+   "name": "Bedroom Hallway",
+   "floor": 1,
+   "x": 32,
+   "y": 24,
+   "w": 14,
+   "d": 6
+  },
+  {
+   "id": "office",
+   "name": "Office",
+   "floor": 1,
+   "x": 26,
+   "y": 10,
+   "w": 12,
+   "d": 10
+  },
+  {
+   "id": "master_bed",
+   "name": "Master Bedroom",
+   "floor": 1,
+   "x": 40,
+   "y": 10,
+   "w": 12,
+   "d": 12
+  },
+  {
+   "id": "master_bath",
+   "name": "Master Bathroom",
+   "floor": 1,
+   "x": 46,
+   "y": 22,
+   "w": 8,
+   "d": 6
+  }
+ ],
+ "links": [
+  {
+   "a": "front_yard",
+   "b": "lobby",
+   "kind": "door"
+  },
+  {
+   "a": "front_yard",
+   "b": "main_stairs_1",
+   "kind": "window"
+  },
+  {
+   "a": "campfire",
+   "b": "mudroom",
+   "kind": "door"
+  },
+  {
+   "a": "campfire",
+   "b": "kitchen",
+   "kind": "window"
+  },
+  {
+   "a": "campfire",
+   "b": "dining",
+   "kind": "window"
+  },
+  {
+   "a": "campfire",
+   "b": "backyard",
+   "kind": "door"
+  },
+  {
+   "a": "backyard",
+   "b": "kitchen",
+   "kind": "door"
+  },
+  {
+   "a": "backyard",
+   "b": "snowmobile",
+   "kind": "door"
+  },
+  {
+   "a": "lakeside",
+   "b": "snowmobile",
+   "kind": "door"
+  },
+  {
+   "a": "lakeside",
+   "b": "wine_cellar",
+   "kind": "window"
+  },
+  {
+   "a": "lakeside",
+   "b": "gaming",
+   "kind": "window",
+   "oneway": true
+  },
+  {
+   "a": "cliffside",
+   "b": "trophy",
+   "kind": "window"
+  },
+  {
+   "a": "cliffside",
+   "b": "bar_stock",
+   "kind": "window"
+  },
+  {
+   "a": "cliffside",
+   "b": "library_stairs",
+   "kind": "door"
+  },
+  {
+   "a": "cliffside",
+   "b": "wine_stock",
+   "kind": "window"
+  },
+  {
+   "a": "campfire",
+   "b": "balcony",
+   "kind": "ladder"
+  },
+  {
+   "a": "balcony",
+   "b": "master_bed",
+   "kind": "window"
+  },
+  {
+   "a": "balcony",
+   "b": "master_bath",
+   "kind": "window"
+  },
+  {
+   "a": "front_yard",
+   "b": "roof",
+   "kind": "ladder"
+  },
+  {
+   "a": "roof",
+   "b": "solarium",
+   "kind": "window"
+  },
+  {
+   "a": "roof",
+   "b": "piano",
+   "kind": "window"
+  },
+  {
+   "a": "wine_cellar",
+   "b": "wine_stock",
+   "kind": "door"
+  },
+  {
+   "a": "wine_cellar",
+   "b": "snowmobile",
+   "kind": "soft_wall"
+  },
+  {
+   "a": "wine_stock",
+   "b": "b_hall",
+   "kind": "door"
+  },
+  {
+   "a": "snowmobile",
+   "b": "b_hall",
+   "kind": "door"
+  },
+  {
+   "a": "b_hall",
+   "b": "b_stairs",
+   "kind": "door"
+  },
+  {
+   "a": "b_stairs",
+   "b": "kitchen_stairs",
+   "kind": "stairs"
+  },
+  {
+   "a": "wine_cellar",
+   "b": "b_hall",
+   "kind": "soft_wall"
+  },
+  {
+   "a": "lobby",
+   "b": "great_room",
+   "kind": "door"
+  },
+  {
+   "a": "lobby",
+   "b": "main_stairs_1",
+   "kind": "door"
+  },
+  {
+   "a": "lobby",
+   "b": "fireplace",
+   "kind": "soft_wall"
+  },
+  {
+   "a": "mudroom",
+   "b": "great_room",
+   "kind": "door"
+  },
+  {
+   "a": "mudroom",
+   "b": "kitchen_stairs",
+   "kind": "door"
+  },
+  {
+   "a": "mudroom",
+   "b": "main_stairs_1",
+   "kind": "door"
+  },
+  {
+   "a": "great_room",
+   "b": "fireplace",
+   "kind": "door"
+  },
+  {
+   "a": "great_room",
+   "b": "dining",
+   "kind": "door"
+  },
+  {
+   "a": "great_room",
+   "b": "gaming_hall",
+   "kind": "door"
+  },
+  {
+   "a": "fireplace",
+   "b": "trophy",
+   "kind": "door"
+  },
+  {
+   "a": "fireplace",
+   "b": "gaming_hall",
+   "kind": "soft_wall"
+  },
+  {
+   "a": "trophy",
+   "b": "bar",
+   "kind": "door"
+  },
+  {
+   "a": "bar",
+   "b": "bar_stock",
+   "kind": "door"
+  },
+  {
+   "a": "bar",
+   "b": "gaming",
+   "kind": "door"
+  },
+  {
+   "a": "bar",
+   "b": "gaming_hall",
+   "kind": "soft_wall"
+  },
+  {
+   "a": "gaming",
+   "b": "gaming_hall",
+   "kind": "door"
+  },
+  {
+   "a": "gaming",
+   "b": "dining",
+   "kind": "soft_wall"
+  },
+  {
+   "a": "dining",
+   "b": "kitchen",
+   "kind": "door"
+  },
+  {
+   "a": "dining",
+   "b": "kitchen_stairs",
+   "kind": "door"
+  },
+  {
+   "a": "kitchen",
+   "b": "kitchen_stairs",
+   "kind": "soft_wall"
+  },
+  {
+   "a": "trophy",
+   "b": "library_stairs",
+   "kind": "stairs"
+  },
+  {
+   "a": "main_stairs_1",
+   "b": "main_stairs_2",
+   "kind": "stairs"
+  },
+  {
+   "a": "main_stairs_2",
+   "b": "piano",
+   "kind": "door"
+  },
+  {
+   "a": "piano",
+   "b": "mezzanine",
+   "kind": "door"
+  },
+  {
+   "a": "piano",
+   "b": "solarium",
+   "kind": "door"
+  },
+  {
+   "a": "piano",
+   "b": "bed_hall",
+   "kind": "door"
+  },
+  {
+   "a": "mezzanine",
+   "b": "fireplace",
+   "kind": "overlook",
+   "oneway": true
+  },
+  {
+   "a": "mezzanine",
+   "b": "library",
+   "kind": "door"
+  },
+  {
+   "a": "library",
+   "b": "library_stairs",
+   "kind": "door"
+  },
+  {
+   "a": "library",
+   "b": "office",
+   "kind": "soft_wall"
+  },
+  {
+   "a": "library",
+   "b": "bed_hall",
+   "kind": "door"
+  },
+  {
+   "a": "bed_hall",
+   "b": "office",
+   "kind": "door"
+  },
+  {
+   "a": "bed_hall",
+   "b": "master_bed",
+   "kind": "door"
+  },
+  {
+   "a": "bed_hall",
+   "b": "master_bath",
+   "kind": "door"
+  },
+  {
+   "a": "bed_hall",
+   "b": "solarium",
+   "kind": "door"
+  },
+  {
+   "a": "office",
+   "b": "master_bed",
+   "kind": "door"
+  },
+  {
+   "a": "master_bed",
+   "b": "master_bath",
+   "kind": "door"
+  },
+  {
+   "a": "solarium",
+   "b": "master_bath",
+   "kind": "soft_wall"
+  },
+  {
+   "a": "library",
+   "b": "bar",
+   "kind": "hatch",
+   "oneway": true
+  },
+  {
+   "a": "master_bed",
+   "b": "kitchen",
+   "kind": "hatch",
+   "oneway": true
+  },
+  {
+   "a": "gaming",
+   "b": "snowmobile",
+   "kind": "hatch",
+   "oneway": true
+  },
+  {
+   "a": "dining",
+   "b": "b_hall",
+   "kind": "hatch",
+   "oneway": true
+  },
+  {
+   "a": "roof",
+   "b": "office",
+   "kind": "hatch",
+   "oneway": true
+  },
+  {
+   "a": "roof",
+   "b": "master_bed",
+   "kind": "hatch",
+   "oneway": true
+  }
+ ],
+ "sites": [
+  {
+   "name": "2F Master Bedroom / Office",
+   "rooms": [
+    "master_bed",
+    "office"
+   ]
+  },
+  {
+   "name": "1F Bar / Gaming Room",
+   "rooms": [
+    "bar",
+    "gaming"
+   ]
+  },
+  {
+   "name": "1F Dining / Kitchen",
+   "rooms": [
+    "dining",
+    "kitchen"
+   ]
+  },
+  {
+   "name": "B Wine Cellar / Snowmobile Garage",
+   "rooms": [
+    "wine_cellar",
+    "snowmobile"
+   ]
+  }
+ ]
+}

@@ -52,7 +52,7 @@ die eine Engine mit echtem Zielen als Vorgabe für ihren Aim-Controller nehmen k
 
 ## Nächste Schritte
 
-1. Echte Maps als Layout-Graph ergänzen (`maps/*.json`, eigenes Abstrahieren, keine Assets).
+1. Weitere Maps als Layout-Graph ergänzen. `maps/chalet_approx.json` ist ein **ungefährer** Chalet-Graph nur fürs private Training (nicht ins Produkt). `tools/blender_blockout.py` baut aus jeder Map-JSON einen Graubox-Blockout in Blender (zerstörbare Wände in eigener Collection).
 2. Replay-Import aus eigenen Matches (siehe `docs/DATEN.md`).
 3. Imitation Learning: Rotations- und Positionsentscheidungen aus Replays lernen.
 4. Menschlichkeits-Test: Klassifikator soll Bot- und Menschen-Runden nicht unterscheiden können.

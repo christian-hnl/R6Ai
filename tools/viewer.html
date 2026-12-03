@@ -32,10 +32,17 @@
 <script>
 const c = document.getElementById('c'), ctx = c.getContext('2d');
 let R = null, i = 0, playing = false;
-const FLOOR_W = 320, S = 4.6;
-function pos(floor, x, y) { return [floor * FLOOR_W + 10 + x * S, 20 + y * S]; }
+const FLOOR_W = 320;
+let S = 4.6, F0 = 0, X0 = 0, Y0 = 0;
+function pos(floor, x, y) { return [(floor - F0) * FLOOR_W + 30 + (x - X0) * S, 30 + (y - Y0) * S]; }
 function load(data) {
   R = data; i = 0;
+  F0 = Math.min(...R.rooms.map(r => r.floor));
+  X0 = Math.min(...R.rooms.map(r => r.x)); Y0 = Math.min(...R.rooms.map(r => r.y));
+  const span = Math.max(...R.rooms.map(r => Math.max(r.x - X0, r.y - Y0)), 1);
+  const nF = Math.max(...R.rooms.map(r => r.floor)) - F0 + 1;
+  S = Math.min(4.6, 260 / span);
+  c.width = nF * FLOOR_W + 40; c.height = span * S + 80;
   const sl = document.getElementById('slider'); sl.max = R.frames.length - 1; sl.value = 0;
   document.getElementById('info').textContent =
     `${R.map} · ${R.site} · Angriff ${R.ranks.attack} vs. Verteidigung ${R.ranks.defend} · Sieger: ${R.winner} (${R.reason})`;
@@ -53,7 +60,8 @@ function draw() {
   if (!R) return;
   const rooms = Object.fromEntries(R.rooms.map(r => [r.id, r]));
   ctx.fillStyle = '#8a8f98'; ctx.font = '12px system-ui';
-  ['EG', 'OG', 'Dach'].forEach((n, f) => ctx.fillText(n, f * FLOOR_W + 10, 14));
+  const fn = {'-1': 'Keller', '0': 'EG', '1': 'OG', '2': 'Dach'};
+  for (let f = F0; f <= Math.max(...R.rooms.map(r => r.floor)); f++) ctx.fillText(fn[f] || ('Etage ' + f), (f - F0) * FLOOR_W + 10, 14);
   for (const l of R.links) {
     const a = rooms[l.a], b = rooms[l.b];
     if (a.floor !== b.floor) continue;

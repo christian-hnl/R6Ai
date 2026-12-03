@@ -38,3 +38,10 @@ def test_equal_ranks_are_balanced():
 def test_replay_contains_frames():
     r = simulate_round(L, "platinum", "platinum", seed=3, record=True)
     assert r.replay["frames"] and r.replay["events"][0]["type"] == "setup"
+
+
+def test_chalet_runs_on_all_sites():
+    ch = Layout.load(os.path.join(os.path.dirname(__file__), "..", "maps", "chalet_approx.json"))
+    for i in range(len(ch.sites)):
+        r = simulate_round(ch, "gold", "gold", seed=10 + i, site_index=i)
+        assert r.winner in ("attack", "defend")
