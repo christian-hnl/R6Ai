@@ -9,9 +9,10 @@ from .layout import Layout
 from .interface import Observation, Action, AgentView, EnemyInfo
 from .human import HumanModel
 from .brain import Brain, make_brain
+from .learn import StrategyLearner, ARMS
 
 __all__ = [
     "RankProfile", "RANKS", "rank_profile", "individual_profile", "Layout",
     "Observation", "Action", "AgentView", "EnemyInfo", "HumanModel",
-    "Brain", "make_brain",
+    "Brain", "make_brain", "StrategyLearner", "ARMS",
 ]
