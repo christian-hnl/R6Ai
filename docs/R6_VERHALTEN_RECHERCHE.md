@@ -43,7 +43,16 @@ R6 Tracker, PC, alle Regionen, November 2026 [B, Q1]:
 | 5,7 % | 14,5 % | 21,7 % | 26,3 % | 21,2 % | 8,0 % | 2,0 % | 0,7 % |
 
 Durchschnittsspieler: Gold 3–4. (Ubisofts eigene Zahl von Nov. 2025 war deutlich tiefer:
-Durchschnitt Bronze 1, nur Spieler mit 10+ Matches [B, Q1].)
+Durchschnitt Bronze 1, nur Spieler mit 10+ Matches [B, Q1]. Ubisofts Y10S4-Grafik aus den
+Y11S1 Designer's Notes, PC: Copper 26,9 %, Bronze 29,6 %, Silver 18,2 %, Gold 11,0 %, Platinum 7,0 %,
+Emerald 5,0 %, Diamond 2,0 %, Champion 0,4 % [B, Q24]. Tracker-Daten zählen nur Spieler, die dort
+nachgeschaut werden, und sind deshalb nach oben verschoben.)
+
+**Zu R6 Tracker & Co.:** Diese Seiten zeigen einzelne Profile und Bestenlisten, aber keine
+Durchschnittswerte pro Rang (geprüft: r6.tracker.network, r6tracker.org, siegeradar.com,
+seigetracker.com). Einziger zusätzlicher Anker: Median-K/D der Top 100 lag am 19.10.2026 bei
+1,43 (PC) und 1,34 (Konsole) [B, Q24]. Pro-Rang-Mittelwerte selbst zu erzeugen hieße, massenhaft
+Einzelprofile abzurufen; das ist ausgeschlossen (Nutzungsbedingungen, Datenschutz, docs/DATEN.md).
 
 **Für den Simulator:** Wenn zufällige Lobbys erzeugt werden, nach dieser Verteilung ziehen.
 Gold ist der „Normalfall“, gegen den man Verhalten zuerst glaubwürdig macht.
@@ -260,6 +269,7 @@ Werte zwischen Copper und Champion; der Bot-Thread interpoliert wie bisher.
 - Q20 Reaktionszeit Human Benchmark: https://insider-gaming.com/what-is-reaction-time-and-does-it-make-you-better-at-cs2-or-valorant/
 - Q21 Reaktionszeit-Studie (Jiang, Kundu, Claypool, CHI PLAY '20): https://web.cs.wpi.edu/~claypool/papers/reaction-time/paper.pdf
 - Q22 NVIDIA Latenz/FPS-Aufgaben (SIGGRAPH Asia '19): https://research.nvidia.com/sites/default/files/pubs/2019-11_Latency-of-30/FPS_Tasks_sa2019_AuthorVersion.pdf
+- Q24 Ubisoft-Rangverteilung Y10S4 und Top-100-K/D: https://siegeradar.com/guides/r6-rank-distribution
 - Q23 Kommunikation (Dignitas, 2019): https://dignitas.gg/articles/communication-tips-in-rainbow-six-siege
 
 Hinweis: BoostRoom verkauft Boosting/Coaching; deren Zeitangaben sind Faustregeln, keine Messwerte.
