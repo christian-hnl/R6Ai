@@ -16,6 +16,13 @@ from .human import HumanModel
 from .interface import Action, EnemyInfo, Observation
 from .layout import Layout
 from .profiles import RankProfile
+from .personality import Personality, apply_personality, sample_personality
+
+# Team-Taktiken. Gewichte: (Copper-Team, Champion-Team); dazwischen wird interpoliert.
+ATTACK_STRATS = {"rush": (0.45, 0.12), "default": (0.40, 0.33), "split": (0.08, 0.22),
+                 "vertical": (0.04, 0.15), "fake": (0.03, 0.18)}
+DEFEND_STRATS = {"default": (0.45, 0.40), "stack": (0.25, 0.15), "roam_heavy": (0.25, 0.20),
+                 "retake": (0.05, 0.25)}
 
 
 def softmax_pick(rng: random.Random, options: list, utils: list[float], temperature: float):
@@ -34,13 +41,17 @@ def softmax_pick(rng: random.Random, options: list, utils: list[float], temperat
 
 class Brain:
     def __init__(self, layout: Layout, team: str, slot: int, profile: RankProfile,
-                 seed: int, team_seed: int, plan: dict | None = None):
+                 seed: int, team_seed: int, plan: dict | None = None,
+                 personality: Personality | None = None):
         self.L = layout
         self.plan = plan or {}   # gelernter Team-Plan (r6brain.learn), leer = eigene Wahl
         self.team = team
         self.slot = slot
-        self.p = profile
         self.rng = random.Random(seed)
+        self.base = profile
+        self.pers = personality or sample_personality(self.rng)
+        self.p = apply_personality(profile, self.pers)
+        self.skill = (1.2 - profile.temperature) / 0.95   # ~0 (Copper) .. ~1 (Champion)
         self.team_rng = random.Random(team_seed)   # gleiche Zahlen fürs ganze Team = gemeinsamer Plan
         self.human = HumanModel(profile, self.rng)
         self.known: dict[int, EnemyInfo] = {}
@@ -56,6 +67,13 @@ class Brain:
         # Rotation mit menschlicher Verzögerung
         self.pending_goal: tuple[float, str, str] | None = None  # (ab wann, Ziel, Grund)
         self.cover_choice: dict[str, str | None] = {}
+        self.stance_choice: dict[str, str] = {}
+        self.lean_side = self.rng.choice((-1, 1))
+        self.next_gadget_t = 0.0
+        self.idea = ""
+        self.strat = ""
+        self.idea_until = -1.0
+        self.idea_goal: str | None = None
 
     # ------------------------------------------------------------------ Setup
     def setup(self, site_rooms: list[str] | None = None, intel: list[EnemyInfo] | None = None) -> Action:
@@ -78,6 +96,7 @@ class Brain:
             if fight:
                 if fight.hold:
                     fight.cover = self._cover(obs)
+                self._posture(obs, fight, fighting=True)
                 return fight
 
         if self.team == "defend":
@@ -92,7 +111,55 @@ class Brain:
             a.cover = self._cover(obs)
             if a.cover:
                 a.note = (a.note + " | Deckung " + self.L.props[a.cover].name).strip(" |")
+        if a.gadget is None and not a.plant and not a.defuse:
+            self._gadget(obs, a)
+        self._posture(obs, a)
         return a
+
+    # ------------------------------------------------------------ Haltung & Bewegung
+    def team_strat_weights(self, table: dict) -> tuple[list, list]:
+        t = max(0.0, min(1.0, self.skill))
+        names = list(table)
+        return names, [table[n][0] + (table[n][1] - table[n][0]) * t for n in names]
+
+    def _posture(self, obs: Observation, a: Action, fighting: bool = False):
+        """Sprinten, gehen, schleichen, hocken, liegen, lehnen: je nach Lage, Rang und Typ."""
+        pr = self.pers
+        if a.plant or a.defuse:
+            a.stance = "crouch"
+            return
+        if a.hold:
+            room = obs.me.room
+            if room not in self.stance_choice:
+                r = self.rng.random()
+                cov = self.L.props[a.cover].height if a.cover in self.L.props else None
+                if cov == "low":
+                    st = "crouch"
+                elif r < pr.prone_habit * 0.35 and not fighting and self.team == "defend":
+                    st = "prone"
+                elif r < pr.prone_habit * 0.35 + pr.crouch_habit * 0.6:
+                    st = "crouch"
+                else:
+                    st = "stand"
+                self.stance_choice[room] = st
+            a.stance = self.stance_choice[room]
+            # Lehnen: beim Halten eines Winkels mit Gegnern in der Nähe oder im Duell
+            near = self.L.neighbors(room)
+            threat = fighting or any(e.room in near for e in self.known.values())
+            if threat and a.stance != "prone":
+                if self.rng.random() < pr.lean_habit * (0.4 + 0.6 * self.p.crosshair) or fighting and self.skill > 0.6:
+                    a.lean = self.lean_side
+            return
+        # in Bewegung
+        if a.speed == "careful" and pr.sneaky > 0.45:
+            a.speed = "sneak"
+        elif a.speed == "run":
+            near = self.L.hops(obs.me.room, 2)
+            threat = any(e.room in near for e in self.known.values())
+            if not threat and (self.L.rooms[obs.me.room].outside or self.rng.random() < 1 - pr.sneaky):
+                a.speed = "sprint"
+        if a.speed == "sneak":
+            a.stance = "crouch"
 
     def _cover(self, obs: Observation) -> str | None:
         """Hinter Objekten Deckung nehmen. Gute Spieler machen das fast immer und
@@ -158,7 +225,8 @@ class Brain:
         if replan:
             self.goal = goal
             self.path_t = obs.t
-            self.path = self.L.path(obs.me.room, goal, self.team, obs.destroyed, obs.reinforced,
+            reinforced = set() if obs.gadgets.get("hard_breach") else obs.reinforced
+            self.path = self.L.path(obs.me.room, goal, self.team, obs.destroyed, reinforced,
                                     can_breach=(self.team == "attack"),
                                     danger=self._danger(obs.t), noise=self.p.wander, rng=self.rng)
         a.move_to = goal
@@ -177,6 +245,46 @@ class Brain:
         if self.L.rooms[obs.me.room].outside:
             return "run"
         return "walk" if self.rng.random() < 0.5 + 0.4 * self.p.teamplay else "run"
+
+    # ------------------------------------------------------------- Gadgets
+    def _gadget(self, obs: Observation, a: Action):
+        if obs.t < self.next_gadget_t or self.team != "attack":
+            return
+        g = obs.gadgets
+        me = obs.me
+        # Drohne vor dem Push: gute Spieler droneN gezielt Richtung Site, schwache irgendwohin
+        if a.hold and "droht" in a.note and g.get("drone", 0) > 0:
+            path = self.L.path(me.room, self.target, "attack", obs.destroyed, obs.reinforced, can_breach=True)
+            rooms = [r for r in path[1:6] if not self.L.rooms[r].outside]
+            if rooms:
+                room = rooms[-1] if self.rng.random() < self.p.intel else self.rng.choice(rooms)
+                a.gadget = {"type": "drone", "room": room}
+                self.next_gadget_t = obs.t + self.rng.uniform(6, 10)
+                a.note += " | droht " + self.L.rooms[room].name
+            return
+        if not a.path or me.room not in a.path:
+            return
+        i = a.path.index(me.room)
+        if i + 1 >= len(a.path):
+            return
+        nxt = a.path[i + 1]
+        if self.L.rooms[nxt].outside:
+            return
+        known_in = any(e.room == nxt and obs.t - e.t < 5 for e in self.known.values())
+        expect = nxt in self.site and self.skill > 0.5
+        for typ in ("flash", "frag"):
+            if not g.get(typ):
+                continue
+            good = known_in or expect
+            chance = 0.45 if good else 0.015 * (1 - self.skill)   # schwache werfen auch mal ins Leere
+            if self.rng.random() < chance:
+                a.gadget = {"type": typ, "room": nxt}
+                self.next_gadget_t = obs.t + 4
+                if good and self.skill > 0.4:
+                    # gute Spieler warten, bis der Flash platzt, und gehen dann sofort rein
+                    self.pause_until = obs.t + 1.0
+                a.note += f" | wirft {typ} in {self.L.rooms[nxt].name}"
+                return
 
     # ------------------------------------------------------------- Kampf
     def _fight(self, obs: Observation, a: Action) -> Action | None:
@@ -210,13 +318,26 @@ class Brain:
     def _setup_defend(self, site_rooms: list[str]) -> Action:
         self.site = site_rooms
         hi = self.p.teamplay
+        names, weights = self.team_strat_weights(DEFEND_STRATS)
+        self.strat = self.team_rng.choices(names, weights)[0]
         if "n_roam" in self.plan:
             n_roam = self.plan["n_roam"]
+            self.strat = f"gelernt: {n_roam} Roamer"
+        elif self.strat == "stack":
+            n_roam = 0
+        elif self.strat == "roam_heavy":
+            n_roam = self.team_rng.choice([2, 3])
+        elif self.strat == "retake":
+            n_roam = 1
         elif hi > 0.5:
             n_roam = self.team_rng.choice([1, 1, 2])
         else:
             n_roam = self.team_rng.choice([0, 1, 2, 2, 3])
         self.role = "roam" if self.slot < n_roam else "anchor"
+        # Wer gern roamt, roamt manchmal auch gegen den Plan
+        if self.role == "anchor" and self.pers.role == "roamer" and n_roam > 0 \
+                and self.rng.random() < 0.3 + 0.4 * self.pers.ego:
+            self.role = "roam"
         # Anker-Positionen: Site-Räume und direkt angrenzende Innenräume
         opts = list(site_rooms)
         for s in site_rooms:
@@ -228,7 +349,11 @@ class Brain:
         self.team_rng.shuffle(order)
         order.sort(key=lambda r: (0 if r in site_rooms else 1)
                    - (0.5 * self.p.crosshair if self.L.room_props.get(r) else 0))
-        self.home = order[(self.slot) % len(order)]
+        if self.strat == "retake":
+            outer = [r for r in order if r not in site_rooms] or order
+            self.home = outer[self.slot % len(outer)]
+        else:
+            self.home = order[(self.slot) % len(order)]
         far = self.L.hops(site_rooms[0], 4)
         spawn_near = {n for sp in self.L.spawns() for n in self.L.neighbors(sp)}
         self.roam_opts = [r for r, h in far.items() if 2 <= h <= 4 and not self.L.rooms[r].outside
@@ -239,12 +364,53 @@ class Brain:
             for l in self.L.adj[s]:
                 if l.kind == "soft_wall" and self.rng.random() < 0.45 + 0.5 * self.p.intel:
                     reinforce.append(l.key)
+        # Eigene Ideen: Spawnpeek oder ein ungewöhnlicher Winkel
+        if self.rng.random() < self.pers.creativity * 0.5 * (0.3 + self.skill):
+            peek = [n for n in self.spawn_near if not self.L.rooms[n].outside]
+            if peek and self.rng.random() < 0.5:
+                self.idea = "Spawnpeek"
+                self.idea_goal = min(peek, key=lambda r: self.L.dist(r, self.home))
+                self.idea_until = self.rng.uniform(6, 11)
+            else:
+                odd = [r for r, h in self.L.hops(site_rooms[0], 2).items()
+                       if h == 2 and not self.L.rooms[r].outside and r not in opts]
+                if odd:
+                    self.idea = "Off-Angle"
+                    self.home = max(odd, key=lambda r: len(self.L.room_props.get(r, [])) + self.rng.random())
+        # Gadgets in der Vorbereitung
+        gadget, destroy = None, []
+        fav = self.pers.fav_defend
+        if fav == "wire":
+            doors = [l.key for s in site_rooms for l in self.L.adj[s] if l.kind == "door"
+                     and self.L.other(l, s) not in site_rooms]
+            if self.skill < 0.3:   # schwache legen Draht auch mal irgendwohin
+                doors += [l.key for l in self.L.adj[self.home] if l.kind == "door"]
+            self.rng.shuffle(doors)
+            gadget = {"type": "wire", "links": doors[:2]}
+        elif fav == "shield":
+            gadget = {"type": "shield", "room": self.home}
+        elif fav == "impact":
+            cands = []
+            for s in site_rooms + [self.home]:
+                for l in self.L.adj[s]:
+                    if l.kind == "soft_wall" and l.key not in reinforce:
+                        other = self.L.other(l, s)
+                        useful = other in opts and not self.L.rooms[other].outside
+                        cands.append((useful, l.key))
+            if cands:
+                # gute Spieler schießen Rotationslöcher zwischen Site und Ankerräumen,
+                # schwache öffnen auch mal eine Wand, die dem Gegner hilft
+                good = [k for u, k in cands if u]
+                pick = (self.rng.choice(good) if good and self.rng.random() < 0.3 + 0.7 * self.skill
+                        else self.rng.choice([k for _, k in cands]))
+                destroy = [pick]
         start = self.home
         if self.role == "roam" and self.roam_opts:
             start = self.rng.choice(self.roam_opts)
         self.goal = start
         self.next_shift = self.rng.uniform(10, 30)
-        return Action(move_to=start, reinforce=reinforce, note=self.role)
+        return Action(move_to=start, reinforce=reinforce, gadget=gadget, destroy=destroy,
+                      note=self.role + (f" | Idee: {self.idea}" if self.idea else ""))
 
     def _threatened_site_room(self) -> str | None:
         best, bd = None, 99
@@ -257,6 +423,10 @@ class Brain:
 
     def _act_defend(self, obs: Observation, a: Action):
         alive_mates = sum(1 for m in obs.teammates if m.alive)
+        if self.idea == "Spawnpeek" and obs.t < self.idea_until and not obs.planted:
+            self._go(obs, a, self.idea_goal, "sprint")
+            a.note = "Spawnpeek"
+            return
         if obs.planted and obs.plant_room:
             if obs.me.room == obs.plant_room and not obs.visible_enemies:
                 a.defuse = True
@@ -334,7 +504,7 @@ class Brain:
         # Team einigt sich auf eine Site (gleicher team_rng); ohne Info wird geraten
         temp = 0.15 + self.p.temperature * (0.5 if intel else 3.0)
         site = softmax_pick(self.team_rng, self.L.sites, [x * 3 for x in scores], temp)
-        self.lone = self.rng.random() < (1 - self.p.teamplay) * 0.35
+        self.lone = self.rng.random() < (1 - self.p.teamplay) * 0.35 + self.pers.lurk * 0.1
         if self.lone:
             site = self.rng.choice(self.L.sites)
         self.site = site["rooms"]
@@ -346,7 +516,15 @@ class Brain:
         pinch = min(spawns, key=lambda sp: spawn_cost(sp, pinch_room) + self.team_rng.random() * 3)
         self.target = main_room
         spawn = main
-        split = self.plan.get("split", self.p.teamplay > 0.5)
+        if "strat" in self.plan:
+            self.strat = self.plan["strat"]
+        elif "tempo" in self.plan or "split" in self.plan:
+            self.strat = "rush" if self.plan.get("tempo") == "rush" else (
+                "split" if self.plan.get("split") else "default")
+        else:
+            names, weights = self.team_strat_weights(ATTACK_STRATS)
+            self.strat = self.team_rng.choices(names, weights)[0]
+        split = self.plan.get("split", self.strat == "split" or (self.strat == "default" and self.p.teamplay > 0.5))
         if split and self.slot >= 3:
             spawn, self.target = pinch, pinch_room
         if self.lone:
@@ -361,9 +539,42 @@ class Brain:
             self.go_time = self.rng.uniform(2, 6)
         elif tempo == "slow":
             self.go_time = self.rng.uniform(25, 45)
+        if self.strat == "rush" and "tempo" not in self.plan:
+            self.go_time = self.rng.uniform(2, 6)
+        self.go_time *= 0.6 + 0.8 * self.pers.patience
+        self.drop_to = None
+        self.fake_until = None
+        self.real_target = self.target
+        if self.strat == "vertical":
+            # von oben: in den Raum über der Site, dann durch die Luke runter
+            hatches = [(l.a, l.b) for l in self.L.links.values() if l.kind == "hatch" and l.b in self.site]
+            if hatches and self.slot <= 2:
+                upper, lower = self.team_rng.choice(hatches)
+                self.target, self.drop_to = upper, lower
+        elif self.strat == "fake" and self.slot <= 1:
+            others = [s for s in self.L.sites if s["rooms"] != self.site]
+            if others:
+                self.target = self.team_rng.choice(others)["rooms"][0]
+                self.fake_until = self.go_time + self.rng.uniform(15, 30)
+        # Eigene Ideen
+        if self.rng.random() < self.pers.creativity * 0.5 * (0.3 + self.skill) and not self.lone:
+            path = self.L.path(spawn, self.real_target, "attack", set(), set(), can_breach=True)
+            inner = [r for r in path if not self.L.rooms[r].outside]
+            if self.pers.lurk > 0.45:
+                between = [r for r, h in self.L.hops(self.real_target, 3).items()
+                           if h == 2 and not self.L.rooms[r].outside and r not in path]
+                if between:
+                    self.idea, self.idea_goal = "Lurk", self.rng.choice(between)
+                    self.idea_until = 999
+            elif len(inner) >= 3:
+                self.idea, self.idea_goal = "Flankenwache", inner[len(inner) // 3]
+                self.idea_until = self.go_time + self.rng.uniform(25, 40)
         self.wait_budget = 6.0
         self.clear_target: tuple[float, str] | None = None
-        return Action(spawn=spawn, note="lone wolf" if self.lone else "team")
+        note = "lone wolf" if self.lone else "team"
+        if self.idea:
+            note += f" | Idee: {self.idea}"
+        return Action(spawn=spawn, note=note)
 
     def _act_attack(self, obs: Observation, a: Action):
         me = obs.me
@@ -376,6 +587,16 @@ class Brain:
                 self.site = list(obs.site_rooms)
                 self.target = self.rng.choice(self.site)
                 self.pending_goal = None
+        if self.drop_to and me.room == self.target:
+            self.target, self.drop_to = self.drop_to, None
+            a.note = "springt durch die Luke"
+        if self.fake_until is not None and obs.t >= self.fake_until:
+            self.target, self.fake_until = self.real_target, None
+        if (self.idea and obs.t < self.idea_until and not me.has_defuser and not obs.planted
+                and obs.time_left > 70):
+            self._go(obs, a, self.idea_goal, "sneak" if self.pers.sneaky > 0.5 else "walk")
+            a.note = self.idea
+            return
         if obs.planted:
             # Post-Plant: Sichtlinie auf den Defuser halten
             spots = [obs.plant_room] + [n for n in self.L.neighbors(obs.plant_room)
@@ -393,6 +614,11 @@ class Brain:
 
         if me.has_defuser:
             if me.room in self.site and not obs.visible_enemies:
+                if obs.gadgets.get("smoke") and self.known and not obs.smoked:
+                    a.gadget = {"type": "smoke", "room": me.room}
+                    a.hold = True
+                    a.note = "Rauch zum Planten"
+                    return
                 a.plant = True
                 a.note = "plantet"
                 return
@@ -442,5 +668,5 @@ class Brain:
 
 
 def make_brain(layout: Layout, team: str, slot: int, profile: RankProfile, seed: int, team_seed: int,
-               plan: dict | None = None) -> Brain:
-    return Brain(layout, team, slot, profile, seed, team_seed, plan)
+               plan: dict | None = None, personality: Personality | None = None) -> Brain:
+    return Brain(layout, team, slot, profile, seed, team_seed, plan, personality)

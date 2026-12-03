@@ -29,10 +29,29 @@ class HumanModel:
         return max(0.12, t)
 
     def shot(self, moving: bool, close: bool, holding_angle: bool, shots_fired: int,
-             target_cover: str | None = None) -> str:
+             target_cover: str | None = None, stance: str = "stand", target_stance: str = "stand",
+             target_lean: int = 0, blinded: bool = False, sprinting: bool = False) -> str:
         """Ergebnis eines Schusses: 'hs' | 'hit' | 'miss'.
         target_cover: 'low' (nur Oberkörper sichtbar) | 'high' (nur Kopf/Schulter beim Peeken)."""
         acc, hs = self.p.accuracy, self.p.headshot
+        if blinded:
+            acc *= 0.08
+            hs *= 0.05
+        if sprinting:
+            acc *= 0.25
+            hs *= 0.2
+        if stance == "crouch":
+            acc *= 1.08
+        elif stance == "prone":
+            acc *= 1.15
+            hs *= 1.1
+        if target_stance == "crouch":
+            acc *= 0.9
+        elif target_stance == "prone":
+            acc *= 0.6
+            hs *= 1.15   # wer liegt, zeigt vor allem den Kopf
+        if target_lean:
+            acc *= 0.7
         if target_cover == "low":
             acc *= 0.45
             hs *= 0.9
@@ -59,8 +78,19 @@ class HumanModel:
         return "miss"
 
     def spot_chance(self, dt: float, same_room: bool, target_moving: bool, expected: bool,
-                    target_cover: str | None = None) -> float:
+                    target_cover: str | None = None, target_stance: str = "stand",
+                    target_lean: int = 0, blinded: bool = False, smoke: bool = False) -> float:
+        if blinded:
+            return 0.0
         rate = 1.8 * self.p.spot * (1.6 if same_room else 0.8)
+        if smoke:
+            rate *= 0.2
+        if target_stance == "crouch":
+            rate *= 0.85
+        elif target_stance == "prone":
+            rate *= 0.55
+        if target_lean:
+            rate *= 0.8
         if target_cover == "low":
             rate *= 0.75
         elif target_cover == "high":

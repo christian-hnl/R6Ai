@@ -30,3 +30,16 @@ def test_trainer_runs_and_snapshot_is_json(tmp_path):
     assert os.path.exists(tmp_path / "state.json")
     again = Trainer([MAP], str(tmp_path / "state.json"))
     assert again.rounds == tr.rounds
+
+
+def test_archive_and_geometry(tmp_path):
+    tr = Trainer([MAP], None, eval_every=1000, air_speed=1e9)
+    tr.sample_every = 10
+    tr.run_forever(max_rounds=40)
+    assert tr.archive
+    e = next(iter(tr.archive.values()))
+    view = json.loads(json.dumps(e["view"]))
+    assert view["replay"]["frames"] and len(view["replay"]["names"]) == 10
+    assert "aim" in view["replay"]["frames"][0]
+    geo = json.loads(tr.geometry(tr.layouts[0].name))
+    assert len(geo["boxes"]) > 20

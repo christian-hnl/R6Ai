@@ -151,7 +151,7 @@ function makePlayer(id, teamIdx, name) {
   const defu = new THREE.Mesh(new THREE.OctahedronGeometry(0.18), new THREE.MeshBasicMaterial({ color: 0xd7ff3a }));
   defu.position.z = 2.55; defu.visible = false;
   const label = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, transparent: true, sizeAttenuation: false }));
-  label.scale.set(0.13, 0.036, 1); label.position.z = 2.25; label.renderOrder = 10;
+  label.scale.set(0.11, 0.031, 1); label.position.z = 2.25; label.renderOrder = 10;
   g.add(pose, ring, defu, label);
   for (const m of [body, head]) m.userData.pid = id;
   g.userData = { id, teamIdx, name, col: '#' + col.toString(16).padStart(6, '0'), pose, ghost, ring, defu, label, mat,
@@ -284,6 +284,7 @@ function render(st) {
     const crouch = stance === 'prone' ? 0.35 : stance === 'crouch' ? 0.68 : (nb[10] && !Math.hypot(dx, dy) ? 0.72 : 1);
     ud.pose.scale.set(1, 1, alive ? crouch : 1);
     ud.pose.rotation.y = alive ? 0 : -Math.PI / 2;
+    ud.pose.rotation.x = alive ? (nb[12] || 0) * 0.28 : 0;   // Lehnen links/rechts
     ud.pose.position.z = alive ? 0 : 0.3;
     ud.mat.color.set(alive ? TEAM_COL[ud.teamIdx] : 0x3a3f47);
     ud.mat.emissiveIntensity = alive ? 0.18 : 0;

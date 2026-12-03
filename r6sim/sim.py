@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from r6brain import (Action, AgentView, EnemyInfo, Layout, Observation, individual_profile,
                      make_brain, rank_profile)
+from r6brain.personality import Personality, sample_personality
 from r6brain.layout import CROSS_COST
 
 DT = 0.25
@@ -13,8 +14,13 @@ ROUND_TIME = 180.0
 PLANT_TIME = 7.0
 DEFUSE_TIME = 7.0
 FUSE_TIME = 45.0
-SPEED = {"run": 4.5, "walk": 2.8, "careful": 1.6}
-LOUD = {"run": 2.2, "walk": 0.7, "careful": 0.12}
+SPEED = {"sprint": 5.6, "run": 4.5, "walk": 2.8, "careful": 1.6, "sneak": 1.3}
+LOUD = {"sprint": 3.2, "run": 2.2, "walk": 0.7, "careful": 0.12, "sneak": 0.05}
+PRONE_SPEED = 0.7
+FLASH_DELAY, FLASH_TIME = 1.0, 2.5
+FRAG_DELAY = 1.6
+SMOKE_TIME = 12.0
+DRONE_TIME = 3.0
 BODY_DMG = 34
 RPS = 9.0
 
@@ -44,6 +50,13 @@ class Agent:
     inbox: list = field(default_factory=list)
     note: str = ""
     cover: str | None = None        # Prop-ID, hinter dem der Agent gerade in Deckung ist
+    stance: str = "stand"
+    lean: int = 0
+    move: str = "hold"
+    gadget_hand: str | None = None
+    gadgets: dict = field(default_factory=dict)
+    blinded_until: float = -1.0
+    shield_room: str | None = None
     kills: int = 0
     hs_kills: int = 0
 
@@ -62,7 +75,8 @@ class RoundResult:
 
 class Round:
     def __init__(self, layout: Layout, atk_rank: str, def_rank: str, seed: int,
-                 site_index: int | None = None, record: bool = False, plans: dict | None = None):
+                 site_index: int | None = None, record: bool = False, plans: dict | None = None,
+                 personalities: dict | None = None):
         self.L = layout
         self.rng = random.Random(seed)
         self.t = 0.0
@@ -77,6 +91,10 @@ class Round:
         self.events: list = []
         self.frames: list = []
         self.record = record
+        self.smoke: dict[str, float] = {}      # Raum -> Rauch bis
+        self.wires: set = set()                # Link-Keys mit Stacheldraht
+        self.pending: list[tuple] = []         # (Zeitpunkt, Art, Werfer, Raum)
+        pers_rng = random.Random(seed * 7919 + 17)
         si = site_index if site_index is not None else self.rng.randrange(len(layout.sites))
         self.site = layout.sites[si]
         self.agents: list[Agent] = []
@@ -87,13 +105,29 @@ class Round:
             for slot in range(5):
                 prof = individual_profile(base, self.rng)
                 aid = len(self.agents)
+                pers = (personalities or {}).get(aid) or sample_personality(pers_rng)
                 brain = make_brain(layout, team, slot, prof, self.rng.randrange(1 << 30), tseed[team],
-                                   (plans or {}).get(team))
+                                   (plans or {}).get(team), pers)
                 off = (self.rng.uniform(-3, 3), self.rng.uniform(-3, 3))
-                self.agents.append(Agent(aid, team, slot, brain, "", 0, 0, 0, off))
+                ag = Agent(aid, team, slot, brain, "", 0, 0, 0, off)
+                ag.gadgets = self._loadout(team, slot, pers)
+                self.agents.append(ag)
         self._setup()
 
     # ---------------------------------------------------------------- Setup
+    @staticmethod
+    def _loadout(team: str, slot: int, pers: Personality) -> dict:
+        """Generische Gadgets (keine Operator-Kopien)."""
+        if team == "attack":
+            g = {"drone": 2}
+            g[pers.fav_attack] = 1 if pers.fav_attack == "frag" else 2
+            if slot in (0, 3):
+                g["breach"] = 2
+            if slot == 2:
+                g["hard_breach"] = 1
+            return g
+        return {pers.fav_defend: 1 if pers.fav_defend == "shield" else 2}
+
     def _place(self, ag: Agent, room: str):
         r = self.L.rooms[room]
         ag.room, ag.x, ag.y, ag.floor = room, r.x + ag.offset[0], r.y + ag.offset[1], r.floor
@@ -102,12 +136,31 @@ class Round:
         defs = [a for a in self.agents if a.team == "defend"]
         atks = [a for a in self.agents if a.team == "attack"]
         reinf = []
+        destroy = []
         for d in defs:
             act = d.brain.setup(site_rooms=self.site["rooms"])
             self._place(d, act.move_to)
             reinf += act.reinforce
+            g = act.gadget or {}
+            if g.get("type") == "wire" and d.gadgets.get("wire"):
+                for key in g.get("links", [])[: d.gadgets["wire"]]:
+                    self.wires.add(tuple(key))
+                    d.gadgets["wire"] -= 1
+            elif g.get("type") == "shield" and d.gadgets.get("shield"):
+                d.shield_room = g["room"]
+                d.gadgets["shield"] -= 1
+            for key in act.destroy:
+                if d.gadgets.get("impact"):
+                    destroy.append(tuple(key))
+                    d.gadgets["impact"] -= 1
         self.rng.shuffle(reinf)
         self.reinforced = set(reinf[:10])
+        for key in destroy:
+            if key not in self.reinforced:
+                self.destroyed.add(key)
+        prep = ({"t": 0, "type": "prep", "wires": [list(k) for k in self.wires],
+                            "holes": [list(k) for k in destroy],
+                            "shields": {d.id: d.shield_room for d in defs if d.shield_room}})
         # Drohnenphase: je besser das Team, desto mehr Verteidiger werden gefunden
         intel_q = sum(a.brain.p.intel for a in atks) / len(atks)
         intel = [EnemyInfo(d.id, d.room, 0.0, "intel") for d in defs if self.rng.random() < intel_q * 0.75]
@@ -119,6 +172,7 @@ class Round:
         self.rng.choice(atks).has_defuser = True
         self.events.append({"t": 0, "type": "setup", "site": self.site["name"],
                             "intel": [i.id for i in intel], "reinforced": [list(k) for k in self.reinforced]})
+        self.events.append(prep)
 
     # ---------------------------------------------------------------- Helpers
     def enemies(self, ag: Agent):
@@ -141,18 +195,59 @@ class Round:
         return out
 
     # ---------------------------------------------------------------- Tick
+    def _los(self, ra: str, rb: str) -> bool:
+        if ra != rb and (ra in self.smoke or rb in self.smoke):
+            return False
+        return self.L.los(ra, rb, self.destroyed)
+
+    def _effects(self):
+        """Gadget-Wirkungen, die zeitverzögert eintreten (Drohne, Flash, Frag, Rauch)."""
+        self.smoke = {r: t for r, t in self.smoke.items() if t > self.t}
+        due = [p for p in self.pending if p[0] <= self.t]
+        self.pending = [p for p in self.pending if p[0] > self.t]
+        for _, kind, thrower, room in due:
+            if kind == "drone":
+                found = [e for e in self.enemies(thrower) if e.room == room]
+                for e in found:
+                    if self.rng.random() < 0.45 + 0.5 * thrower.brain.p.intel:
+                        info = EnemyInfo(e.id, room, self.t, "intel")
+                        thrower.heard.append(info)
+                        for m in self.mates(thrower):
+                            if m.alive:
+                                m.inbox.append(info)
+                if any(r == room for r in self.site["rooms"]):
+                    self.site_found = True
+            elif kind == "flash":
+                for g in self.agents:
+                    if g.alive and g.room == room and self._cover_h(g) != "high":
+                        if self.rng.random() < 0.8:
+                            g.blinded_until = self.t + FLASH_TIME * self.rng.uniform(0.6, 1.0)
+            elif kind == "frag":
+                for g in [g for g in self.agents if g.alive and g.room == room]:
+                    if self.rng.random() < 0.75:
+                        dmg = self.rng.uniform(30, 110) * (0.4 if self._cover_h(g) else 1.0)
+                        if g.stance == "prone":
+                            dmg *= 0.7
+                        g.hp -= int(dmg)
+                        g.damaged_by = thrower.id if g.team != thrower.team else None
+                        if g.hp <= 0:
+                            self._kill(thrower, g, False, weapon="frag")
+
     def step(self):
         alive = [a for a in self.agents if a.alive]
+        self._effects()
+        alive = [a for a in alive if a.alive]
         # 1) Wahrnehmung
         for a in alive:
             for e in self.enemies(a):
-                if self.L.los(a.room, e.room, self.destroyed):
+                if self._los(a.room, e.room):
                     if e.id not in a.contacts:
                         known = a.brain.known.get(e.id)
                         expected = bool(known and known.room in (e.room, *self.L.neighbors(e.room))
                                         and a.holding)
-                        if self.rng.random() < a.brain.human.spot_chance(DT, a.room == e.room, e.moving, expected,
-                                                                         self._cover_h(e)):
+                        if self.rng.random() < a.brain.human.spot_chance(
+                                DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
+                                self.t < a.blinded_until, e.room in self.smoke):
                             a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected),
                                                 "shots": 0, "expected": expected}
                 else:
@@ -174,7 +269,9 @@ class Round:
                 plant_room=self.plant_room,
                 defuser_room=self.defuser_room if a.team == "attack" else None,
                 site_rooms=self.site["rooms"] if (a.team == "defend" or self.site_found) else None,
-                enemies_alive=len(self.enemies(a)))
+                enemies_alive=len(self.enemies(a)), gadgets=dict(a.gadgets),
+                blinded=self.t < a.blinded_until, smoked=set(self.smoke),
+                wires=self.wires if a.team == "defend" else set())
             a.heard, a.inbox, a.damaged_by = [], [], None
             act = a.brain.act(obs)
             actions[a.id] = act
@@ -187,7 +284,7 @@ class Round:
         # Angreifer erkennen die Site, sobald einer drin oder direkt daneben ist (Defuser-Objekt sichtbar)
         if not self.site_found:
             near = set(self.site["rooms"]) | {n for r in self.site["rooms"] for n in self.L.neighbors(r)
-                                              if self.L.los(n, r, self.destroyed)}
+                                              if self._los(n, r)}
             if any(a.team == "attack" and a.room in near for a in alive):
                 self.site_found = True
                 self.events.append({"t": self.t, "type": "site_found"})
@@ -201,20 +298,43 @@ class Round:
             if a.alive and a.moving:
                 for e in self.enemies(a):
                     if e.room in self._near_rooms(a.room) and e.id not in [c for c in e.contacts]:
-                        if self.rng.random() < e.brain.human.hear_chance(DT, LOUD[getattr(a, "_speed", "walk")]):
+                        if self.rng.random() < e.brain.human.hear_chance(DT, LOUD.get(getattr(a, "_speed", "walk"), 0.7)
+                                                                         * (0.3 if a.stance == "prone" else 1.0)):
                             e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
         if self.record and abs(self.t * 2 - round(self.t * 2)) < 1e-6:
             self.frames.append({"t": round(self.t, 2), "agents": [
                 [g.id, g.team, round(g.x, 1), round(g.y, 1), g.floor, g.room, g.hp, int(g.alive),
-                 int(g.has_defuser), g.note, g.cover] for g in self.agents],
+                 int(g.has_defuser), g.note, g.cover, g.stance, g.lean, g.move, g.gadget_hand]
+                for g in self.agents],
                 "aim": {g.id: actions[g.id].engage for g in self.agents
                         if g.id in actions and actions[g.id].engage is not None}})
         self.t += DT
+
+    def _use_gadget(self, a: Agent, g: dict):
+        typ, room = g.get("type"), g.get("room")
+        if not a.gadgets.get(typ) or not room:
+            return
+        if typ in ("flash", "frag") and room != a.room and room not in self.L.neighbors(a.room):
+            return
+        a.gadgets[typ] -= 1
+        a.gadget_hand = typ
+        if typ == "smoke":
+            self.smoke[room] = self.t + SMOKE_TIME
+        else:
+            delay = {"drone": DRONE_TIME, "flash": FLASH_DELAY, "frag": FRAG_DELAY}[typ]
+            self.pending.append((self.t + delay, typ, a, room))
+        self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": typ, "room": room,
+                            "target": room})
 
     def _move(self, a: Agent, act: Action):
         a.moving = False
         a.holding = act.hold
         a._speed = act.speed
+        a.stance, a.lean = act.stance, act.lean
+        a.gadget_hand = None
+        a.move = "hold" if act.hold or act.plant or act.defuse else act.speed
+        if act.gadget:
+            self._use_gadget(a, act.gadget)
         if a.breaching:
             if self.t >= a.busy_until:
                 self.destroyed.add(a.breaching)
@@ -252,15 +372,37 @@ class Round:
         if link is None:
             return
         if not self.L.passable(link, a.room, self.destroyed, a.team):
-            if a.team == "attack" and link.kind == "soft_wall" and link.key not in self.reinforced:
-                a.breaching = link.key
-                a.busy_until = self.t + 3.0
+            if a.team == "attack" and link.kind == "soft_wall":
+                if link.key not in self.reinforced:
+                    a.breaching = link.key
+                    if a.gadgets.get("breach"):
+                        # Sprengladung: schneller und gefährlich für Gegner direkt dahinter
+                        a.gadgets["breach"] -= 1
+                        a.gadget_hand = "breach"
+                        a.busy_until = self.t + 1.5
+                        for e in self.enemies(a):
+                            if e.room == nxt and self.rng.random() < 0.3:
+                                e.hp -= 50
+                                e.damaged_by = a.id
+                                if e.hp <= 0:
+                                    self._kill(a, e, False, weapon="breach")
+                        self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": "breach",
+                                            "room": nxt, "target": list(link.key)})
+                    else:
+                        a.busy_until = self.t + 3.0
+                elif a.gadgets.get("hard_breach"):
+                    a.gadgets["hard_breach"] -= 1
+                    a.gadget_hand = "hard_breach"
+                    a.breaching = link.key
+                    a.busy_until = self.t + 3.5
+                    self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": "hard_breach",
+                                        "room": nxt, "target": list(link.key)})
             return
         r0, r1 = self.L.rooms[a.room], self.L.rooms[nxt]
         tx, ty = r1.x + a.offset[0], r1.y + a.offset[1]
         dx, dy = tx - a.x, ty - a.y
         d = math.hypot(dx, dy)
-        step = SPEED.get(act.speed, 2.8) * DT
+        step = (PRONE_SPEED if act.stance == "prone" else SPEED.get(act.speed, 2.8)) * DT
         if d > 1e-6:
             f = min(1.0, step / d)
             a.x += dx * f
@@ -273,11 +415,21 @@ class Round:
         if d1 <= d0 or d < 0.5:
             a.room, a.floor = nxt, r1.floor
             a.busy_until = self.t + CROSS_COST.get(link.kind, 0.3) * 0.6
+            if a.team == "attack" and link.key in self.wires:
+                # Stacheldraht: bremst und macht Lärm
+                a.busy_until += 1.5
+                for e in self.enemies(a):
+                    if e.room in self.L.hops(nxt, 2) and self.rng.random() < 0.7:
+                        e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
             if a.team == "attack" and self.defuser_room == nxt:
                 a.has_defuser, self.defuser_room = True, None
 
     def _cover_h(self, ag: Agent):
-        return self.L.props[ag.cover].height if ag.cover and not ag.moving else None
+        if ag.moving:
+            return None
+        if ag.shield_room and ag.room == ag.shield_room:
+            return "high"
+        return self.L.props[ag.cover].height if ag.cover else None
 
     def _cover_spot(self, a: Agent, prop) -> tuple:
         """Position hinter dem Objekt, abgewandt von der wahrscheinlichsten Gefahr."""
@@ -333,7 +485,9 @@ class Round:
             n = int(RPS * DT) + (1 if self.rng.random() < (RPS * DT) % 1 else 0)
             for _ in range(n):
                 res = a.brain.human.shot(a.moving, a.room == e.room,
-                                         a.holding and c["expected"], c["shots"], self._cover_h(e))
+                                         a.holding and c["expected"], c["shots"], self._cover_h(e),
+                                         a.stance, e.stance, e.lean, self.t < a.blinded_until,
+                                         a.moving and a._speed == "sprint")
                 c["shots"] += 1
                 if res != "miss":
                     dmg.append((a, e, res))
@@ -353,15 +507,20 @@ class Round:
                 if e.hp <= 0:
                     self._kill(a, e, res == "hs")
 
-    def _kill(self, killer: Agent, victim: Agent, hs: bool):
+    def _kill(self, killer: Agent, victim: Agent, hs: bool, weapon: str = "gun"):
+        if not victim.alive:
+            return
         victim.alive, victim.hp, victim._died_at = False, 0, self.t
         victim.moving = False
-        killer.kills += 1
-        killer.hs_kills += int(hs)
-        self.kills.append((round(self.t, 2), killer.id, killer.team, victim.id, hs))
+        teamkill = killer.team == victim.team
+        if not teamkill:
+            killer.kills += 1
+            killer.hs_kills += int(hs)
+            self.kills.append((round(self.t, 2), killer.id, killer.team, victim.id, hs))
         self.events.append({"t": self.t, "type": "kill", "by": killer.id, "victim": victim.id,
                             "hs": hs, "room": victim.room, "victim_cover": victim.cover,
-                            "killer_cover": killer.cover})
+                            "killer_cover": killer.cover, "weapon": weapon, "teamkill": teamkill,
+                            "victim_stance": victim.stance})
         if victim.has_defuser:
             victim.has_defuser = False
             self.defuser_room = victim.room
@@ -400,6 +559,10 @@ class Round:
                       "ranks": self.ranks,
                       "rooms": [vars(r) for r in self.L.rooms.values()],
                       "links": [{"a": l.a, "b": l.b, "kind": l.kind} for l in self.L.links.values()],
+                      "personalities": {a.id: dict(a.brain.pers.to_dict(), idea=a.brain.idea)
+                                        for a in self.agents},
+                      "strats": {t: next(a.brain.strat for a in self.agents if a.team == t)
+                                 for t in ("attack", "defend")},
                       "props": [vars(p) for p in self.L.props.values()],
                       "frames": self.frames, "events": self.events}
         return RoundResult(winner, reason, round(self.t, 2), self.site["name"], self.planted, self.kills,
@@ -408,8 +571,9 @@ class Round:
 
 
 def simulate_round(layout: Layout, atk_rank: str, def_rank: str, seed: int, record: bool = False,
-                   site_index: int | None = None, plans: dict | None = None) -> RoundResult:
-    return Round(layout, atk_rank, def_rank, seed, site_index, record, plans).run()
+                   site_index: int | None = None, plans: dict | None = None,
+                   personalities: dict | None = None) -> RoundResult:
+    return Round(layout, atk_rank, def_rank, seed, site_index, record, plans, personalities).run()
 
 
 class Match:
@@ -419,7 +583,24 @@ class Match:
         self.L, self.atk, self.dfn, self.seed = layout, atk_rank, def_rank, seed
 
     def play(self, rounds: int) -> dict:
-        res = [simulate_round(self.L, self.atk, self.dfn, self.seed * 100003 + i) for i in range(rounds)]
+        """Gleiche 10 Spieler über alle Runden: Persönlichkeit bleibt, Tilt baut sich auf und ab."""
+        prng = random.Random(self.seed * 31 + 7)
+        pers = {aid: sample_personality(prng) for aid in range(10)}
+        res = []
+        for i in range(rounds):
+            r = simulate_round(self.L, self.atk, self.dfn, self.seed * 100003 + i, personalities=pers)
+            res.append(r)
+            first_dead = {k[3] for k in r.kills[:1]}
+            for aid, team, _, kills, alive in r.agents:
+                p = pers[aid]
+                if r.winner == team:
+                    p.tilt *= 0.5
+                else:
+                    p.tilt = min(1.0, p.tilt + 0.12 * p.tilt_sensitivity)
+                if aid in first_dead:
+                    p.tilt = min(1.0, p.tilt + 0.15 * p.tilt_sensitivity)
+                if kills >= 2:
+                    p.tilt *= 0.6
         kills = [k for r in res for k in r.kills]
         def side(team):
             ks = [k for k in kills if k[2] == team]

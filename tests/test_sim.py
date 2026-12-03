@@ -55,3 +55,34 @@ def test_chalet_blockout_realizes_all_links():
         boxes, unrealized = build_boxes(json.load(f))
     assert unrealized == []
     assert sum(b["kind"] == "soft_wall" for b in boxes) >= 10
+
+
+def test_human_behaviour_scales_with_rank():
+    from r6sim.sim import Round
+    ch = Layout.load(os.path.join(os.path.dirname(__file__), "..", "maps", "chalet_approx.json"))
+    def stats(rank):
+        tk = lean = hold = ideas = 0
+        gadgets = set()
+        for s in range(25):
+            r = Round(ch, rank, rank, s, record=True)
+            r.run()
+            tk += sum(1 for e in r.events if e["type"] == "kill" and e.get("teamkill"))
+            gadgets |= {e["gadget"] for e in r.events if e["type"] == "gadget"}
+            ideas += sum(1 for a in r.agents if a.brain.idea)
+            for f in r.frames:
+                for g in f["agents"]:
+                    if g[7] and g[13] == "hold":
+                        hold += 1
+                        lean += g[12] != 0
+        return tk, lean / hold, ideas, gadgets
+    lo, hi = stats("copper"), stats("champion")
+    assert lo[0] >= hi[0]            # schwache Teams werfen öfter ins eigene Team
+    assert hi[1] > lo[1]             # gute Spieler lehnen öfter um Ecken
+    assert hi[2] > lo[2]             # mehr eigene Ideen
+    assert {"drone", "flash"} <= hi[3]
+
+
+def test_match_keeps_personalities_and_tilt():
+    from r6sim import Match
+    m = Match(L, "gold", "gold", seed=5).play(20)
+    assert m["rounds"] == 20

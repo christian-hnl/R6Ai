@@ -90,12 +90,12 @@
 
   .mapwrap { position: relative; height: clamp(460px, 64vh, 760px); background: #0b0f15; overflow: hidden; }
   .mapwrap:fullscreen { height: 100vh; }
-  #view3d { position: absolute; inset: 0; }
-  #view3d canvas { display: block; width: 100%; height: 100%; outline: none; }
+  .v3d { position: absolute; inset: 0; }
+  .v3d canvas { display: block; width: 100%; height: 100%; outline: none; }
   .radar { position: absolute; left: 10px; bottom: 10px; width: 250px; height: 165px; background: rgba(7,9,13,.82);
            border: 1px solid var(--line2); border-radius: 3px; }
   .radar.big { width: auto; right: 10px; top: 10px; height: auto; }
-  #map { width: 100%; height: 100%; display: block; cursor: pointer; }
+  .radar canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
   .modes { display: flex; gap: 4px; flex-wrap: wrap; }
   .btn { border: 1px solid var(--line2); background: var(--panel2); color: var(--mute); font: 700 12px var(--cond); letter-spacing: .12em;
          text-transform: uppercase; padding: 5px 10px; border-radius: 2px; cursor: pointer; white-space: nowrap; }
@@ -520,7 +520,7 @@ class Viewer {
     const ag = fr.agents.find(a => a[0] === this.sel); if (!ag) return;
     const ti = ag[1] === 'attack' ? tA : 1 - tA;
     r['hud-n'].textContent = R.names[this.sel]; r['hud-n'].style.color = TEAM_COL[ti];
-    r['hud-s'].textContent = `${ag[1] === 'attack' ? 'Angriff' : 'Verteidigung'} · ${(R.roomById[ag[5]] || {}).name || ''}${ag[7] ? (ag[9] ? ' · ' + ag[9] : '') : ' · ausgeschaltet'}`;
+    r['hud-s'].textContent = `${ag[1] === 'attack' ? 'Angriff' : 'Verteidigung'} · ${(R.roomById[ag[5]] || {}).name || ''}${ag[7] ? (ag[9] ? ' · ' + ag[9] : '') + (ag[11] && ag[11] !== 'stand' ? ' · ' + ({crouch: 'hockt', prone: 'liegt'}[ag[11]] || ag[11]) : '') + (ag[14] ? ' · hält ' + ag[14] : '') : ' · ausgeschaltet'}`;
     r['hud-hp'].style.width = ag[6] + '%'; r['hud-hp'].style.background = TEAM_COL[ti];
   }
   renderRoster(R, fr, tA) {
