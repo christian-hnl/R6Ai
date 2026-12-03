@@ -235,7 +235,7 @@
 const $ = id => document.getElementById(id);
 const RANK_DE = {copper:'Kupfer', bronze:'Bronze', silver:'Silber', gold:'Gold', platinum:'Platin', emerald:'Smaragd', diamond:'Diamant', champion:'Champion'};
 // Ränge sind geordnet: eine Farbe, hell -> kräftig (sequenziell)
-const RANK_COL = ['#4b5a52','#5b7560','#6a906c','#7aab76','#93c47a','#b0dc6a','#c8ef4e','#d7ff3a'];
+const RANK_COL = ['#55705f','#628468','#6f9872','#7dac79','#92c27c','#aad672','#c2ea5c','#d7ff3a'];
 const TEAM_COL = ['#ff8a2a', '#2fc6ff'];
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const fmtT = s => { s = Math.max(0, Math.ceil(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
@@ -373,7 +373,7 @@ function renderFeed(R, t) {
 // ------------------------------------------------------------------ Minimap
 const cv = $('map'), cx = cv.getContext('2d');
 function sizeCanvas() {
-  const w = $('mapwrap').clientWidth, h = Math.max(420, Math.min(560, w * 0.52));
+  const w = $('mapwrap').clientWidth, h = Math.max(440, Math.min(600, w * 0.58));
   const dpr = window.devicePixelRatio || 1;
   cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px';
   cx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -386,14 +386,22 @@ function geometry(R, w, h) {
   const floors = [...new Set(R.rooms.map(r => r.floor))].sort((a, b) => a - b);
   const X0 = Math.min(...R.rooms.map(r => r.x)), X1 = Math.max(...R.rooms.map(r => r.x));
   const Y0 = Math.min(...R.rooms.map(r => r.y)), Y1 = Math.max(...R.rooms.map(r => r.y));
-  const pad = 26, top = 48, bottom = 34;
-  const cols = floors.length;
-  const pw = (w - pad * (cols + 1)) / cols, ph = h - top - bottom;
-  const s = Math.min(pw / Math.max(X1 - X0, 1), ph / Math.max(Y1 - Y0, 1));
-  const ox = (pw - (X1 - X0) * s) / 2, oy = (ph - (Y1 - Y0) * s) / 2;
-  G = {floors, pw, ph, top, pad, pos: (f, x, y) => {
-    const c = floors.indexOf(f);
-    return [pad + c * (pw + pad) + ox + (x - X0) * s, top + oy + (y - Y0) * s];
+  const pad = 18, head = 26, feed = w > 760 ? 200 : 0, n = floors.length;
+  const spanX = Math.max(X1 - X0, 1), spanY = Math.max(Y1 - Y0, 1);
+  // Etagen als Raster anordnen (1 Reihe oder 2x2 …), je nachdem was größer wird
+  let best = null;
+  for (let rows = 1; rows <= n; rows++) {
+    const cols = Math.ceil(n / rows);
+    const pw = (w - feed - pad * (cols + 1)) / cols, ph = (h - 18 - rows * (head + pad)) / rows;
+    const sc = Math.min(pw / (spanX + 12), ph / (spanY + 8));
+    if (!best || sc > best.s) best = {rows, cols, pw, ph, s: sc};
+  }
+  const {cols, pw, ph, s} = best;
+  const ox = (pw - spanX * s) / 2, oy = (ph - spanY * s) / 2;
+  const cell = c => [pad + (c % cols) * (pw + pad), 10 + head + Math.floor(c / cols) * (ph + head + pad)];
+  G = {floors, pw, ph, cell, bw: Math.max(30, Math.min(58, s * 7)), pos: (f, x, y) => {
+    const [cx0, cy0] = cell(floors.indexOf(f));
+    return [cx0 + ox + (x - X0) * s, cy0 + oy + (y - Y0) * s];
   }};
   geomKey = key; return G;
 }
@@ -407,10 +415,10 @@ function drawMap(R, fa, fb, k, plant) {
   const g = geometry(R, w, h);
   const fname = {'-1': 'Keller', '0': 'Erdgeschoss', '1': 'Obergeschoss', '2': 'Dach'};
   g.floors.forEach((f, c) => {
-    const x = g.pad + c * (g.pw + g.pad);
-    cx.fillStyle = 'rgba(255,255,255,.02)'; cx.fillRect(x - 8, g.top - 22, g.pw + 16, g.ph + 36);
+    const [x, y] = g.cell(c);
+    cx.fillStyle = 'rgba(255,255,255,.022)'; cx.fillRect(x - 6, y - 20, g.pw + 12, g.ph + 26);
     cx.fillStyle = css('--mute'); cx.font = '700 12px ' + css('--cond');
-    cx.fillText((fname[f] || 'Etage ' + f).toUpperCase(), x, g.top - 8);
+    cx.fillText((fname[f] || 'Etage ' + f).toUpperCase(), x, y - 6);
   });
   const rooms = R.roomById;
   for (const l of R.links) {
@@ -431,9 +439,10 @@ function drawMap(R, fa, fb, k, plant) {
     cx.fillStyle = r.outside ? 'rgba(80,110,90,.18)' : site ? 'rgba(215,255,58,.12)' : 'rgba(150,170,200,.1)';
     cx.strokeStyle = site ? 'rgba(215,255,58,.7)' : 'rgba(150,170,200,.22)';
     cx.lineWidth = 1;
-    roundRect(x - 26, y - 13, 52, 26, 3); cx.fill(); cx.stroke();
-    cx.fillStyle = site ? '#d7ff3a' : '#6f7b8e'; cx.font = '500 9.5px ' + css('--sans');
-    cx.textAlign = 'center'; cx.fillText(trunc(r.name, 12), x, y - 16); cx.textAlign = 'left';
+    const bw = g.bw, bh = bw * .5;
+    roundRect(x - bw / 2, y - bh / 2, bw, bh, 3); cx.fill(); cx.stroke();
+    if (site || g.bw >= 40) { cx.fillStyle = site ? '#d7ff3a' : '#6f7b8e'; cx.font = (site ? '600 ' : '500 ') + '9.5px ' + css('--sans');
+      cx.textAlign = 'center'; cx.fillText(trunc(r.name, 14), x, y - bh / 2 - 3); cx.textAlign = 'left'; }
   }
   if (plant) {
     const r = rooms[plant.room]; const [x, y] = g.pos(r.floor, r.x, r.y);
@@ -513,12 +522,18 @@ function lineChart(svg, tip, xs, series, opts) {
     out += `<text x="${X(v)}" y="${H - 6}" text-anchor="middle">${Math.round(v).toLocaleString('de-DE')}</text>`;
   }
   out += '</g>';
-  for (const s of series) {
+  const labels = [];
+  for (const s of (xs.length ? series : [])) {
     let d = '', pen = false;
     s.ys.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? 'L' : 'M') + X(xs[i]).toFixed(1) + ',' + Y(v).toFixed(1); pen = true; });
     out += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.w || 2}" stroke-linejoin="round" stroke-linecap="round" opacity="${s.op || 1}"/>`;
     const li = s.ys.map((v, i) => [v, i]).filter(p => p[0] != null).pop();
-    if (li && s.label) out += `<circle cx="${X(xs[li[1]])}" cy="${Y(li[0])}" r="3.5" fill="${s.color}" stroke="#0f131a" stroke-width="2"/><text x="${X(xs[li[1]]) + 8}" y="${Y(li[0]) + 4}" fill="#eef2f7" style="font:600 11.5px var(--cond);letter-spacing:.06em">${s.label}</text>`;
+    if (li && s.label) labels.push({x: X(xs[li[1]]), y: Y(li[0]), ly: Y(li[0]), s});
+  }
+  labels.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i++) labels[i].ly = Math.max(labels[i].ly, labels[i - 1].ly + 13);
+  for (const L of labels) {
+    out += `<circle cx="${L.x}" cy="${L.y}" r="3.5" fill="${L.s.color}" stroke="#0f131a" stroke-width="2"/><text x="${L.x + 8}" y="${L.ly + 4}" fill="#eef2f7" style="font:600 11.5px var(--cond);letter-spacing:.06em">${L.s.label}</text>`;
   }
   out += `<line id="${svg.id}-cross" y1="${m.t}" y2="${m.t + ih}" stroke="#eef2f7" stroke-opacity=".35" style="display:none"/>`;
   out += `<rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent" id="${svg.id}-hit"/>`;
@@ -540,7 +555,7 @@ function rankChart() {
   const c = S.curves;
   const series = S.ranks.map((r, i) => ({name: RANK_DE[r], ys: c.rank_wr[r] || [], color: RANK_COL[i], on: rankOn.has(r)}))
     .filter(s => s.on).map(s => ({...s, label: s.name}));
-  lineChart($('svg-rank'), $('tip-rank'), c.x, series, {y0: .2, y1: .8, step: .1, xlabel: 'Runde', empty: 'Sammle Runden …'});
+  lineChart($('svg-rank'), $('tip-rank'), c.x, series, {y0: 0, y1: 1, step: .2, xlabel: 'Runde', empty: 'Sammle Runden …'});
 }
 function evalChart() {
   const e = S.curves.eval || [];
