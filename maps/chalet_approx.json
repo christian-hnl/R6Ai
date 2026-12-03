@@ -95,9 +95,9 @@
    "name": "Kellerflur",
    "floor": -1,
    "x": 29.1,
-   "y": 22.1,
+   "y": 23.8,
    "w": 4.9,
-   "d": 9.1
+   "d": 12.6
   },
   {
    "id": "b_stairs",
@@ -167,9 +167,9 @@
    "id": "snowmobile",
    "name": "Snowmobile Garage",
    "floor": -1,
-   "x": 18.1,
+   "x": 19.4,
    "y": 49.4,
-   "w": 8.9,
+   "w": 11.6,
    "d": 16.8
   },
   {
@@ -187,9 +187,9 @@
    "name": "Nordflur / Mudroom",
    "floor": 0,
    "x": 29.4,
-   "y": 3.5,
+   "y": 5.6,
    "w": 16.1,
-   "d": 5.6,
+   "d": 9.8,
    "guess": true
   },
   {
@@ -290,9 +290,9 @@
    "name": "Great Room / Fireplace",
    "floor": 0,
    "x": 26.4,
-   "y": 46.7,
+   "y": 44.6,
    "w": 10.2,
-   "d": 15.8
+   "d": 20.0
   },
   {
    "id": "trophy",
@@ -356,9 +356,9 @@
    "id": "f2_hall",
    "name": "Bedroom Hallway",
    "floor": 1,
-   "x": 21.7,
+   "x": 24.7,
    "y": 27.3,
-   "w": 7.7,
+   "w": 13.7,
    "d": 14.7
   },
   {
