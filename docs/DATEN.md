@@ -36,3 +36,13 @@ vergleichbar sind.
 | Champion vs. Champion (HS-Quote der Kills) | ~60 % |
 
 Noch unrealistisch: kurze Runden (~45 s Action) und wenige Plants (9–25 %).
+
+## Eigene Replays importieren (`r6data/`)
+`python -m r6data` (Python 3.14+ oder `pip install zstandard`) liest die lokalen `MatchReplay`-Ordner und
+schreibt nach `replays/human/` (nicht eingecheckt): pro Runde eine JSON mit Positionen, Blickrichtung und Kills
+sowie `samples.jsonl` mit „Situation → was hat der Mensch getan“ für r6brain. Ohne Namen und Konto-IDs.
+
+Stand 03.12.2026: 35 Runden, 7 Matches, 7 Maps, rund 33.000 Beispiele, davon rund 3.700 vom eigenen Spieler.
+In 28 Runden sind alle Spieler zugeordnet. Grenzen: kein Rang in den Daten, keine Schüsse, Gadgets oder Plants,
+keine Raumnamen (Koordinaten des Spiels sind noch nicht auf unsere Map-Graphen abgebildet). Die Tempo-Grenzen
+in `dataset.py` sind geschätzt. Das Format kann sich mit jeder Siege-Season ändern.
