@@ -1,0 +1,40 @@
+import os
+
+from r6brain import RANKS, Layout, rank_profile
+from r6sim import Match, simulate_round
+
+MAP = os.path.join(os.path.dirname(__file__), "..", "maps", "lagerhaus.json")
+L = Layout.load(MAP)
+
+
+def test_profiles_scale_with_rank():
+    lo, hi = rank_profile("copper"), rank_profile("champion")
+    assert lo.reaction_ms > hi.reaction_ms
+    assert lo.accuracy < hi.accuracy
+    assert lo.overpeek > hi.overpeek
+    assert len(RANKS) == 8
+
+
+def test_round_terminates_and_is_deterministic():
+    a = simulate_round(L, "gold", "gold", seed=42)
+    b = simulate_round(L, "gold", "gold", seed=42)
+    assert a.winner in ("attack", "defend")
+    assert a.duration <= 180 + 45 + 1
+    assert (a.winner, a.reason, a.kills) == (b.winner, b.reason, b.kills)
+
+
+def test_higher_rank_wins_more():
+    strong = Match(L, "diamond", "silver", seed=1).play(60)
+    weak = Match(L, "silver", "diamond", seed=1).play(60)
+    assert strong["attack_winrate"] > 0.7
+    assert weak["attack_winrate"] < 0.3
+
+
+def test_equal_ranks_are_balanced():
+    m = Match(L, "gold", "gold", seed=2).play(120)
+    assert 0.3 < m["attack_winrate"] < 0.7
+
+
+def test_replay_contains_frames():
+    r = simulate_round(L, "platinum", "platinum", seed=3, record=True)
+    assert r.replay["frames"] and r.replay["events"][0]["type"] == "setup"

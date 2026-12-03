@@ -1,0 +1,156 @@
+"""Map als Graph aus Räumen und Verbindungen.
+
+Engine-unabhängiges Format (JSON): rooms (id, floor, x, y, ...), links
+(a, b, kind), sites. So lässt sich jede Map beschreiben, ohne Assets zu kopieren.
+"""
+from __future__ import annotations
+
+import heapq
+import json
+import math
+import random
+from dataclasses import dataclass, field
+
+# Zeitkosten (Sekunden) zusätzlich zur Laufstrecke
+CROSS_COST = {"door": 0.3, "window": 1.5, "stairs": 1.5, "ladder": 3.0, "hatch": 2.5,
+              "overlook": 1.0, "soft_wall": 3.0, "hard_wall": 0.0}
+# Durch welche Verbindungen man sehen kann (soft_wall erst nach Zerstörung)
+LOS_KINDS = {"door", "window", "stairs", "overlook", "hatch"}
+
+
+@dataclass
+class Room:
+    id: str
+    name: str
+    floor: int
+    x: float
+    y: float
+    outside: bool = False
+    spawn: str | None = None
+
+
+@dataclass
+class Link:
+    a: str
+    b: str
+    kind: str
+    oneway: bool = False
+    key: tuple = field(init=False)
+
+    def __post_init__(self):
+        self.key = tuple(sorted((self.a, self.b)))
+
+
+class Layout:
+    def __init__(self, data: dict):
+        self.name = data.get("name", "map")
+        self.rooms: dict[str, Room] = {}
+        for r in data["rooms"]:
+            self.rooms[r["id"]] = Room(r["id"], r.get("name", r["id"]), r.get("floor", 0),
+                                       r["x"], r["y"], r.get("outside", False), r.get("spawn"))
+        self.links: dict[tuple, Link] = {}
+        self.adj: dict[str, list[Link]] = {rid: [] for rid in self.rooms}
+        for l in data["links"]:
+            link = Link(l["a"], l["b"], l["kind"], l.get("oneway", False))
+            self.links[link.key] = link
+            self.adj[link.a].append(link)
+            self.adj[link.b].append(link)
+        self.sites: list[dict] = data["sites"]
+
+    @classmethod
+    def load(cls, path: str) -> "Layout":
+        with open(path, encoding="utf-8") as f:
+            return cls(json.load(f))
+
+    # --- Geometrie -----------------------------------------------------
+    def dist(self, a: str, b: str) -> float:
+        ra, rb = self.rooms[a], self.rooms[b]
+        return math.hypot(ra.x - rb.x, ra.y - rb.y) + 4.0 * abs(ra.floor - rb.floor)
+
+    def other(self, link: Link, room: str) -> str:
+        return link.b if link.a == room else link.a
+
+    def link(self, a: str, b: str) -> Link | None:
+        return self.links.get(tuple(sorted((a, b))))
+
+    def spawns(self) -> list[str]:
+        return [r.id for r in self.rooms.values() if r.spawn == "attack"]
+
+    # --- Durchgängigkeit & Sicht ----------------------------------------
+    def passable(self, link: Link, frm: str, destroyed: set, team: str) -> bool:
+        if link.oneway and frm != link.a:
+            return False
+        if link.kind == "hard_wall":
+            return False
+        if link.kind == "soft_wall":
+            return link.key in destroyed
+        return True
+
+    def los(self, a: str, b: str, destroyed: set) -> bool:
+        if a == b:
+            return True
+        link = self.link(a, b)
+        if not link:
+            return False
+        if link.kind in LOS_KINDS:
+            return True
+        return link.kind == "soft_wall" and link.key in destroyed
+
+    def neighbors(self, room: str) -> list[str]:
+        return [self.other(l, room) for l in self.adj[room]]
+
+    # --- Wegfindung -----------------------------------------------------
+    def path(self, start: str, goal: str, team: str, destroyed: set, reinforced: set,
+             speed: float = 4.0, can_breach: bool = False, danger: dict | None = None,
+             noise: float = 0.0, rng: random.Random | None = None) -> list[str]:
+        """Dijkstra über Zeitkosten. `danger` = Zusatzkosten je Raum (bekannte Gegner).
+        `noise` > 0 macht die Route menschlich unperfekt."""
+        rng = rng or random
+        best = {start: 0.0}
+        prev: dict[str, str] = {}
+        pq = [(0.0, start)]
+        while pq:
+            c, room = heapq.heappop(pq)
+            if room == goal:
+                break
+            if c > best.get(room, 1e18):
+                continue
+            for link in self.adj[room]:
+                nxt = self.other(link, room)
+                if not self.passable(link, room, destroyed, team):
+                    breachable = (can_breach and link.kind == "soft_wall"
+                                  and link.key not in reinforced)
+                    if not breachable:
+                        continue
+                step = self.dist(room, nxt) / speed + CROSS_COST.get(link.kind, 0.5)
+                if danger:
+                    step += danger.get(nxt, 0.0)
+                if noise > 0:
+                    step *= 1.0 + rng.random() * noise
+                nc = c + step
+                if nc < best.get(nxt, 1e18):
+                    best[nxt] = nc
+                    prev[nxt] = room
+                    heapq.heappush(pq, (nc, nxt))
+        if goal not in best:
+            return []
+        out = [goal]
+        while out[-1] != start:
+            out.append(prev[out[-1]])
+        return out[::-1]
+
+    def hops(self, start: str, max_hops: int = 99) -> dict[str, int]:
+        """Graph-Abstand in Räumen (ignoriert Wände nicht: für 'Nähe')."""
+        seen = {start: 0}
+        frontier = [start]
+        while frontier:
+            nf = []
+            for r in frontier:
+                if seen[r] >= max_hops:
+                    continue
+                for n in self.neighbors(r):
+                    if n not in seen:
+                        seen[n] = seen[r] + 1
+                        nf.append(n)
+            frontier = nf
+        return seen

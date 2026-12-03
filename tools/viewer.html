@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R6 Sim Replay</title>
+<style>
+  :root { --bg:#14161a; --fg:#e8e8e8; --mute:#8a8f98; --room:#2a2e36; --link:#555c68; --atk:#f0a030; --def:#3fa0ff; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px system-ui, sans-serif; }
+  header { padding:12px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  main { display:flex; gap:16px; padding:0 16px 16px; flex-wrap:wrap; }
+  canvas { background:#0e1013; border-radius:8px; max-width:100%; }
+  #side { flex:1; min-width:260px; }
+  #log { height:420px; overflow:auto; font:12px ui-monospace, monospace; color:var(--mute); white-space:pre; }
+  .row { display:flex; gap:8px; align-items:center; }
+  input[type=range] { width:320px; max-width:60vw; }
+  table { border-collapse:collapse; font-size:12px; } td { padding:2px 6px; }
+</style>
+</head>
+<body>
+<header>
+  <input type="file" id="file" accept=".json">
+  <button id="play">▶</button>
+  <input type="range" id="slider" min="0" max="0" value="0">
+  <span id="time">–</span>
+  <span id="info" style="color:var(--mute)">Replay mit <code>python -m r6sim --replay replay.json</code> erzeugen und hier laden.</span>
+</header>
+<main>
+  <canvas id="c" width="960" height="420"></canvas>
+  <div id="side"><table id="agents"></table><div id="log"></div></div>
+</main>
+<script>
+const c = document.getElementById('c'), ctx = c.getContext('2d');
+let R = null, i = 0, playing = false;
+const FLOOR_W = 320, S = 4.6;
+function pos(floor, x, y) { return [floor * FLOOR_W + 10 + x * S, 20 + y * S]; }
+function load(data) {
+  R = data; i = 0;
+  const sl = document.getElementById('slider'); sl.max = R.frames.length - 1; sl.value = 0;
+  document.getElementById('info').textContent =
+    `${R.map} · ${R.site} · Angriff ${R.ranks.attack} vs. Verteidigung ${R.ranks.defend} · Sieger: ${R.winner} (${R.reason})`;
+  draw();
+}
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  f.text().then(t => load(JSON.parse(t)));
+};
+document.getElementById('play').onclick = () => { playing = !playing; document.getElementById('play').textContent = playing ? '⏸' : '▶'; };
+document.getElementById('slider').oninput = e => { i = +e.target.value; draw(); };
+setInterval(() => { if (playing && R && i < R.frames.length - 1) { i++; document.getElementById('slider').value = i; draw(); } }, 120);
+function draw() {
+  ctx.clearRect(0, 0, c.width, c.height);
+  if (!R) return;
+  const rooms = Object.fromEntries(R.rooms.map(r => [r.id, r]));
+  ctx.fillStyle = '#8a8f98'; ctx.font = '12px system-ui';
+  ['EG', 'OG', 'Dach'].forEach((n, f) => ctx.fillText(n, f * FLOOR_W + 10, 14));
+  for (const l of R.links) {
+    const a = rooms[l.a], b = rooms[l.b];
+    if (a.floor !== b.floor) continue;
+    const [x1, y1] = pos(a.floor, a.x, a.y), [x2, y2] = pos(b.floor, b.x, b.y);
+    ctx.strokeStyle = l.kind === 'soft_wall' ? '#7a4a4a' : l.kind === 'hard_wall' ? '#444' : '#555c68';
+    ctx.setLineDash(l.kind.includes('wall') ? [4, 4] : []);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  const site = new Set();
+  for (const r of R.rooms) {
+    const [x, y] = pos(r.floor, r.x, r.y);
+    ctx.fillStyle = r.outside ? '#1d2a1f' : '#2a2e36';
+    ctx.fillRect(x - 22, y - 14, 44, 28);
+    ctx.fillStyle = '#8a8f98'; ctx.font = '10px system-ui';
+    ctx.fillText(r.name, x - 20, y - 16);
+  }
+  const f = R.frames[i];
+  document.getElementById('time').textContent = f.t.toFixed(1) + ' s';
+  const rows = [];
+  for (const [id, team, x, y, floor, room, hp, alive, def, note] of f.agents) {
+    const [px, py] = pos(floor, x, y);
+    ctx.globalAlpha = alive ? 1 : 0.25;
+    ctx.fillStyle = team === 'attack' ? '#f0a030' : '#3fa0ff';
+    ctx.beginPath(); ctx.arc(px, py, 6, 0, 7); ctx.fill();
+    if (def) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
+    ctx.fillStyle = '#fff'; ctx.font = '9px system-ui'; ctx.fillText(id, px - 3, py + 3);
+    ctx.globalAlpha = 1;
+    rows.push(`<tr style="opacity:${alive ? 1 : .4}"><td style="color:${team === 'attack' ? '#f0a030' : '#3fa0ff'}">${id}</td><td>${hp}</td><td>${rooms[room].name}</td><td>${note || ''}</td></tr>`);
+  }
+  document.getElementById('agents').innerHTML = rows.join('');
+  document.getElementById('log').textContent = R.events.filter(e => e.t <= f.t).map(e => {
+    if (e.type === 'kill') return `${e.t.toFixed(1)}s  ${e.by} tötet ${e.victim}${e.hs ? ' (HS)' : ''} in ${rooms[e.room].name}`;
+    if (e.type === 'breach') return `${e.t.toFixed(1)}s  ${e.by} breacht ${e.wall.join('/')}`;
+    if (e.type === 'plant') return `${e.t.toFixed(1)}s  ${e.by} plantet in ${rooms[e.room].name}`;
+    if (e.type === 'setup') return `Site: ${e.site}`;
+    return `${e.t.toFixed(1)}s  ${e.type}`;
+  }).join('\n');
+}
+</script>
+</body>
+</html>

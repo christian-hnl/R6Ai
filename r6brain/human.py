@@ -1,0 +1,62 @@
+"""Menschliche Mechanik: Reaktionszeit, Treffer, Wahrnehmung.
+
+Eine Engine mit echtem Zielen kann diese Werte als Vorgaben für ihren
+Aim-Controller nutzen (z. B. Verzögerung vor dem ersten Schuss, Streuung).
+"""
+from __future__ import annotations
+
+import math
+import random
+
+from .profiles import RankProfile
+
+
+class HumanModel:
+    def __init__(self, profile: RankProfile, rng: random.Random):
+        self.p = profile
+        self.rng = rng
+
+    def reaction_time(self, expected: bool = False) -> float:
+        """Sekunden vom Sichtkontakt bis zum ersten Schuss. Wer den Winkel
+        erwartet (Crosshair schon dort), reagiert schneller."""
+        base = self.p.reaction_ms / 1000.0
+        if expected:
+            base *= 1.0 - 0.35 * self.p.crosshair
+        t = base * math.exp(self.rng.gauss(0, self.p.reaction_spread))
+        # gelegentlich ein "Wo kam der her?!"-Moment
+        if self.rng.random() < 0.06 * (1.2 - self.p.spot):
+            t += self.rng.uniform(0.2, 0.6)
+        return max(0.12, t)
+
+    def shot(self, moving: bool, close: bool, holding_angle: bool, shots_fired: int) -> str:
+        """Ergebnis eines Schusses: 'hs' | 'hit' | 'miss'."""
+        acc, hs = self.p.accuracy, self.p.headshot
+        if moving:
+            acc *= self.p.move_penalty
+            hs *= self.p.move_penalty * 0.7
+        if close:
+            acc *= 1.35
+            hs *= 1.25
+        if holding_angle:
+            hs *= 1.0 + self.p.crosshair
+        # Rückstoß: lange Salven werden ungenauer, schlechte Spieler stärker
+        recoil = max(0.4, 1.0 - shots_fired * 0.03 * (1.4 - self.p.accuracy * 1.5))
+        acc *= recoil
+        hs *= recoil
+        r = self.rng.random()
+        if r < hs:
+            return "hs"
+        if r < hs + acc:
+            return "hit"
+        return "miss"
+
+    def spot_chance(self, dt: float, same_room: bool, target_moving: bool, expected: bool) -> float:
+        rate = 1.8 * self.p.spot * (1.6 if same_room else 0.8)
+        if target_moving:
+            rate *= 1.4
+        if expected:
+            rate *= 1.0 + self.p.crosshair
+        return 1.0 - math.exp(-rate * dt)
+
+    def hear_chance(self, dt: float, loudness: float) -> float:
+        return 1.0 - math.exp(-loudness * (0.4 + 0.8 * self.p.spot) * dt)
