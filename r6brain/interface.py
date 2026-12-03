@@ -49,6 +49,8 @@ class Observation:
     blinded: bool = False                          # gerade geflasht
     smoked: set = field(default_factory=set)       # Räume mit Rauch
     wires: set = field(default_factory=set)        # Links mit Stacheldraht (nur eigene Seite sieht sie sicher)
+    plant_heard: str | None = None                 # Verteidiger: Raum, in dem gerade geplantet wird (gehört)
+    defuse_heard: str | None = None                # Angreifer: Raum, in dem gerade defused wird (gehört)
 
 
 @dataclass

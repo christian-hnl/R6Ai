@@ -74,6 +74,9 @@ class Brain:
         self.strat = ""
         self.idea_until = -1.0
         self.idea_goal: str | None = None
+        self.roam_decided: bool | None = None      # kehrt der Roamer überhaupt zurück?
+        self.wait_plant: bool | None = None        # wartet der Planter auf Deckung?
+        self.droned_rooms: set[str] = set()        # Räume, die vor dem Betreten gedrohnt wurden
 
     # ------------------------------------------------------------------ Setup
     def setup(self, site_rooms: list[str] | None = None, intel: list[EnemyInfo] | None = None) -> Action:
@@ -149,6 +152,10 @@ class Brain:
             if threat and a.stance != "prone":
                 if self.rng.random() < pr.lean_habit * (0.4 + 0.6 * self.p.crosshair) or fighting and self.skill > 0.6:
                     a.lean = self.lean_side
+            # Duell: Lean/Crouch-Spam je nach Rang
+            if fighting and a.stance == "stand" and self.rng.random() < self.p.duel_lean_crouch:
+                a.stance = "crouch"
+                a.lean = self.lean_side
             return
         # in Bewegung
         if a.speed == "careful" and pr.sneaky > 0.45:
@@ -271,12 +278,23 @@ class Brain:
         if self.L.rooms[nxt].outside:
             return
         known_in = any(e.room == nxt and obs.t - e.t < 5 for e in self.known.values())
+        # Unbekannten Innenraum vor dem Betreten drohnen (Rang-abhängig)
+        if (g.get("drone", 0) > 0 and nxt not in self.droned_rooms and not known_in
+                and obs.time_left > 40 and not obs.planted):
+            self.droned_rooms.add(nxt)
+            if self.rng.random() < self.p.drone_before_enter * 0.5:
+                a.gadget = {"type": "drone", "room": nxt}
+                a.hold = True
+                self.pause_until = obs.t + self.rng.uniform(1.5, 3.5)
+                self.next_gadget_t = obs.t + 3
+                a.note += " | droht " + self.L.rooms[nxt].name + " vor dem Reingehen"
+                return
         expect = nxt in self.site and self.skill > 0.5
         for typ in ("flash", "frag"):
             if not g.get(typ):
                 continue
             good = known_in or expect
-            chance = 0.45 if good else 0.015 * (1 - self.skill)   # schwache werfen auch mal ins Leere
+            chance = (0.45 if good else 0.015 * (1 - self.skill)) * self.p.gadget_use / 0.55   # schwache werfen auch mal ins Leere
             if self.rng.random() < chance:
                 a.gadget = {"type": typ, "room": nxt}
                 self.next_gadget_t = obs.t + 4
@@ -427,11 +445,33 @@ class Brain:
             self._go(obs, a, self.idea_goal, "sprint")
             a.note = "Spawnpeek"
             return
+        if obs.plant_heard and not obs.planted:
+            # Plant gehört: sofort hin und verhindern (schwache Spieler reagieren später)
+            if self.rng.random() < 0.25 + 0.75 * self.skill or obs.me.room in self.L.neighbors(obs.plant_heard):
+                self.pause_until = -1
+                self._go(obs, a, obs.plant_heard, "run")
+                a.note = "verhindert Plant"
+                return
         if obs.planted and obs.plant_room:
             if obs.me.room == obs.plant_room and not obs.visible_enemies:
-                a.defuse = True
-                a.note = "defused"
+                near = self.L.hops(obs.plant_room, 1)
+                threats = [e for e in self.known.values() if e.room in near and obs.t - e.t < 6]
+                # gute Spieler defusen erst, wenn die Ecken sauber sind oder die Zeit drängt
+                if not threats or obs.time_left < 14 or self.rng.random() > self.skill:
+                    a.defuse = True
+                    a.note = "defused"
+                    return
+                a.hold = True
+                a.note = "cleart vor dem Defuse"
                 return
+            # Retake: gute Spieler warten kurz auf Mitspieler, statt einzeln reinzulaufen
+            if (self.skill > 0.5 and obs.time_left > 22 and self.rng.random() < 0.6
+                    and obs.me.room in self.L.neighbors(obs.plant_room)):
+                mates_near = sum(1 for m in obs.teammates if m.alive and m.room in self.L.hops(obs.plant_room, 2))
+                if mates_near == 0 and any(m.alive for m in obs.teammates):
+                    a.hold = True
+                    a.note = "wartet auf Retake-Partner"
+                    return
             self._go(obs, a, obs.plant_room, "careful" if self.p.overpeek < 0.2 and obs.time_left > 20 else "run")
             a.note = "retake"
             return
@@ -439,6 +479,9 @@ class Brain:
         if self.role == "roam":
             back = (obs.time_left < self.p.roam_return_s or alive_mates <= 1
                     or self._threatened_site_room() is not None)
+            if back and not self.pending_goal and self.roam_decided is None:
+                self.roam_decided = self.rng.random() < self.p.roamer_returns
+            back = back and bool(self.roam_decided)
             if back and not self.pending_goal:
                 self.pending_goal = (obs.t + self.p.rotation_delay_s * self.rng.uniform(0.5, 1.5),
                                      self.home, "rotiert zurück")
@@ -463,7 +506,7 @@ class Brain:
         # Anker: auf Info reagieren (mit Verzögerung), gelegentlich Winkel wechseln, manchmal überpeeken
         threat = self._threatened_site_room()
         if threat and threat != self.goal and not self.pending_goal:
-            if self.rng.random() < 0.3 + 0.7 * self.p.teamplay:
+            if self.rng.random() < self.p.rotate_on_commit:
                 taken = sum(1 for m in obs.teammates if m.alive and m.room == threat)
                 if taken < 2 or self.rng.random() > self.p.teamplay:
                     self.pending_goal = (obs.t + self.p.rotation_delay_s * self.rng.uniform(0.4, 1.3),
@@ -482,7 +525,8 @@ class Brain:
                 self.goal = softmax_pick(self.rng, self.anchor_opts, utils, self.p.temperature)
         for e in self.known.values():
             if (obs.t - e.t < 2.5 and e.room in self.L.neighbors(obs.me.room)
-                    and self.rng.random() < self.p.overpeek * 0.08):
+                    and self.rng.random() < self.p.overpeek * 0.08
+                    and not (obs.time_left < 20 and self.rng.random() < self.p.no_swing_end)):
                 self.pause_until = -1
                 self._go(obs, a, e.room, "run")
                 a.note = "überpeekt"
@@ -533,7 +577,8 @@ class Brain:
         self.entry = self.slot in (0, 3)
         self.trader = self.rng.random() < self.p.teamplay
         # Wie lange am Anfang draußen droht/wartet (gute Teams spielen langsamer)
-        self.go_time = self.rng.uniform(3, 10) + 30 * self.p.teamplay * self.team_rng.uniform(0.4, 1.0)
+        # Droning-Phase zu Beginn der Action-Phase: gute Teams ~15-25 s, schwache kaum
+        self.go_time = self.rng.uniform(2, 6) + 0.45 * self.p.first_fight_s * self.team_rng.uniform(0.6, 1.0)
         tempo = self.plan.get("tempo")
         if tempo == "rush":
             self.go_time = self.rng.uniform(2, 6)
@@ -541,7 +586,7 @@ class Brain:
             self.go_time = self.rng.uniform(25, 45)
         if self.strat == "rush" and "tempo" not in self.plan:
             self.go_time = self.rng.uniform(2, 6)
-        self.go_time *= 0.6 + 0.8 * self.pers.patience
+        self.go_time = min(45.0, self.go_time * (0.7 + 0.6 * self.pers.patience))
         self.drop_to = None
         self.fake_until = None
         self.real_target = self.target
@@ -597,6 +642,13 @@ class Brain:
             self._go(obs, a, self.idea_goal, "sneak" if self.pers.sneaky > 0.5 else "walk")
             a.note = self.idea
             return
+        if obs.planted and obs.defuse_heard:
+            # Defuse gehört: stoppen! Gute Spieler sofort, schwache manchmal gar nicht
+            if self.rng.random() < self.p.defuse_deny:
+                self.pause_until = -1
+                self._go(obs, a, obs.defuse_heard, "run")
+                a.note = "stoppt Defuse"
+                return
         if obs.planted:
             # Post-Plant: Sichtlinie auf den Defuser halten
             spots = [obs.plant_room] + [n for n in self.L.neighbors(obs.plant_room)
@@ -619,6 +671,15 @@ class Brain:
                     a.hold = True
                     a.note = "Rauch zum Planten"
                     return
+                mates_close = any(m.alive and (m.room == me.room or m.room in self.L.neighbors(me.room))
+                                  for m in obs.teammates)
+                if (not mates_close and obs.time_left > 45 and any(m.alive for m in obs.teammates)
+                        and self.wait_plant is None):
+                    self.wait_plant = self.rng.random() < self.p.plant_with_cover
+                if self.wait_plant and not mates_close and obs.time_left > 45:
+                    a.hold = True
+                    a.note = "wartet auf Deckung zum Planten"
+                    return
                 a.plant = True
                 a.note = "plantet"
                 return
@@ -637,7 +698,10 @@ class Brain:
 
         goal = self.target
         if me.has_defuser:
-            goal = min(self.site, key=lambda r: self.L.dist(me.room, r))
+            # Plant-Spot: gute Spieler planten im Site-Raum ohne bekannte Gegner
+            def risk(r):
+                return sum(1 for e in self.known.values() if e.room == r or e.room in self.L.neighbors(r))
+            goal = min(self.site, key=lambda r: self.L.dist(me.room, r) / 10 + risk(r) * self.skill * 2)
         # Gute Spieler clearen bekannte Gegner auf dem Weg, statt vorbeizulaufen
         if self.clear_target and (obs.t - self.clear_target[0] > 10
                                   or (me.room == self.clear_target[1] and not obs.visible_enemies)):

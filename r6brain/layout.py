@@ -58,6 +58,7 @@ class Prop:
 
 class Layout:
     def __init__(self, data: dict):
+        self.raw = data
         self.name = data.get("name", "map")
         self.rooms: dict[str, Room] = {}
         for r in data["rooms"]:
