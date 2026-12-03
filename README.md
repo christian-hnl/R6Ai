@@ -13,6 +13,7 @@ python -m r6sim --atk gold --def gold --rounds 200      # Statistik über viele 
 python -m r6sim --atk diamond --def silver --rounds 200 # Rang-Unterschiede testen
 python -m r6sim --atk platinum --def platinum --replay replay.json
 # dann tools/viewer.html im Browser öffnen und replay.json laden
+python -m r6sim.train                                   # Training + Live-Dashboard auf http://localhost:8765
 python -m pytest -q
 ```
 
@@ -45,6 +46,21 @@ die eine Engine mit echtem Zielen als Vorgabe für ihren Aim-Controller nehmen k
   Trade-Abstand, clearen Räume und spielen Post-Plant mit Sichtlinie auf den Defuser.
 - **Deckung:** Objekte aus der Map (Betten, Schneemobil, Theke, Regale ...) geben niedrige oder hohe Deckung. Gute Spieler halten Winkel fast immer hinter Deckung, schwache stehen oft offen im Raum.
 - **Individualität:** Jeder Bot bekommt eine eigene Variante seines Rang-Profils.
+
+### Training & Dashboard
+
+`python -m r6sim.train` startet Self-Play über alle Ränge (Lagerhaus + Chalet) und öffnet
+unter http://localhost:8765 ein Dashboard im Stil einer Turnier-Übertragung: Scoreboard einer
+laufenden Featured-Serie (first to 4, eigene erfundene Teamnamen), Lineups mit HP und Kills,
+Kill-Feed, Live-Minimap aller Etagen, Winrate pro Rang über die Zeit, die Lernkurve und
+eine Tabelle, welchen Plan die KI pro Rang gelernt hat.
+
+Was dabei gelernt wird (`r6brain/learn.py`): pro Map, Rang und Seite ein Bandit über
+Team-Pläne (Angriff: Tempo × Split, Verteidigung: Anzahl Roamer). Ausgeführt werden die
+Pläne weiter von menschlich wirkenden Bots des jeweiligen Rangs. Die Lernkurve misst den
+gelernten Plan gegen die ungelernte Standardwahl mit gleichen Seeds. Der Lernstand liegt in
+`runs/training.json` und wird beim nächsten Start fortgesetzt (`--fresh` fängt neu an).
+Das ist der erste Lernbaustein; Imitation Learning aus Replays kommt danach.
 
 ### Rang-Profile
 

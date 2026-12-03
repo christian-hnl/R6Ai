@@ -34,8 +34,9 @@ def softmax_pick(rng: random.Random, options: list, utils: list[float], temperat
 
 class Brain:
     def __init__(self, layout: Layout, team: str, slot: int, profile: RankProfile,
-                 seed: int, team_seed: int):
+                 seed: int, team_seed: int, plan: dict | None = None):
         self.L = layout
+        self.plan = plan or {}   # gelernter Team-Plan (r6brain.learn), leer = eigene Wahl
         self.team = team
         self.slot = slot
         self.p = profile
@@ -209,7 +210,9 @@ class Brain:
     def _setup_defend(self, site_rooms: list[str]) -> Action:
         self.site = site_rooms
         hi = self.p.teamplay
-        if hi > 0.5:
+        if "n_roam" in self.plan:
+            n_roam = self.plan["n_roam"]
+        elif hi > 0.5:
             n_roam = self.team_rng.choice([1, 1, 2])
         else:
             n_roam = self.team_rng.choice([0, 1, 2, 2, 3])
@@ -343,7 +346,8 @@ class Brain:
         pinch = min(spawns, key=lambda sp: spawn_cost(sp, pinch_room) + self.team_rng.random() * 3)
         self.target = main_room
         spawn = main
-        if self.p.teamplay > 0.5 and self.slot >= 3:
+        split = self.plan.get("split", self.p.teamplay > 0.5)
+        if split and self.slot >= 3:
             spawn, self.target = pinch, pinch_room
         if self.lone:
             spawn = self.rng.choice(spawns)
@@ -352,6 +356,11 @@ class Brain:
         self.trader = self.rng.random() < self.p.teamplay
         # Wie lange am Anfang draußen droht/wartet (gute Teams spielen langsamer)
         self.go_time = self.rng.uniform(3, 10) + 30 * self.p.teamplay * self.team_rng.uniform(0.4, 1.0)
+        tempo = self.plan.get("tempo")
+        if tempo == "rush":
+            self.go_time = self.rng.uniform(2, 6)
+        elif tempo == "slow":
+            self.go_time = self.rng.uniform(25, 45)
         self.wait_budget = 6.0
         self.clear_target: tuple[float, str] | None = None
         return Action(spawn=spawn, note="lone wolf" if self.lone else "team")
@@ -432,5 +441,6 @@ class Brain:
         a.note = "lone wolf push" if self.lone else ("cleart" if self.clear_target else "push")
 
 
-def make_brain(layout: Layout, team: str, slot: int, profile: RankProfile, seed: int, team_seed: int) -> Brain:
-    return Brain(layout, team, slot, profile, seed, team_seed)
+def make_brain(layout: Layout, team: str, slot: int, profile: RankProfile, seed: int, team_seed: int,
+               plan: dict | None = None) -> Brain:
+    return Brain(layout, team, slot, profile, seed, team_seed, plan)

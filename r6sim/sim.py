@@ -62,7 +62,7 @@ class RoundResult:
 
 class Round:
     def __init__(self, layout: Layout, atk_rank: str, def_rank: str, seed: int,
-                 site_index: int | None = None, record: bool = False):
+                 site_index: int | None = None, record: bool = False, plans: dict | None = None):
         self.L = layout
         self.rng = random.Random(seed)
         self.t = 0.0
@@ -87,7 +87,8 @@ class Round:
             for slot in range(5):
                 prof = individual_profile(base, self.rng)
                 aid = len(self.agents)
-                brain = make_brain(layout, team, slot, prof, self.rng.randrange(1 << 30), tseed[team])
+                brain = make_brain(layout, team, slot, prof, self.rng.randrange(1 << 30), tseed[team],
+                                   (plans or {}).get(team))
                 off = (self.rng.uniform(-3, 3), self.rng.uniform(-3, 3))
                 self.agents.append(Agent(aid, team, slot, brain, "", 0, 0, 0, off))
         self._setup()
@@ -392,7 +393,8 @@ class Round:
         winner, reason = res
         replay = None
         if self.record:
-            replay = {"map": self.L.name, "site": self.site["name"], "winner": winner, "reason": reason,
+            replay = {"map": self.L.name, "site": self.site["name"], "site_rooms": list(self.site["rooms"]),
+                      "winner": winner, "reason": reason,
                       "ranks": self.ranks,
                       "rooms": [vars(r) for r in self.L.rooms.values()],
                       "links": [{"a": l.a, "b": l.b, "kind": l.kind} for l in self.L.links.values()],
@@ -404,8 +406,8 @@ class Round:
 
 
 def simulate_round(layout: Layout, atk_rank: str, def_rank: str, seed: int, record: bool = False,
-                   site_index: int | None = None) -> RoundResult:
-    return Round(layout, atk_rank, def_rank, seed, site_index, record).run()
+                   site_index: int | None = None, plans: dict | None = None) -> RoundResult:
+    return Round(layout, atk_rank, def_rank, seed, site_index, record, plans).run()
 
 
 class Match:

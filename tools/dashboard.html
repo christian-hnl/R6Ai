@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R6AI Training Cup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #07090d; --panel: #0f131a; --panel2: #151b24; --line: #232c39; --line2: #2f3a4a;
+    --fg: #eef2f7; --mute: #8b96a8; --dim: #5a6577;
+    --a: #ff8a2a; --a-soft: rgba(255,138,42,.16);   /* Team links */
+    --b: #2fc6ff; --b-soft: rgba(47,198,255,.16);   /* Team rechts */
+    --accent: #d7ff3a; --live: #ff3b4f; --good: #36d399;
+    --cond: "Barlow Condensed", "Arial Narrow", "Roboto Condensed", system-ui, sans-serif;
+    --sans: "Barlow", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.35 var(--sans); }
+  body { background:
+      radial-gradient(1200px 500px at 50% -200px, rgba(215,255,58,.07), transparent 70%),
+      repeating-linear-gradient(135deg, rgba(255,255,255,.012) 0 2px, transparent 2px 8px), var(--bg); min-height: 100vh; }
+  .wrap { max-width: 1600px; margin: 0 auto; padding: 14px 16px 24px; }
+  .cond { font-family: var(--cond); letter-spacing: .02em; }
+  .up { text-transform: uppercase; letter-spacing: .08em; }
+
+  /* ------------------------------------------------ Kopfzeile */
+  .top { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand svg { width: 34px; height: 34px; }
+  .brand h1 { margin: 0; font: 800 26px/1 var(--cond); letter-spacing: .06em; text-transform: uppercase; }
+  .brand h1 span { color: var(--accent); }
+  .brand small { display: block; font: 600 11px var(--cond); color: var(--mute); letter-spacing: .2em; text-transform: uppercase; margin-top: 3px; }
+  .live { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 3px;
+          background: var(--live); font: 700 13px var(--cond); letter-spacing: .14em; }
+  .live i { width: 7px; height: 7px; border-radius: 50%; background: #fff; animation: blink 1.2s infinite; }
+  .live.off { background: var(--line2); }
+  .live.off i { animation: none; opacity: .4; }
+  @keyframes blink { 50% { opacity: .25; } }
+  .kpis { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 6px 12px; min-width: 96px; }
+  .kpi b { display: block; font: 700 22px/1 var(--cond); font-variant-numeric: tabular-nums; }
+  .kpi span { font: 600 10.5px var(--cond); color: var(--mute); letter-spacing: .14em; text-transform: uppercase; }
+
+  /* ------------------------------------------------ Scoreboard */
+  .score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: stretch; margin-bottom: 12px;
+           filter: drop-shadow(0 8px 24px rgba(0,0,0,.5)); }
+  .team { display: flex; align-items: center; gap: 14px; padding: 0 18px; height: 72px; background: var(--panel2); position: relative; overflow: hidden; }
+  .team.l { clip-path: polygon(0 0, 100% 0, 100% 100%, 22px 100%, 0 calc(100% - 22px)); border-left: 5px solid var(--a);
+            background: linear-gradient(90deg, var(--a-soft), var(--panel2) 60%); }
+  .team.r { clip-path: polygon(0 0, 100% 0, 100% calc(100% - 22px), calc(100% - 22px) 100%, 0 100%); border-right: 5px solid var(--b);
+            flex-direction: row-reverse; text-align: right; background: linear-gradient(270deg, var(--b-soft), var(--panel2) 60%); }
+  .team .nm { font: 800 30px/1 var(--cond); text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .team .meta { font: 600 12px var(--cond); color: var(--mute); letter-spacing: .14em; text-transform: uppercase; margin-top: 4px; }
+  .side { display: inline-block; padding: 1px 6px; border-radius: 2px; font: 700 11px var(--cond); letter-spacing: .12em; margin: 0 4px; color: #000; }
+  .side.atk { background: var(--fg); } .side.def { background: var(--line2); color: var(--fg); }
+  .team .pts { font: 800 54px/1 var(--cond); font-variant-numeric: tabular-nums; margin-left: auto; }
+  .team.r .pts { margin-left: 0; margin-right: auto; }
+  .team.l .pts { color: var(--a); } .team.r .pts { color: var(--b); }
+  .center { background: #000; min-width: 230px; padding: 8px 18px; text-align: center; display: flex; flex-direction: column; justify-content: center;
+            border-top: 3px solid var(--accent); }
+  .clock { font: 700 38px/1 var(--cond); font-variant-numeric: tabular-nums; }
+  .clock.fuse { color: var(--live); }
+  .rinfo { font: 600 11.5px var(--cond); color: var(--mute); letter-spacing: .16em; text-transform: uppercase; margin-top: 4px; }
+  .pips { display: flex; justify-content: center; gap: 4px; margin-top: 6px; }
+  .pips i { width: 14px; height: 4px; background: var(--line2); }
+  .pips i.a { background: var(--a); } .pips i.b { background: var(--b); }
+
+  /* ------------------------------------------------ Bühne */
+  .stage { display: grid; grid-template-columns: 250px 1fr 250px; gap: 12px; margin-bottom: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; position: relative; }
+  .ph { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--line); }
+  .ph h2 { margin: 0; font: 700 14px var(--cond); letter-spacing: .16em; text-transform: uppercase; }
+  .ph h2::before { content: ""; display: inline-block; width: 8px; height: 8px; background: var(--accent); margin-right: 8px; transform: skewX(-15deg); }
+  .ph small { color: var(--mute); font: 500 12px var(--sans); }
+  .roster { padding: 6px; display: flex; flex-direction: column; gap: 5px; }
+  .pl { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 7px 9px; background: var(--panel2); border-radius: 3px; border-left: 3px solid var(--tc); }
+  .pl .n { font: 700 17px/1.1 var(--cond); letter-spacing: .03em; display: flex; gap: 6px; align-items: center; }
+  .pl .n .tag { color: var(--mute); font-weight: 600; font-size: 12px; }
+  .pl .k { font: 700 17px/1.1 var(--cond); font-variant-numeric: tabular-nums; text-align: right; }
+  .pl .k small { color: var(--mute); font-size: 11px; margin-left: 2px; }
+  .pl .hp { grid-column: 1 / -1; height: 4px; background: #1f2732; border-radius: 2px; overflow: hidden; }
+  .pl .hp i { display: block; height: 100%; background: var(--tc); transition: width .25s; }
+  .pl .note { grid-column: 1 / -1; color: var(--mute); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 15px; }
+  .pl.dead { opacity: .38; } .pl.dead .n { text-decoration: line-through; }
+  .pl .def { width: 10px; height: 10px; border: 2px solid var(--accent); transform: rotate(45deg); display: inline-block; }
+  .plans { padding: 8px 12px 12px; border-top: 1px solid var(--line); color: var(--mute); font-size: 12px; }
+  .plans b { color: var(--fg); font-weight: 600; }
+
+  .mapwrap { position: relative; min-height: 420px; }
+  #map { width: 100%; height: 100%; display: block; }
+  .kfeed { position: absolute; right: 10px; top: 46px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; pointer-events: none; max-width: 70%; }
+  .kf { display: flex; align-items: center; gap: 7px; background: rgba(0,0,0,.78); padding: 4px 9px; border-radius: 2px; font: 700 15px var(--cond);
+        letter-spacing: .03em; animation: slidein .25s ease-out; white-space: nowrap; }
+  .kf .x { color: var(--mute); font-size: 13px; }
+  .kf.hs { box-shadow: inset 0 -2px 0 var(--accent); }
+  .kf.obj { color: var(--accent); }
+  @keyframes slidein { from { transform: translateX(20px); opacity: 0; } }
+  .banner { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,.86); padding: 14px 30px;
+            text-align: center; border-top: 3px solid var(--tc, var(--accent)); display: none; }
+  .banner b { display: block; font: 800 34px/1 var(--cond); text-transform: uppercase; letter-spacing: .05em; }
+  .banner span { font: 600 13px var(--cond); color: var(--mute); letter-spacing: .18em; text-transform: uppercase; }
+  .legend { position: absolute; left: 12px; bottom: 10px; display: flex; gap: 14px; color: var(--mute); font-size: 11.5px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+
+  /* ------------------------------------------------ Analyse */
+  .grid2 { display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; margin-bottom: 12px; }
+  .grid3 { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; }
+  .chart { position: relative; padding: 4px 8px 8px; }
+  .chart svg { width: 100%; display: block; overflow: visible; }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; padding: 8px 12px 0; }
+  .chip { border: 1px solid var(--line2); background: transparent; color: var(--mute); font: 600 12px var(--cond); letter-spacing: .1em; text-transform: uppercase;
+          padding: 3px 8px 3px 6px; border-radius: 2px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .chip i { width: 10px; height: 3px; border-radius: 2px; }
+  .chip.on { color: var(--fg); border-color: var(--fg); }
+  .tip { position: absolute; pointer-events: none; background: #000; border: 1px solid var(--line2); padding: 7px 9px; font-size: 12px; border-radius: 3px;
+         display: none; z-index: 5; min-width: 140px; }
+  .tip b { font: 700 13px var(--cond); letter-spacing: .1em; display: block; margin-bottom: 3px; }
+  .tip div { display: flex; justify-content: space-between; gap: 12px; color: var(--mute); }
+  .tip div span:last-child { color: var(--fg); font-variant-numeric: tabular-nums; }
+  .axis text { fill: var(--dim); font: 500 11px var(--sans); }
+  .axis line, .axis path { stroke: var(--line); }
+  .hint { color: var(--mute); font-size: 12px; padding: 0 12px 10px; }
+
+  table.strat { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.strat th { text-align: left; font: 600 11px var(--cond); color: var(--mute); letter-spacing: .14em; text-transform: uppercase; padding: 8px 10px 6px; }
+  table.strat td { padding: 5px 10px; border-top: 1px solid var(--line); vertical-align: middle; }
+  table.strat td.r { font: 700 14px var(--cond); letter-spacing: .08em; text-transform: uppercase; width: 92px; }
+  .cert { display: flex; align-items: center; gap: 8px; }
+  .cert .bar { flex: 0 0 64px; height: 6px; background: #1f2732; border-radius: 3px; overflow: hidden; }
+  .cert .bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .cert span { white-space: nowrap; }
+  .cert small { color: var(--mute); }
+  select { background: var(--panel2); color: var(--fg); border: 1px solid var(--line2); border-radius: 3px; padding: 3px 6px; font: 600 12px var(--sans); }
+
+  .ticker { list-style: none; margin: 0; padding: 4px 0; max-height: 330px; overflow: hidden; }
+  .ticker li { display: grid; grid-template-columns: 58px 1fr auto; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--line); font-size: 12.5px; align-items: center; }
+  .ticker li:first-child { border-top: 0; }
+  .ticker .no { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .ticker .mu b { font: 700 13px var(--cond); text-transform: uppercase; letter-spacing: .06em; }
+  .ticker .mu small { display: block; color: var(--mute); font-size: 11.5px; }
+  .res { font: 700 12px var(--cond); letter-spacing: .1em; text-transform: uppercase; padding: 2px 6px; border-radius: 2px; background: var(--panel2); }
+
+  .offline { display: none; margin: 40px auto; max-width: 560px; text-align: center; color: var(--mute); }
+  .offline code { color: var(--fg); background: var(--panel2); padding: 2px 6px; border-radius: 3px; }
+
+  @media (max-width: 1150px) {
+    .stage { grid-template-columns: 1fr 1fr; }
+    .stage .mapcol { grid-column: 1 / -1; order: -1; }
+    .grid2, .grid3 { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 640px) {
+    .wrap { padding: 10px 16px; }
+    .score { grid-template-columns: 1fr 1fr; }
+    .center { grid-column: 1 / -1; order: -1; }
+    .team { height: 60px; padding: 0 10px; } .team .nm { font-size: 20px; } .team .pts { font-size: 38px; }
+    .stage { grid-template-columns: 1fr; }
+    .kpis { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M20 2 36 11v18L20 38 4 29V11z" fill="none" stroke="#d7ff3a" stroke-width="2.5"/><path d="M13 27V13h8a4.5 4.5 0 0 1 0 9h-8m8 0 6 5" fill="none" stroke="#eef2f7" stroke-width="2.6" stroke-linejoin="round"/></svg>
+      <div><h1>R6AI <span>Training Cup</span></h1><small>Self-Play · Strategie-Lernen · alle Ränge</small></div>
+    </div>
+    <span class="live off" id="live"><i></i><span>Offline</span></span>
+    <div class="kpis">
+      <div class="kpi"><b id="k-rounds">–</b><span>Trainingsrunden</span></div>
+      <div class="kpi"><b id="k-rps">–</b><span>Runden / s</span></div>
+      <div class="kpi"><b id="k-atk">–</b><span>Angriff gewinnt</span></div>
+      <div class="kpi"><b id="k-hs">–</b><span>Headshot-Kills</span></div>
+      <div class="kpi"><b id="k-up">–</b><span>Laufzeit</span></div>
+    </div>
+  </header>
+
+  <div class="offline" id="offline">
+    <h2 class="cond up">Kein Trainer verbunden</h2>
+    <p>Im Repo-Ordner starten: <code>python -m r6sim.train</code><br>dann <code>http://localhost:8765</code> öffnen.</p>
+  </div>
+
+  <section class="score" id="scorebar">
+    <div class="team l"><div><div class="nm" id="t0-name">–</div><div class="meta"><span id="t0-rank">–</span> <span class="side" id="t0-side">ATK</span></div></div><div class="pts" id="t0-pts">0</div></div>
+    <div class="center">
+      <div class="clock" id="clock">3:00</div>
+      <div class="rinfo" id="rinfo">Runde – · –</div>
+      <div class="pips" id="pips"></div>
+    </div>
+    <div class="team r"><div><div class="nm" id="t1-name">–</div><div class="meta"><span class="side" id="t1-side">DEF</span> <span id="t1-rank">–</span></div></div><div class="pts" id="t1-pts">0</div></div>
+  </section>
+
+  <section class="stage">
+    <div class="panel" style="--tc:var(--a)"><div class="ph"><h2>Lineup</h2><small id="t0-short">–</small></div><div class="roster" id="roster0"></div><div class="plans" id="plan0"></div></div>
+    <div class="panel mapcol">
+      <div class="ph"><h2>Live-Minimap</h2><small id="mapinfo">–</small></div>
+      <div class="mapwrap" id="mapwrap"><canvas id="map"></canvas>
+        <div class="kfeed" id="kfeed"></div>
+        <div class="banner" id="banner"><b id="banner-t">–</b><span id="banner-s">–</span></div>
+        <div class="legend"><span><i style="background:var(--a)"></i><span id="lg0">Team A</span></span><span><i style="background:var(--b)"></i><span id="lg1">Team B</span></span><span><i style="background:transparent;border:2px solid var(--accent);border-radius:1px;transform:rotate(45deg)"></i>Defuser / Site</span></div>
+      </div>
+    </div>
+    <div class="panel" style="--tc:var(--b)"><div class="ph"><h2>Lineup</h2><small id="t1-short">–</small></div><div class="roster" id="roster1"></div><div class="plans" id="plan1"></div></div>
+  </section>
+
+  <section class="grid2">
+    <div class="panel">
+      <div class="ph"><h2>Winrate pro Rang</h2><small>gleitend über die letzten 400 Runden, gegen ±2 Ränge</small></div>
+      <div class="chips" id="rankchips"></div>
+      <div class="chart" id="c-rank"><svg id="svg-rank" height="250"></svg><div class="tip" id="tip-rank"></div></div>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Lernkurve</h2><small>gelernter Plan gegen ungelernte Basis, gleicher Rang</small></div>
+      <div class="chips" id="evalchips"></div>
+      <div class="chart" id="c-eval"><svg id="svg-eval" height="250"></svg><div class="tip" id="tip-eval"></div></div>
+      <div class="hint">Über 50 % heißt: der gelernte Plan schlägt die eigene Standardwahl der Bots. Gleiche Seeds für beide Messungen.</div>
+    </div>
+  </section>
+
+  <section class="grid3">
+    <div class="panel">
+      <div class="ph"><h2>Was die KI gelernt hat</h2><select id="mapsel"></select></div>
+      <table class="strat"><thead><tr><th>Rang</th><th>Angriff: bester Plan</th><th>Verteidigung: bester Plan</th></tr></thead><tbody id="strat"></tbody></table>
+    </div>
+    <div class="panel">
+      <div class="ph"><h2>Trainings-Ticker</h2><small>jede Runde lernt die KI</small></div>
+      <ul class="ticker" id="ticker"></ul>
+    </div>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const RANK_DE = {copper:'Kupfer', bronze:'Bronze', silver:'Silber', gold:'Gold', platinum:'Platin', emerald:'Smaragd', diamond:'Diamant', champion:'Champion'};
+// Ränge sind geordnet: eine Farbe, hell -> kräftig (sequenziell)
+const RANK_COL = ['#55705f','#628468','#6f9872','#7dac79','#92c27c','#aad672','#c2ea5c','#d7ff3a'];
+const TEAM_COL = ['#ff8a2a', '#2fc6ff'];
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmtT = s => { s = Math.max(0, Math.ceil(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const pct = v => v == null ? '–' : Math.round(v * 100) + ' %';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+let S = null, F = null, fStart = 0, lastFid = null, rankOn = new Set(['copper','gold','diamond','champion']);
+let evalOn = new Set(['learned','base']);
+
+// ------------------------------------------------------------------ Daten
+async function poll() {
+  try {
+    const r = await fetch('/api/state', {cache: 'no-store'});
+    S = await r.json();
+    $('live').className = 'live'; $('live').querySelector('span').textContent = 'Live';
+    $('offline').style.display = 'none';
+    if (S.featured_id && S.featured_id !== lastFid) {
+      const f = await (await fetch('/api/featured', {cache: 'no-store'})).json();
+      if (f.id) { F = prepFeatured(f); lastFid = f.id; fStart = performance.now(); $('kfeed').innerHTML = ''; shownEv = 0; }
+    }
+    renderStats();
+  } catch (e) {
+    $('live').className = 'live off'; $('live').querySelector('span').textContent = 'Offline';
+    if (!S) $('offline').style.display = 'block';
+  }
+}
+setInterval(poll, 1500); poll();
+
+function prepFeatured(f) {
+  const R = f.replay;
+  R.roomById = Object.fromEntries(R.rooms.map(r => [r.id, r]));
+  f.teamOfSide = {attack: f.atk_team, defend: 1 - f.atk_team};
+  f.end = R.frames[R.frames.length - 1].t;
+  return f;
+}
+
+// ------------------------------------------------------------------ Featured-Wiedergabe
+let shownEv = 0;
+function frameAt(t) {
+  const fr = F.replay.frames;
+  let i = Math.min(fr.length - 1, Math.max(0, Math.floor(t / 0.5)));
+  while (i < fr.length - 1 && fr[i + 1].t <= t) i++;
+  while (i > 0 && fr[i].t > t) i--;
+  const a = fr[i], b = fr[Math.min(i + 1, fr.length - 1)];
+  const k = b.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t))) : 0;
+  return {a, b, k};
+}
+function tick() {
+  requestAnimationFrame(tick);
+  if (!F) { drawEmpty(); return; }
+  const t = Math.min(F.end, (performance.now() - fStart) / 1000 * F.speed);
+  const done = t >= F.end;
+  const R = F.replay, ser = F.series_after;
+  const tA = F.atk_team;
+  // Punktestand: vor Rundenende noch ohne diese Runde
+  for (const i of [0, 1]) {
+    let pts = ser.teams[i].score;
+    if (!done && F.winner_team === i) pts--;
+    $('t' + i + '-pts').textContent = pts;
+    $('t' + i + '-name').textContent = ser.teams[i].name;
+    $('t' + i + '-rank').textContent = RANK_DE[ser.teams[i].rank] || ser.teams[i].rank;
+    $('t' + i + '-short').textContent = ser.teams[i].name + ' · ' + (RANK_DE[ser.teams[i].rank] || '');
+    $('lg' + i).textContent = ser.teams[i].name;
+    const sd = $('t' + i + '-side'); sd.textContent = i === tA ? 'Angriff' : 'Verteidigung'; sd.className = 'side ' + (i === tA ? 'atk' : 'def');
+  }
+  const hist = ser.history.slice(0, done ? undefined : -1);
+  $('pips').innerHTML = hist.map(h => `<i class="${h.winner === 0 ? 'a' : 'b'}" title="Runde ${h.round}"></i>`).join('');
+  const plant = R.events.find(e => e.type === 'plant' && e.t <= t);
+  const clock = $('clock');
+  if (plant) { clock.textContent = fmtT(45 - (t - plant.t)); clock.className = 'clock fuse'; }
+  else { clock.textContent = fmtT(180 - t); clock.className = 'clock'; }
+  $('rinfo').textContent = `Runde ${F.round} · ${R.map} · ${R.site}`;
+  $('mapinfo').textContent = `${R.map} · Ziel: ${R.site} · ${F.speed}× Tempo`;
+
+  const {a, b, k} = frameAt(t);
+  drawMap(R, a, b, k, plant);
+  renderRoster(R, b, tA);
+  renderFeed(R, t);
+  $('plan' + tA).innerHTML = `Gelernter Plan: <b>${esc(R.plans.attack)}</b>`;
+  $('plan' + (1 - tA)).innerHTML = `Gelernter Plan: <b>${esc(R.plans.defend)}</b>`;
+  const bn = $('banner');
+  if (done) {
+    const w = ser.teams[F.winner_team];
+    const reason = {eliminated: 'Gegner eliminiert', defused: 'Defuser entschärft', detonated: 'Defuser detoniert', time: 'Zeit abgelaufen'}[R.reason] || R.reason;
+    bn.style.display = 'block'; bn.style.setProperty('--tc', TEAM_COL[F.winner_team]);
+    const series = ser.winner != null ? ` · ${ser.teams[ser.winner].name} gewinnt die Serie` : '';
+    $('banner-t').textContent = w.name + ' gewinnt die Runde';
+    $('banner-s').textContent = reason + series;
+  } else bn.style.display = 'none';
+}
+requestAnimationFrame(tick);
+
+function renderRoster(R, fr, tA) {
+  const teams = [[], []];
+  const kills = {};
+  for (const e of R.events) if (e.type === 'kill' && e.t <= fr.t) kills[e.by] = (kills[e.by] || 0) + 1;
+  for (const [id, team, , , , room, hp, alive, def, note] of fr.agents) {
+    const ti = team === 'attack' ? tA : 1 - tA;
+    teams[ti].push({id, hp, alive, def, note, room, name: R.names[id], k: kills[id] || 0});
+  }
+  for (const i of [0, 1]) {
+    $('roster' + i).innerHTML = teams[i].map(p => `
+      <div class="pl ${p.alive ? '' : 'dead'}" style="--tc:${TEAM_COL[i]}">
+        <div class="n">${esc(p.name)} ${p.def ? '<span class="def" title="trägt Defuser"></span>' : ''}</div>
+        <div class="k">${p.k}<small>K</small></div>
+        <div class="hp"><i style="width:${p.hp}%"></i></div>
+        <div class="note">${p.alive ? esc((R.roomById[p.room] || {}).name || '') + (p.note ? ' · ' + esc(p.note) : '') : 'ausgeschaltet'}</div>
+      </div>`).join('');
+  }
+}
+
+function renderFeed(R, t) {
+  const evs = R.events.filter(e => ['kill', 'plant', 'defuse', 'breach'].includes(e.type) && e.t <= t);
+  if (evs.length === shownEv) return;
+  const box = $('kfeed');
+  const team = id => (id >= 5 ? F.teamOfSide.attack : F.teamOfSide.defend);
+  for (const e of evs.slice(shownEv)) {
+    const d = document.createElement('div');
+    if (e.type === 'kill') {
+      d.className = 'kf' + (e.hs ? ' hs' : '');
+      d.innerHTML = `<span style="color:${TEAM_COL[team(e.by)]}">${esc(R.names[e.by])}</span><span class="x">${e.hs ? '◎ HS' : '✕'}</span><span style="color:${TEAM_COL[team(e.victim)]}">${esc(R.names[e.victim])}</span>`;
+    } else if (e.type === 'plant') {
+      d.className = 'kf obj'; d.textContent = `${R.names[e.by]} plantet den Defuser`;
+    } else if (e.type === 'defuse') {
+      d.className = 'kf obj'; d.textContent = `${R.names[e.by]} entschärft`;
+    } else {
+      d.className = 'kf'; d.innerHTML = `<span style="color:${TEAM_COL[team(e.by)]}">${esc(R.names[e.by])}</span><span class="x">öffnet Wand</span>`;
+    }
+    box.prepend(d);
+  }
+  while (box.children.length > 6) box.lastChild.remove();
+  shownEv = evs.length;
+}
+
+// ------------------------------------------------------------------ Minimap
+const cv = $('map'), cx = cv.getContext('2d');
+function sizeCanvas() {
+  const w = $('mapwrap').clientWidth, h = Math.max(440, Math.min(600, w * 0.58));
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px';
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [w, h];
+}
+let geomKey = null, G = null;
+function geometry(R, w, h) {
+  const key = R.map + w + 'x' + h;
+  if (geomKey === key) return G;
+  const floors = [...new Set(R.rooms.map(r => r.floor))].sort((a, b) => a - b);
+  const X0 = Math.min(...R.rooms.map(r => r.x)), X1 = Math.max(...R.rooms.map(r => r.x));
+  const Y0 = Math.min(...R.rooms.map(r => r.y)), Y1 = Math.max(...R.rooms.map(r => r.y));
+  const pad = 18, head = 26, feed = w > 760 ? 200 : 0, n = floors.length;
+  const spanX = Math.max(X1 - X0, 1), spanY = Math.max(Y1 - Y0, 1);
+  // Etagen als Raster anordnen (1 Reihe oder 2x2 …), je nachdem was größer wird
+  let best = null;
+  for (let rows = 1; rows <= n; rows++) {
+    const cols = Math.ceil(n / rows);
+    const pw = (w - feed - pad * (cols + 1)) / cols, ph = (h - 18 - rows * (head + pad)) / rows;
+    const sc = Math.min(pw / (spanX + 12), ph / (spanY + 8));
+    if (!best || sc > best.s) best = {rows, cols, pw, ph, s: sc};
+  }
+  const {cols, pw, ph, s} = best;
+  const ox = (pw - spanX * s) / 2, oy = (ph - spanY * s) / 2;
+  const cell = c => [pad + (c % cols) * (pw + pad), 10 + head + Math.floor(c / cols) * (ph + head + pad)];
+  G = {floors, pw, ph, cell, bw: Math.max(30, Math.min(58, s * 7)), pos: (f, x, y) => {
+    const [cx0, cy0] = cell(floors.indexOf(f));
+    return [cx0 + ox + (x - X0) * s, cy0 + oy + (y - Y0) * s];
+  }};
+  geomKey = key; return G;
+}
+function drawEmpty() {
+  const [w, h] = sizeCanvas();
+  cx.fillStyle = css('--dim'); cx.font = '600 14px ' + css('--cond');
+  cx.textAlign = 'center'; cx.fillText('Warte auf die erste Featured-Runde …', w / 2, h / 2); cx.textAlign = 'left';
+}
+function drawMap(R, fa, fb, k, plant) {
+  const [w, h] = sizeCanvas();
+  const g = geometry(R, w, h);
+  const fname = {'-1': 'Keller', '0': 'Erdgeschoss', '1': 'Obergeschoss', '2': 'Dach'};
+  g.floors.forEach((f, c) => {
+    const [x, y] = g.cell(c);
+    cx.fillStyle = 'rgba(255,255,255,.022)'; cx.fillRect(x - 6, y - 20, g.pw + 12, g.ph + 26);
+    cx.fillStyle = css('--mute'); cx.font = '700 12px ' + css('--cond');
+    cx.fillText((fname[f] || 'Etage ' + f).toUpperCase(), x, y - 6);
+  });
+  const rooms = R.roomById;
+  for (const l of R.links) {
+    const a = rooms[l.a], b = rooms[l.b];
+    if (a.floor !== b.floor) continue;
+    const [x1, y1] = g.pos(a.floor, a.x, a.y), [x2, y2] = g.pos(b.floor, b.x, b.y);
+    const wall = l.kind.includes('wall');
+    cx.strokeStyle = l.kind === 'soft_wall' ? 'rgba(255,90,90,.28)' : wall ? 'rgba(255,255,255,.06)' : 'rgba(150,170,200,.28)';
+    cx.lineWidth = wall ? 1 : 2; cx.setLineDash(wall ? [3, 4] : []);
+    cx.beginPath(); cx.moveTo(x1, y1); cx.lineTo(x2, y2); cx.stroke();
+  }
+  cx.setLineDash([]);
+  const siteRooms = new Set(R.site_rooms || []);
+  if (plant) siteRooms.add(plant.room);
+  for (const r of R.rooms) {
+    const [x, y] = g.pos(r.floor, r.x, r.y);
+    const site = siteRooms.has(r.id);
+    cx.fillStyle = r.outside ? 'rgba(80,110,90,.18)' : site ? 'rgba(215,255,58,.12)' : 'rgba(150,170,200,.1)';
+    cx.strokeStyle = site ? 'rgba(215,255,58,.7)' : 'rgba(150,170,200,.22)';
+    cx.lineWidth = 1;
+    const bw = g.bw, bh = bw * .5;
+    roundRect(x - bw / 2, y - bh / 2, bw, bh, 3); cx.fill(); cx.stroke();
+    if (site || g.bw >= 40) { cx.fillStyle = site ? '#d7ff3a' : '#6f7b8e'; cx.font = (site ? '600 ' : '500 ') + '9.5px ' + css('--sans');
+      cx.textAlign = 'center'; cx.fillText(trunc(r.name, 14), x, y - bh / 2 - 3); cx.textAlign = 'left'; }
+  }
+  if (plant) {
+    const r = rooms[plant.room]; const [x, y] = g.pos(r.floor, r.x, r.y);
+    const pulse = 10 + 6 * Math.abs(Math.sin(performance.now() / 300));
+    cx.strokeStyle = '#ff3b4f'; cx.lineWidth = 2; cx.beginPath(); cx.arc(x, y, pulse + 8, 0, 7); cx.stroke();
+  }
+  const B = Object.fromEntries(fb.agents.map(a => [a[0], a]));
+  for (const ag of fa.agents) {
+    const [id, team, x0, y0, f0] = ag; const nb = B[id];
+    const alive = nb[7], def = nb[8];
+    let x = x0 + (nb[2] - x0) * k, y = y0 + (nb[3] - y0) * k, f = nb[4];
+    if (f0 !== nb[4] && k < .5) { f = f0; x = x0; y = y0; }
+    const [px, py] = g.pos(f, x, y);
+    const ti = team === 'attack' ? F.atk_team : 1 - F.atk_team;
+    const col = TEAM_COL[ti];
+    if (!alive) {
+      cx.strokeStyle = col; cx.globalAlpha = .45; cx.lineWidth = 2;
+      cx.beginPath(); cx.moveTo(px - 4, py - 4); cx.lineTo(px + 4, py + 4); cx.moveTo(px + 4, py - 4); cx.lineTo(px - 4, py + 4); cx.stroke();
+      cx.globalAlpha = 1; continue;
+    }
+    cx.fillStyle = col; cx.strokeStyle = '#07090d'; cx.lineWidth = 2;
+    cx.beginPath(); cx.arc(px, py, 7, 0, 7); cx.fill(); cx.stroke();
+    if (def) { cx.strokeStyle = '#d7ff3a'; cx.lineWidth = 2; cx.beginPath(); cx.arc(px, py, 10.5, 0, 7); cx.stroke(); }
+    cx.fillStyle = '#000'; cx.font = '700 9px ' + css('--sans'); cx.textAlign = 'center';
+    cx.fillText(String((id % 5) + 1), px, py + 3); cx.textAlign = 'left';
+  }
+}
+function roundRect(x, y, w, h, r) { cx.beginPath(); cx.moveTo(x + r, y); cx.arcTo(x + w, y, x + w, y + h, r); cx.arcTo(x + w, y + h, x, y + h, r); cx.arcTo(x, y + h, x, y, r); cx.arcTo(x, y, x + w, y, r); cx.closePath(); }
+function trunc(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+// ------------------------------------------------------------------ Statistik
+function renderStats() {
+  $('k-rounds').textContent = S.rounds.toLocaleString('de-DE');
+  $('k-rps').textContent = S.rounds_per_s || '–';
+  $('k-atk').textContent = pct(S.attack_wr);
+  $('k-hs').textContent = pct(S.hs_rate);
+  const u = S.uptime_s; $('k-up').textContent = u > 3600 ? Math.floor(u / 3600) + ' h ' + Math.floor(u % 3600 / 60) + ' m' : Math.floor(u / 60) + ' m ' + (u % 60) + ' s';
+  renderChips();
+  rankChart(); evalChart(); stratTable(); ticker();
+}
+
+function renderChips() {
+  const box = $('rankchips');
+  if (!box.children.length) {
+    S.ranks.forEach((r, i) => {
+      const b = document.createElement('button'); b.className = 'chip'; b.dataset.r = r;
+      b.innerHTML = `<i style="background:${RANK_COL[i]}"></i>${RANK_DE[r]}`;
+      b.onclick = () => { rankOn.has(r) ? rankOn.delete(r) : rankOn.add(r); renderChips(); rankChart(); };
+      box.appendChild(b);
+    });
+    const ev = $('evalchips');
+    [['learned', 'Gelernter Plan', '#d7ff3a'], ['base', 'Basis (Referenz)', '#8b96a8']].forEach(([k, l, c]) => {
+      const b = document.createElement('button'); b.className = 'chip'; b.dataset.r = k;
+      b.innerHTML = `<i style="background:${c}"></i>${l}`;
+      b.onclick = () => { evalOn.has(k) ? evalOn.delete(k) : evalOn.add(k); renderChips(); evalChart(); };
+      ev.appendChild(b);
+    });
+  }
+  for (const b of box.children) b.classList.toggle('on', rankOn.has(b.dataset.r));
+  for (const b of $('evalchips').children) b.classList.toggle('on', evalOn.has(b.dataset.r));
+}
+
+function lineChart(svg, tip, xs, series, opts) {
+  const W = svg.clientWidth || 600, H = +svg.getAttribute('height');
+  const m = {l: 38, r: 64, t: 12, b: 26};
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const x0 = xs.length ? xs[0] : 0, x1 = xs.length ? xs[xs.length - 1] : 1;
+  const X = v => m.l + (x1 > x0 ? (v - x0) / (x1 - x0) : 0) * iw;
+  const Y = v => m.t + (1 - (v - opts.y0) / (opts.y1 - opts.y0)) * ih;
+  let out = '<g class="axis">';
+  for (let v = opts.y0; v <= opts.y1 + 1e-9; v += opts.step) {
+    out += `<line x1="${m.l}" x2="${m.l + iw}" y1="${Y(v)}" y2="${Y(v)}" ${Math.abs(v - .5) < 1e-6 ? 'style="stroke:#3a4658;stroke-dasharray:4 4"' : ''}/><text x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${Math.round(v * 100)}%</text>`;
+  }
+  const ticks = 5;
+  for (let i = 0; i <= ticks && xs.length > 1; i++) {
+    const v = x0 + (x1 - x0) * i / ticks;
+    out += `<text x="${X(v)}" y="${H - 6}" text-anchor="middle">${Math.round(v).toLocaleString('de-DE')}</text>`;
+  }
+  out += '</g>';
+  const labels = [];
+  for (const s of (xs.length ? series : [])) {
+    let d = '', pen = false;
+    s.ys.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? 'L' : 'M') + X(xs[i]).toFixed(1) + ',' + Y(v).toFixed(1); pen = true; });
+    out += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.w || 2}" stroke-linejoin="round" stroke-linecap="round" opacity="${s.op || 1}"/>`;
+    const li = s.ys.map((v, i) => [v, i]).filter(p => p[0] != null).pop();
+    if (li && s.label) labels.push({x: X(xs[li[1]]), y: Y(li[0]), ly: Y(li[0]), s});
+  }
+  labels.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i++) labels[i].ly = Math.max(labels[i].ly, labels[i - 1].ly + 13);
+  for (const L of labels) {
+    out += `<circle cx="${L.x}" cy="${L.y}" r="3.5" fill="${L.s.color}" stroke="#0f131a" stroke-width="2"/><text x="${L.x + 8}" y="${L.ly + 4}" fill="#eef2f7" style="font:600 11.5px var(--cond);letter-spacing:.06em">${L.s.label}</text>`;
+  }
+  out += `<line id="${svg.id}-cross" y1="${m.t}" y2="${m.t + ih}" stroke="#eef2f7" stroke-opacity=".35" style="display:none"/>`;
+  out += `<rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent" id="${svg.id}-hit"/>`;
+  if (!xs.length) out += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#5a6577" style="font:600 13px var(--cond);letter-spacing:.1em">${opts.empty}</text>`;
+  svg.innerHTML = out;
+  const hit = $(svg.id + '-hit'), cross = $(svg.id + '-cross');
+  hit.onmousemove = ev => {
+    const bb = svg.getBoundingClientRect(); const mx = ev.clientX - bb.left;
+    let bi = 0, bd = 1e9; xs.forEach((v, i) => { const d = Math.abs(X(v) - mx); if (d < bd) { bd = d; bi = i; } });
+    cross.setAttribute('x1', X(xs[bi])); cross.setAttribute('x2', X(xs[bi])); cross.style.display = '';
+    tip.innerHTML = `<b>${opts.xlabel} ${Math.round(xs[bi]).toLocaleString('de-DE')}</b>` + series.filter(s => s.name).map(s => `<div><span>${s.name}</span><span>${pct(s.ys[bi])}</span></div>`).join('');
+    tip.style.display = 'block';
+    const tx = Math.min(mx + 14, bb.width - tip.offsetWidth - 4); tip.style.left = tx + 'px'; tip.style.top = (ev.clientY - bb.top - 10) + 'px';
+  };
+  hit.onmouseleave = () => { tip.style.display = 'none'; cross.style.display = 'none'; };
+}
+
+function rankChart() {
+  const c = S.curves;
+  const series = S.ranks.map((r, i) => ({name: RANK_DE[r], ys: c.rank_wr[r] || [], color: RANK_COL[i], on: rankOn.has(r)}))
+    .filter(s => s.on).map(s => ({...s, label: s.name}));
+  lineChart($('svg-rank'), $('tip-rank'), c.x, series, {y0: 0, y1: 1, step: .2, xlabel: 'Runde', empty: 'Sammle Runden …'});
+}
+function evalChart() {
+  const e = S.curves.eval || [];
+  const xs = e.map(p => p[0]);
+  const smooth = (arr, n = 4) => arr.map((_, i) => { const s = arr.slice(Math.max(0, i - n + 1), i + 1); return s.reduce((a, b) => a + b, 0) / s.length; });
+  const learned = smooth(e.map(p => p[1])), base = smooth(e.map(p => p[2]));
+  const series = [];
+  if (evalOn.has('base')) series.push({name: 'Basis', ys: base, color: '#8b96a8', label: 'Basis', w: 2});
+  if (evalOn.has('learned')) series.push({name: 'Gelernt', ys: learned, color: '#d7ff3a', label: 'Gelernt', w: 2.5});
+  lineChart($('svg-eval'), $('tip-eval'), xs, series, {y0: .2, y1: .8, step: .1, xlabel: 'Runde', empty: 'Erste Messung nach 300 Runden …'});
+}
+function stratTable() {
+  const sel = $('mapsel');
+  if (!sel.options.length) { S.maps.forEach(m => sel.add(new Option(m, m))); sel.onchange = stratTable; }
+  const st = S.strategies[sel.value]; if (!st) return;
+  const cell = x => `<div class="cert"><span>${esc(x.best)}</span><div class="bar" title="Sicherheit ${pct(x.certainty)}"><i style="width:${Math.round(x.p_best * 100)}%"></i></div><small>${pct(x.p_best)} · ${x.games} Sp.</small></div>`;
+  $('strat').innerHTML = S.ranks.map(r => `<tr><td class="r">${RANK_DE[r]}</td><td>${cell(st[r].attack)}</td><td>${cell(st[r].defend)}</td></tr>`).join('');
+}
+function ticker() {
+  const reason = {eliminated: 'Elim.', defused: 'Entschärft', detonated: 'Detoniert', time: 'Zeit'};
+  $('ticker').innerHTML = S.feed.slice(0, 9).map(f => `<li><span class="no">#${f.n.toLocaleString('de-DE')}</span>
+    <span class="mu"><b>${RANK_DE[f.atk]} <span style="color:var(--mute)">greift an</span> ${RANK_DE[f.def]}</b><small>${esc(f.map)} · ${esc(f.plan_atk)} gegen ${esc(f.plan_def)}</small></span>
+    <span class="res" style="color:${f.winner === 'attack' ? 'var(--fg)' : 'var(--mute)'}">${f.winner === 'attack' ? 'Angriff' : 'Verteid.'} · ${reason[f.reason] || f.reason}</span></li>`).join('');
+}
+window.addEventListener('resize', () => { geomKey = null; if (S) { rankChart(); evalChart(); } });
+</script>
+</body>
+</html>
