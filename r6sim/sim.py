@@ -305,7 +305,9 @@ class Round:
             self.frames.append({"t": round(self.t, 2), "agents": [
                 [g.id, g.team, round(g.x, 1), round(g.y, 1), g.floor, g.room, g.hp, int(g.alive),
                  int(g.has_defuser), g.note, g.cover, g.stance, g.lean, g.move, g.gadget_hand]
-                for g in self.agents]})
+                for g in self.agents],
+                "aim": {g.id: actions[g.id].engage for g in self.agents
+                        if g.id in actions and actions[g.id].engage is not None}})
         self.t += DT
 
     def _use_gadget(self, a: Agent, g: dict):

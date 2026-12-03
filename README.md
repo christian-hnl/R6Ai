@@ -58,17 +58,25 @@ die eine Engine mit echtem Zielen als Vorgabe für ihren Aim-Controller nehmen k
 ### Training & Dashboard
 
 `python -m r6sim.train` startet Self-Play über alle Ränge (Lagerhaus + Chalet) und öffnet
-unter http://localhost:8765 ein Dashboard im Stil einer Turnier-Übertragung: Scoreboard einer
-laufenden Featured-Serie (first to 4, eigene erfundene Teamnamen), Lineups mit HP und Kills,
-Kill-Feed, Live-Minimap aller Etagen, Winrate pro Rang über die Zeit, die Lernkurve und
-eine Tabelle, welchen Plan die KI pro Rang gelernt hat.
+unter http://localhost:8765 ein Dashboard im Stil einer Turnier-Übertragung:
+
+- **Live aus dem Training (oben):** läuft durchgehend. Featured-Serie (first to 4, erfundene
+  Teamnamen) mit Scoreboard, Lineups, Kill-Feed und einer **3D-Arena**: Übersicht (drehen, zoomen),
+  Spieler verfolgen, Ego-Sicht des Bots, frei laufen (WASD). Etagen-Schnitt, X-Ray durch Wände,
+  Pause, Tempo, Zeitleiste, Vollbild, 2D-Radar. Spieler per Klick oder über das Lineup auswählen.
+- **Runden anschauen:** Archiv mit Highlights (Ace, Clutch 1v3+), allen Featured-Runden und
+  Stichproben. Jede Runde öffnet sich als Replay im selben 3D-Viewer. Weil der Simulator
+  deterministisch ist, wird eine ausgewählte Runde mit gleichem Seed einfach erneut aufgezeichnet.
+- **Lernfortschritt:** Winrate pro Rang über die Zeit, Lernkurve, gelernte Pläne, Ticker.
+
+Die 3D-Ansicht lädt three.js von jsDelivr (Internet nötig); ohne Internet bleibt die 2D-Karte.
+Die 3D-Geometrie kommt aus demselben Generator wie der Blender-Blockout (`tools/blockout_geometry.py`).
 
 Was dabei gelernt wird (`r6brain/learn.py`): pro Map, Rang und Seite ein Bandit über
 Team-Pläne (Angriff: Tempo × Split, Verteidigung: Anzahl Roamer). Ausgeführt werden die
 Pläne weiter von menschlich wirkenden Bots des jeweiligen Rangs. Die Lernkurve misst den
 gelernten Plan gegen die ungelernte Standardwahl mit gleichen Seeds. Der Lernstand liegt in
 `runs/training.json` und wird beim nächsten Start fortgesetzt (`--fresh` fängt neu an).
-Das ist der erste Lernbaustein; Imitation Learning aus Replays kommt danach.
 
 ### Rang-Profile
 
