@@ -5,7 +5,7 @@ import json
 
 PX = 0.07
 X0, Y0 = 540, 30
-rooms, links = [], []
+rooms, links, props = [], [], []
 
 
 def room(id, name, floor, x0, y0, x1, y1, outside=False, spawn=None, guess=False):
@@ -16,6 +16,13 @@ def room(id, name, floor, x0, y0, x1, y1, outside=False, spawn=None, guess=False
     if spawn: r["spawn"] = spawn
     if guess: r["guess"] = True
     rooms.append(r)
+
+
+def prop(id, name, room_id, x0, y0, x1, y1, height):
+    """Objekt im Raum (Deckung). height: 'low' (ca. 1 m, man schaut drüber) oder 'high' (ca. 1,7 m)."""
+    props.append({"id": id, "name": name, "room": room_id,
+                  "x": round(((x0 + x1) / 2 - X0) * PX, 1), "y": round(((y0 + y1) / 2 - Y0) * PX, 1),
+                  "w": round((x1 - x0) * PX, 1), "d": round((y1 - y0) * PX, 1), "height": height})
 
 
 def link(a, b, kind, **kw):
@@ -166,12 +173,36 @@ link("library", "bar", "hatch", oneway=True)
 link("f_north", "b_garage_closet", "hatch", oneway=True)
 link("f_south", "snowmobile", "hatch", oneway=True)
 
+# --- Objekte (aus den Grundriss-Bildern abgelesen, Lage ca. ±1 m)
+prop("car", "Auto", "b_garage", 865, 135, 925, 175, "high")
+prop("garage_shelf", "Regal", "b_garage", 850, 230, 870, 270, "high")
+prop("snowmobile_1", "Schneemobil", "snowmobile", 825, 740, 870, 790, "low")
+prop("boat", "Boot", "snowmobile", 738, 625, 768, 700, "low")
+prop("wine_racks", "Weinregal", "wine_cellar", 935, 525, 985, 545, "high")
+prop("storage_shelf", "Regal", "b_storage", 925, 700, 970, 725, "high")
+prop("kitchen_island", "Kücheninsel", "kitchen", 1030, 265, 1065, 330, "low")
+prop("kitchen_counter", "Küchenzeile", "kitchen", 1100, 200, 1120, 300, "low")
+prop("dining_table", "Esstisch", "dining", 950, 430, 1020, 490, "low")
+prop("pool_table", "Billardtisch", "gaming", 595, 695, 640, 755, "low")
+prop("bar_counter", "Theke", "bar", 800, 615, 840, 700, "low")
+prop("bar_couch", "Sofa", "bar", 745, 690, 800, 735, "low")
+prop("great_couch", "Sofas", "great_room", 890, 640, 945, 730, "low")
+prop("lobby_table", "Tisch", "f_lobby", 835, 235, 880, 280, "low")
+prop("master_bed", "Bett", "master_bed", 1060, 240, 1110, 310, "low")
+prop("north_bed", "Bett", "f2_north", 1020, 45, 1075, 110, "low")
+prop("north_tv", "TV-Möbel", "f2_north", 890, 70, 950, 100, "high")
+prop("office_desk", "Schreibtische", "office", 940, 415, 1000, 460, "low")
+prop("library_shelves", "Bücherregal", "library", 720, 700, 745, 770, "high")
+prop("library_couch", "Sessel", "library", 585, 735, 640, 770, "low")
+prop("piano", "Flügel", "piano", 845, 695, 895, 745, "low")
+prop("bath_tub", "Badewanne", "master_bath", 800, 180, 850, 230, "low")
+
 data = {
     "name": "Chalet (ungefährer Nachbau)",
     "note": ("NUR FÜR PRIVATES TRAINING. Raumlage und -größe von Grundriss-Screenshots abgelesen, die der "
              "User geliefert hat (ca. 0,07 m/px, ungenau). Räume mit guess=true: Name geraten. "
              "Türen/Verbindungen teils geschätzt. Nicht in ein verkauftes Produkt übernehmen."),
-    "rooms": rooms, "links": links,
+    "rooms": rooms, "links": links, "props": props,
     "sites": [{"name": "2F Master Bedroom / Office", "rooms": ["master_bed", "office"]},
               {"name": "1F Bar / Gaming Room", "rooms": ["bar", "gaming"]},
               {"name": "1F Dining / Kitchen", "rooms": ["dining", "kitchen"]},
@@ -179,6 +210,8 @@ data = {
 }
 ids = {r["id"] for r in rooms}
 assert len(ids) == len(rooms)
+for pr in props:
+    assert pr["room"] in ids, pr
 for l in links:
     assert l["a"] in ids and l["b"] in ids, l
 # doppelte Paare zusammenführen (erste gewinnt)

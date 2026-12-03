@@ -54,6 +54,7 @@ class Brain:
         self.note = ""
         # Rotation mit menschlicher Verzögerung
         self.pending_goal: tuple[float, str, str] | None = None  # (ab wann, Ziel, Grund)
+        self.cover_choice: dict[str, str | None] = {}
 
     # ------------------------------------------------------------------ Setup
     def setup(self, site_rooms: list[str] | None = None, intel: list[EnemyInfo] | None = None) -> Action:
@@ -74,6 +75,8 @@ class Brain:
         if obs.visible_enemies or obs.damaged_by is not None:
             fight = self._fight(obs, a)
             if fight:
+                if fight.hold:
+                    fight.cover = self._cover(obs)
                 return fight
 
         if self.team == "defend":
@@ -84,7 +87,28 @@ class Brain:
         if obs.t < self.pause_until and not a.plant and not a.defuse:
             a.hold = True
             a.note = (a.note + " | zögert").strip(" |")
+        if a.hold and not a.plant and not a.defuse:
+            a.cover = self._cover(obs)
+            if a.cover:
+                a.note = (a.note + " | Deckung " + self.L.props[a.cover].name).strip(" |")
         return a
+
+    def _cover(self, obs: Observation) -> str | None:
+        """Hinter Objekten Deckung nehmen. Gute Spieler machen das fast immer und
+        wählen hohe Deckung zum Halten; schwache stehen oft einfach offen im Raum."""
+        room = obs.me.room
+        props = self.L.room_props.get(room, [])
+        if not props:
+            return None
+        if room not in self.cover_choice:
+            use = self.rng.random() < 0.15 + 0.8 * self.p.crosshair + 0.2 * self.p.teamplay
+            if not use:
+                self.cover_choice[room] = None
+            else:
+                utils = [(1.0 if pr.height == "high" else 0.6) * (0.5 + self.p.crosshair) for pr in props]
+                pick = softmax_pick(self.rng, props, utils, self.p.temperature)
+                self.cover_choice[room] = pick.id
+        return self.cover_choice[room]
 
     # ------------------------------------------------------------ Wissen
     def _update_knowledge(self, obs: Observation, a: Action):
@@ -107,6 +131,7 @@ class Brain:
         a.callouts = [c[1] for c in due]
 
     def _on_enter_room(self, obs: Observation):
+        self.cover_choice.pop(obs.me.room, None)
         r = self.L.rooms[obs.me.room]
         if self.rng.random() < self.p.hesitation:
             self.pause_until = obs.t + self.rng.uniform(0.4, 2.2)
@@ -198,7 +223,8 @@ class Brain:
         self.anchor_opts = opts
         order = opts[:]
         self.team_rng.shuffle(order)
-        order.sort(key=lambda r: 0 if r in site_rooms else 1)
+        order.sort(key=lambda r: (0 if r in site_rooms else 1)
+                   - (0.5 * self.p.crosshair if self.L.room_props.get(r) else 0))
         self.home = order[(self.slot) % len(order)]
         far = self.L.hops(site_rooms[0], 4)
         spawn_near = {n for sp in self.L.spawns() for n in self.L.neighbors(sp)}

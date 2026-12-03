@@ -64,7 +64,7 @@ function draw() {
   for (let f = F0; f <= Math.max(...R.rooms.map(r => r.floor)); f++) ctx.fillText(fn[f] || ('Etage ' + f), (f - F0) * FLOOR_W + 10, 14);
   for (const l of R.links) {
     const a = rooms[l.a], b = rooms[l.b];
-    if (a.floor !== b.floor) continue;
+    if (a.floor !== b.floor || !(a.outside || b.outside)) continue;
     const [x1, y1] = pos(a.floor, a.x, a.y), [x2, y2] = pos(b.floor, b.x, b.y);
     ctx.strokeStyle = l.kind === 'soft_wall' ? '#7a4a4a' : l.kind === 'hard_wall' ? '#444' : '#555c68';
     ctx.setLineDash(l.kind.includes('wall') ? [4, 4] : []);
@@ -74,15 +74,23 @@ function draw() {
   const site = new Set();
   for (const r of R.rooms) {
     const [x, y] = pos(r.floor, r.x, r.y);
+    const w = (r.w || 8) * S, h = (r.d || 8) * S;
     ctx.fillStyle = r.outside ? '#1d2a1f' : '#2a2e36';
-    ctx.fillRect(x - 22, y - 14, 44, 28);
-    ctx.fillStyle = '#8a8f98'; ctx.font = '10px system-ui';
-    ctx.fillText(r.name, x - 20, y - 16);
+    ctx.fillRect(x - w / 2, y - h / 2, w, h);
+    if (!r.outside) { ctx.strokeStyle = '#4a505c'; ctx.strokeRect(x - w / 2, y - h / 2, w, h); }
+    ctx.fillStyle = '#8a8f98'; ctx.font = '9px system-ui';
+    ctx.fillText(r.name, x - w / 2 + 2, y - h / 2 + 10);
+  }
+  for (const p of (R.props || [])) {
+    const r = rooms[p.room];
+    const [x, y] = pos(r.floor, p.x, p.y);
+    ctx.fillStyle = p.height === 'high' ? '#2b4f9e' : '#4f7fcf';
+    ctx.fillRect(x - p.w * S / 2, y - p.d * S / 2, p.w * S, p.d * S);
   }
   const f = R.frames[i];
   document.getElementById('time').textContent = f.t.toFixed(1) + ' s';
   const rows = [];
-  for (const [id, team, x, y, floor, room, hp, alive, def, note] of f.agents) {
+  for (const [id, team, x, y, floor, room, hp, alive, def, note, cover] of f.agents) {
     const [px, py] = pos(floor, x, y);
     ctx.globalAlpha = alive ? 1 : 0.25;
     ctx.fillStyle = team === 'attack' ? '#f0a030' : '#3fa0ff';

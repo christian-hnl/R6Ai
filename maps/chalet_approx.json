@@ -842,6 +842,228 @@
    "oneway": true
   }
  ],
+ "props": [
+  {
+   "id": "car",
+   "name": "Auto",
+   "room": "b_garage",
+   "x": 24.9,
+   "y": 8.8,
+   "w": 4.2,
+   "d": 2.8,
+   "height": "high"
+  },
+  {
+   "id": "garage_shelf",
+   "name": "Regal",
+   "room": "b_garage",
+   "x": 22.4,
+   "y": 15.4,
+   "w": 1.4,
+   "d": 2.8,
+   "height": "high"
+  },
+  {
+   "id": "snowmobile_1",
+   "name": "Schneemobil",
+   "room": "snowmobile",
+   "x": 21.5,
+   "y": 51.5,
+   "w": 3.2,
+   "d": 3.5,
+   "height": "low"
+  },
+  {
+   "id": "boat",
+   "name": "Boot",
+   "room": "snowmobile",
+   "x": 14.9,
+   "y": 44.3,
+   "w": 2.1,
+   "d": 5.3,
+   "height": "low"
+  },
+  {
+   "id": "wine_racks",
+   "name": "Weinregal",
+   "room": "wine_cellar",
+   "x": 29.4,
+   "y": 35.4,
+   "w": 3.5,
+   "d": 1.4,
+   "height": "high"
+  },
+  {
+   "id": "storage_shelf",
+   "name": "Regal",
+   "room": "b_storage",
+   "x": 28.5,
+   "y": 47.8,
+   "w": 3.2,
+   "d": 1.8,
+   "height": "high"
+  },
+  {
+   "id": "kitchen_island",
+   "name": "Kücheninsel",
+   "room": "kitchen",
+   "x": 35.5,
+   "y": 18.7,
+   "w": 2.5,
+   "d": 4.6,
+   "height": "low"
+  },
+  {
+   "id": "kitchen_counter",
+   "name": "Küchenzeile",
+   "room": "kitchen",
+   "x": 39.9,
+   "y": 15.4,
+   "w": 1.4,
+   "d": 7.0,
+   "height": "low"
+  },
+  {
+   "id": "dining_table",
+   "name": "Esstisch",
+   "room": "dining",
+   "x": 31.2,
+   "y": 30.1,
+   "w": 4.9,
+   "d": 4.2,
+   "height": "low"
+  },
+  {
+   "id": "pool_table",
+   "name": "Billardtisch",
+   "room": "gaming",
+   "x": 5.4,
+   "y": 48.7,
+   "w": 3.2,
+   "d": 4.2,
+   "height": "low"
+  },
+  {
+   "id": "bar_counter",
+   "name": "Theke",
+   "room": "bar",
+   "x": 19.6,
+   "y": 43.9,
+   "w": 2.8,
+   "d": 6.0,
+   "height": "low"
+  },
+  {
+   "id": "bar_couch",
+   "name": "Sofa",
+   "room": "bar",
+   "x": 16.3,
+   "y": 47.8,
+   "w": 3.9,
+   "d": 3.2,
+   "height": "low"
+  },
+  {
+   "id": "great_couch",
+   "name": "Sofas",
+   "room": "great_room",
+   "x": 26.4,
+   "y": 45.9,
+   "w": 3.9,
+   "d": 6.3,
+   "height": "low"
+  },
+  {
+   "id": "lobby_table",
+   "name": "Tisch",
+   "room": "f_lobby",
+   "x": 22.2,
+   "y": 15.9,
+   "w": 3.2,
+   "d": 3.2,
+   "height": "low"
+  },
+  {
+   "id": "master_bed",
+   "name": "Bett",
+   "room": "master_bed",
+   "x": 38.2,
+   "y": 17.2,
+   "w": 3.5,
+   "d": 4.9,
+   "height": "low"
+  },
+  {
+   "id": "north_bed",
+   "name": "Bett",
+   "room": "f2_north",
+   "x": 35.5,
+   "y": 3.3,
+   "w": 3.9,
+   "d": 4.6,
+   "height": "low"
+  },
+  {
+   "id": "north_tv",
+   "name": "TV-Möbel",
+   "room": "f2_north",
+   "x": 26.6,
+   "y": 3.9,
+   "w": 4.2,
+   "d": 2.1,
+   "height": "high"
+  },
+  {
+   "id": "office_desk",
+   "name": "Schreibtische",
+   "room": "office",
+   "x": 30.1,
+   "y": 28.5,
+   "w": 4.2,
+   "d": 3.2,
+   "height": "low"
+  },
+  {
+   "id": "library_shelves",
+   "name": "Bücherregal",
+   "room": "library",
+   "x": 13.5,
+   "y": 49.4,
+   "w": 1.8,
+   "d": 4.9,
+   "height": "high"
+  },
+  {
+   "id": "library_couch",
+   "name": "Sessel",
+   "room": "library",
+   "x": 5.1,
+   "y": 50.6,
+   "w": 3.9,
+   "d": 2.5,
+   "height": "low"
+  },
+  {
+   "id": "piano",
+   "name": "Flügel",
+   "room": "piano",
+   "x": 23.1,
+   "y": 48.3,
+   "w": 3.5,
+   "d": 3.5,
+   "height": "low"
+  },
+  {
+   "id": "bath_tub",
+   "name": "Badewanne",
+   "room": "master_bath",
+   "x": 20.0,
+   "y": 12.3,
+   "w": 3.5,
+   "d": 3.5,
+   "height": "low"
+  }
+ ],
  "sites": [
   {
    "name": "2F Master Bedroom / Office",

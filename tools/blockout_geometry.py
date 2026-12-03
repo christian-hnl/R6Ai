@@ -123,6 +123,12 @@ class Builder:
         for floor in sorted(self.grid):
             self._walls(floor)
             self._floors(floor, holes)
+        for p in self.data.get("props", []):
+            h = 1.0 if p.get("height", "low") == "low" else 1.7
+            z = self.z(p["room"])
+            self.box(f"prop_{p['id']}", "Objekte", "prop_" + p.get("height", "low"), p["x"], p["y"], z, z + h,
+                     p["w"], p["d"], prop=p["id"], prop_name=p.get("name", p["id"]), room=p["room"],
+                     cover=p.get("height", "low"))
         for r in self.data["rooms"]:
             if r.get("outside"):
                 self.box(f"ground_{r['id']}", "Außen", "outside", r["x"], r["y"], self.z(r["id"]) - SLAB,

@@ -19,7 +19,8 @@ from blockout_geometry import build_boxes  # noqa: E402
 MAP_PATH = "maps/chalet_approx.json"
 COLORS = {"floor": (0.62, 0.62, 0.64, 1), "wall": (0.80, 0.80, 0.82, 1), "soft_wall": (0.85, 0.25, 0.20, 1),
           "hatch": (0.95, 0.70, 0.15, 1), "stairs": (0.60, 0.45, 0.90, 1), "path": (0.45, 0.60, 0.40, 1),
-          "outside": (0.30, 0.42, 0.30, 1), "railing": (0.95, 0.90, 0.40, 1)}
+          "outside": (0.30, 0.42, 0.30, 1), "railing": (0.95, 0.90, 0.40, 1),
+          "prop_low": (0.35, 0.55, 0.85, 1), "prop_high": (0.20, 0.35, 0.70, 1)}
 
 
 def place(data, root_name="Blockout"):

@@ -28,9 +28,17 @@ class HumanModel:
             t += self.rng.uniform(0.2, 0.6)
         return max(0.12, t)
 
-    def shot(self, moving: bool, close: bool, holding_angle: bool, shots_fired: int) -> str:
-        """Ergebnis eines Schusses: 'hs' | 'hit' | 'miss'."""
+    def shot(self, moving: bool, close: bool, holding_angle: bool, shots_fired: int,
+             target_cover: str | None = None) -> str:
+        """Ergebnis eines Schusses: 'hs' | 'hit' | 'miss'.
+        target_cover: 'low' (nur Oberkörper sichtbar) | 'high' (nur Kopf/Schulter beim Peeken)."""
         acc, hs = self.p.accuracy, self.p.headshot
+        if target_cover == "low":
+            acc *= 0.45
+            hs *= 0.9
+        elif target_cover == "high":
+            acc *= 0.35
+            hs *= 0.75
         if moving:
             acc *= self.p.move_penalty
             hs *= self.p.move_penalty * 0.7
@@ -50,8 +58,13 @@ class HumanModel:
             return "hit"
         return "miss"
 
-    def spot_chance(self, dt: float, same_room: bool, target_moving: bool, expected: bool) -> float:
+    def spot_chance(self, dt: float, same_room: bool, target_moving: bool, expected: bool,
+                    target_cover: str | None = None) -> float:
         rate = 1.8 * self.p.spot * (1.6 if same_room else 0.8)
+        if target_cover == "low":
+            rate *= 0.75
+        elif target_cover == "high":
+            rate *= 0.55
         if target_moving:
             rate *= 1.4
         if expected:

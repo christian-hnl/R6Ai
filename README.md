@@ -43,6 +43,7 @@ die eine Engine mit echtem Zielen als Vorgabe für ihren Aim-Controller nehmen k
 - **Entscheidungen:** Rauschen statt perfekter Wahl, Rotationen mit Verzögerung, Roamer kehren
   je nach Rang früh oder zu spät zurück, schwache Spieler chasen und überpeeken, starke halten
   Trade-Abstand, clearen Räume und spielen Post-Plant mit Sichtlinie auf den Defuser.
+- **Deckung:** Objekte aus der Map (Betten, Schneemobil, Theke, Regale ...) geben niedrige oder hohe Deckung. Gute Spieler halten Winkel fast immer hinter Deckung, schwache stehen oft offen im Raum.
 - **Individualität:** Jeder Bot bekommt eine eigene Variante seines Rang-Profils.
 
 ### Rang-Profile
