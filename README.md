@@ -45,6 +45,14 @@ die eine Engine mit echtem Zielen als Vorgabe für ihren Aim-Controller nehmen k
   je nach Rang früh oder zu spät zurück, schwache Spieler chasen und überpeeken, starke halten
   Trade-Abstand, clearen Räume und spielen Post-Plant mit Sichtlinie auf den Defuser.
 - **Deckung:** Objekte aus der Map (Betten, Schneemobil, Theke, Regale ...) geben niedrige oder hohe Deckung. Gute Spieler halten Winkel fast immer hinter Deckung, schwache stehen oft offen im Raum.
+- **Persönlichkeit:** Jeder Bot hat Lieblingsrolle, Aggression, Geduld, Lurk-Neigung, Ego, Kreativität,
+  Bewegungsstil (schleicht/sprintet, hockt, liegt, lehnt), Lieblings-Gadget und Tilt (Frust über mehrere Runden).
+- **Bewegung & Haltung:** Sprinten, Laufen, Gehen, Schleichen, Hocken, Liegen, Lehnen, jeweils mit Wirkung auf
+  Lärm, Tempo, Sichtbarkeit und Treffer.
+- **Gadgets (generisch):** Drohne, Breach-Ladung, Hard Breach, Flash, Rauch, Frag, Stacheldraht, Schild, Impact
+  (Rotationslöcher). Gute Spieler setzen sie gezielt ein, schwache werfen auch mal ins Leere oder ins eigene Team.
+- **Taktiken:** Angriff rush / default / split / vertical / fake, Verteidigung default / stack / roam_heavy / retake,
+  Häufigkeit je nach Rang. Dazu eigene Ideen einzelner Bots: Spawnpeek, Off-Angle, Lurk, Flankenwache.
 - **Individualität:** Jeder Bot bekommt eine eigene Variante seines Rang-Profils.
 
 ### Training & Dashboard

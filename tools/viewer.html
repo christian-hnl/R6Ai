@@ -90,7 +90,7 @@ function draw() {
   const f = R.frames[i];
   document.getElementById('time').textContent = f.t.toFixed(1) + ' s';
   const rows = [];
-  for (const [id, team, x, y, floor, room, hp, alive, def, note, cover] of f.agents) {
+  for (const [id, team, x, y, floor, room, hp, alive, def, note, cover, stance, lean, move, gadget] of f.agents) {
     const [px, py] = pos(floor, x, y);
     ctx.globalAlpha = alive ? 1 : 0.25;
     ctx.fillStyle = team === 'attack' ? '#f0a030' : '#3fa0ff';
@@ -98,7 +98,7 @@ function draw() {
     if (def) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
     ctx.fillStyle = '#fff'; ctx.font = '9px system-ui'; ctx.fillText(id, px - 3, py + 3);
     ctx.globalAlpha = 1;
-    rows.push(`<tr style="opacity:${alive ? 1 : .4}"><td style="color:${team === 'attack' ? '#f0a030' : '#3fa0ff'}">${id}</td><td>${hp}</td><td>${rooms[room].name}</td><td>${note || ''}</td></tr>`);
+    rows.push(`<tr style="opacity:${alive ? 1 : .4}"><td style="color:${team === 'attack' ? '#f0a030' : '#3fa0ff'}">${id}</td><td>${hp}</td><td>${rooms[room].name}</td><td>${[move, stance, lean ? 'lehnt' : '', gadget].filter(Boolean).join(' · ')}</td><td>${note || ''}</td></tr>`);
   }
   document.getElementById('agents').innerHTML = rows.join('');
   document.getElementById('log').textContent = R.events.filter(e => e.t <= f.t).map(e => {
@@ -106,6 +106,8 @@ function draw() {
     if (e.type === 'breach') return `${e.t.toFixed(1)}s  ${e.by} breacht ${e.wall.join('/')}`;
     if (e.type === 'plant') return `${e.t.toFixed(1)}s  ${e.by} plantet in ${rooms[e.room].name}`;
     if (e.type === 'setup') return `Site: ${e.site}`;
+    if (e.type === 'gadget') return `${e.t.toFixed(1)}s  ${e.by} nutzt ${e.gadget} (${rooms[e.room] ? rooms[e.room].name : e.room})`;
+    if (e.type === 'prep') return `Vorbereitung: ${e.wires.length} Draht, ${e.holes.length} Rotationslöcher`;
     return `${e.t.toFixed(1)}s  ${e.type}`;
   }).join('\n');
 }

@@ -45,13 +45,20 @@ class Observation:
     defuser_room: str | None = None  # wo der Defuser liegt (nur Angreifer, falls fallen gelassen)
     site_rooms: list[str] | None = None  # Verteidiger: die echte Site
     enemies_alive: int = 5
+    gadgets: dict = field(default_factory=dict)   # verbleibende Gadgets, z. B. {"drone": 2, "flash": 2}
+    blinded: bool = False                          # gerade geflasht
+    smoked: set = field(default_factory=set)       # Räume mit Rauch
+    wires: set = field(default_factory=set)        # Links mit Stacheldraht (nur eigene Seite sieht sie sicher)
 
 
 @dataclass
 class Action:
     move_to: str | None = None       # Zielraum (Engine läuft dorthin)
     path: list[str] | None = None    # optional: konkrete Route (Räume)
-    speed: str = "walk"              # run | walk | careful
+    speed: str = "walk"              # sprint | run | walk | careful | sneak
+    stance: str = "stand"            # stand | crouch | prone
+    lean: int = 0                    # -1 links, 0, 1 rechts (um Ecken lehnen)
+    gadget: dict | None = None       # {"type": "flash", "room": "bar"} oder {"type": "wire", "link": [a, b]}
     hold: bool = False               # stehen bleiben (Winkel halten)
     cover: str | None = None         # hinter diesem Objekt (Prop-ID im aktuellen Raum) Deckung nehmen
     engage: int | None = None        # auf diesen Gegner schießen
@@ -61,4 +68,5 @@ class Action:
     # nur in setup()
     reinforce: list[tuple] = field(default_factory=list)
     spawn: str | None = None
+    destroy: list[tuple] = field(default_factory=list)   # nur setup(): Wände, die Verteidiger aufschießen (Rotationslöcher)
     note: str = ""                   # Debug: was denkt der Bot gerade
