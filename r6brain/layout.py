@@ -27,6 +27,8 @@ class Room:
     y: float
     outside: bool = False
     spawn: str | None = None
+    w: float = 8.0
+    d: float = 8.0
 
 
 @dataclass
@@ -41,13 +43,27 @@ class Link:
         self.key = tuple(sorted((self.a, self.b)))
 
 
+@dataclass
+class Prop:
+    """Objekt im Raum (Bett, Schneemobil, Theke ...), das Deckung gibt."""
+    id: str
+    name: str
+    room: str
+    x: float
+    y: float
+    w: float
+    d: float
+    height: str   # low | high
+
+
 class Layout:
     def __init__(self, data: dict):
         self.name = data.get("name", "map")
         self.rooms: dict[str, Room] = {}
         for r in data["rooms"]:
             self.rooms[r["id"]] = Room(r["id"], r.get("name", r["id"]), r.get("floor", 0),
-                                       r["x"], r["y"], r.get("outside", False), r.get("spawn"))
+                                       r["x"], r["y"], r.get("outside", False), r.get("spawn"),
+                                       r.get("w", 8.0), r.get("d", 8.0))
         self.links: dict[tuple, Link] = {}
         self.adj: dict[str, list[Link]] = {rid: [] for rid in self.rooms}
         for l in data["links"]:
@@ -56,6 +72,13 @@ class Layout:
             self.adj[link.a].append(link)
             self.adj[link.b].append(link)
         self.sites: list[dict] = data["sites"]
+        self.props: dict[str, Prop] = {}
+        self.room_props: dict[str, list[Prop]] = {rid: [] for rid in self.rooms}
+        for p in data.get("props", []):
+            pr = Prop(p["id"], p.get("name", p["id"]), p["room"], p["x"], p["y"], p["w"], p["d"],
+                      p.get("height", "low"))
+            self.props[pr.id] = pr
+            self.room_props[pr.room].append(pr)
 
     @classmethod
     def load(cls, path: str) -> "Layout":

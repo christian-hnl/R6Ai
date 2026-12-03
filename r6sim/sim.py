@@ -43,6 +43,7 @@ class Agent:
     heard: list = field(default_factory=list)
     inbox: list = field(default_factory=list)
     note: str = ""
+    cover: str | None = None        # Prop-ID, hinter dem der Agent gerade in Deckung ist
     kills: int = 0
     hs_kills: int = 0
 
@@ -150,7 +151,8 @@ class Round:
                         known = a.brain.known.get(e.id)
                         expected = bool(known and known.room in (e.room, *self.L.neighbors(e.room))
                                         and a.holding)
-                        if self.rng.random() < a.brain.human.spot_chance(DT, a.room == e.room, e.moving, expected):
+                        if self.rng.random() < a.brain.human.spot_chance(DT, a.room == e.room, e.moving, expected,
+                                                                         self._cover_h(e)):
                             a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected),
                                                 "shots": 0, "expected": expected}
                 else:
@@ -204,7 +206,7 @@ class Round:
         if self.record and abs(self.t * 2 - round(self.t * 2)) < 1e-6:
             self.frames.append({"t": round(self.t, 2), "agents": [
                 [g.id, g.team, round(g.x, 1), round(g.y, 1), g.floor, g.room, g.hp, int(g.alive),
-                 int(g.has_defuser), g.note] for g in self.agents]})
+                 int(g.has_defuser), g.note, g.cover] for g in self.agents]})
         self.t += DT
 
     def _move(self, a: Agent, act: Action):
@@ -237,7 +239,7 @@ class Round:
             return
         a.channel = 0.0
         if act.hold or not act.path or a.room not in act.path:
-            self._drift(a)
+            self._drift(a, act.cover if act.hold else None)
             return
         i = act.path.index(a.room)
         if i + 1 >= len(act.path):
@@ -262,6 +264,7 @@ class Round:
             a.x += dx * f
             a.y += dy * f
         a.moving = True
+        a.cover = None
         # Raumwechsel, sobald man näher am nächsten Raum ist (oder gleiche Koordinaten = Treppe)
         d0 = math.hypot(a.x - r0.x, a.y - r0.y)
         d1 = math.hypot(a.x - r1.x, a.y - r1.y)
@@ -271,12 +274,47 @@ class Round:
             if a.team == "attack" and self.defuser_room == nxt:
                 a.has_defuser, self.defuser_room = True, None
 
-    def _drift(self, a: Agent):
-        """Menschen stehen nie ganz still: kleine Bewegungen im Raum."""
+    def _cover_h(self, ag: Agent):
+        return self.L.props[ag.cover].height if ag.cover and not ag.moving else None
+
+    def _cover_spot(self, a: Agent, prop) -> tuple:
+        """Position hinter dem Objekt, abgewandt von der wahrscheinlichsten Gefahr."""
+        threat = None
+        for e in a.brain.known.values():
+            if e.room in self.L.neighbors(a.room) or e.room == a.room:
+                threat = self.L.rooms[e.room]
+                break
+        if threat is None:
+            doors = [self.L.other(l, a.room) for l in self.L.adj[a.room] if l.kind in ("door", "stairs")]
+            threat = self.L.rooms[doors[0]] if doors else self.L.rooms[a.room]
+        dx, dy = prop.x - threat.x, prop.y - threat.y
+        n = math.hypot(dx, dy) or 1.0
+        off = max(prop.w, prop.d) / 2 + 0.6
+        return prop.x + dx / n * off, prop.y + dy / n * off
+
+    def _drift(self, a: Agent, cover: str | None = None):
+        """Menschen stehen nie ganz still: kleine Bewegungen im Raum. Mit Deckung: hinters Objekt gehen."""
         r = self.L.rooms[a.room]
-        tx, ty = r.x + a.offset[0], r.y + a.offset[1]
-        a.x += (tx - a.x) * 0.3 + self.rng.gauss(0, 0.05)
-        a.y += (ty - a.y) * 0.3 + self.rng.gauss(0, 0.05)
+        prop = self.L.props.get(cover) if cover else None
+        if prop and prop.room == a.room:
+            tx, ty = self._cover_spot(a, prop)
+            d = math.hypot(tx - a.x, ty - a.y)
+            step = SPEED["walk"] * DT
+            if d > 0.4:
+                f = min(1.0, step / d)
+                a.x += (tx - a.x) * f
+                a.y += (ty - a.y) * f
+                a.moving = True
+                a.cover = None
+            else:
+                a.cover = prop.id
+                a.x += self.rng.gauss(0, 0.03)
+                a.y += self.rng.gauss(0, 0.03)
+        else:
+            a.cover = None
+            tx, ty = r.x + a.offset[0], r.y + a.offset[1]
+            a.x += (tx - a.x) * 0.3 + self.rng.gauss(0, 0.05)
+            a.y += (ty - a.y) * 0.3 + self.rng.gauss(0, 0.05)
         if a.team == "attack" and self.defuser_room == a.room and not a.has_defuser:
             a.has_defuser, self.defuser_room = True, None
 
@@ -293,7 +331,7 @@ class Round:
             n = int(RPS * DT) + (1 if self.rng.random() < (RPS * DT) % 1 else 0)
             for _ in range(n):
                 res = a.brain.human.shot(a.moving, a.room == e.room,
-                                         a.holding and c["expected"], c["shots"])
+                                         a.holding and c["expected"], c["shots"], self._cover_h(e))
                 c["shots"] += 1
                 if res != "miss":
                     dmg.append((a, e, res))
@@ -320,7 +358,8 @@ class Round:
         killer.hs_kills += int(hs)
         self.kills.append((round(self.t, 2), killer.id, killer.team, victim.id, hs))
         self.events.append({"t": self.t, "type": "kill", "by": killer.id, "victim": victim.id,
-                            "hs": hs, "room": victim.room})
+                            "hs": hs, "room": victim.room, "victim_cover": victim.cover,
+                            "killer_cover": killer.cover})
         if victim.has_defuser:
             victim.has_defuser = False
             self.defuser_room = victim.room
@@ -359,6 +398,7 @@ class Round:
                       "ranks": self.ranks,
                       "rooms": [vars(r) for r in self.L.rooms.values()],
                       "links": [{"a": l.a, "b": l.b, "kind": l.kind} for l in self.L.links.values()],
+                      "props": [vars(p) for p in self.L.props.values()],
                       "frames": self.frames, "events": self.events}
         return RoundResult(winner, reason, round(self.t, 2), self.site["name"], self.planted, self.kills,
                            [(a.id, a.team, self.ranks[a.team], a.kills, a.alive) for a in self.agents],

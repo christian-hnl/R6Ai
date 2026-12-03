@@ -45,3 +45,13 @@ def test_chalet_runs_on_all_sites():
     for i in range(len(ch.sites)):
         r = simulate_round(ch, "gold", "gold", seed=10 + i, site_index=i)
         assert r.winner in ("attack", "defend")
+
+
+def test_chalet_blockout_realizes_all_links():
+    import json, sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    from blockout_geometry import build_boxes
+    with open(os.path.join(os.path.dirname(__file__), "..", "maps", "chalet_approx.json"), encoding="utf-8") as f:
+        boxes, unrealized = build_boxes(json.load(f))
+    assert unrealized == []
+    assert sum(b["kind"] == "soft_wall" for b in boxes) >= 10

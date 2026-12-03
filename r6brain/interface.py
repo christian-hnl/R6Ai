@@ -53,6 +53,7 @@ class Action:
     path: list[str] | None = None    # optional: konkrete Route (Räume)
     speed: str = "walk"              # run | walk | careful
     hold: bool = False               # stehen bleiben (Winkel halten)
+    cover: str | None = None         # hinter diesem Objekt (Prop-ID im aktuellen Raum) Deckung nehmen
     engage: int | None = None        # auf diesen Gegner schießen
     plant: bool = False
     defuse: bool = False
