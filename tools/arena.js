@@ -6,6 +6,10 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const FLOOR_H = 3.5, EYE = 1.62;
 const TEAM_COL = [0xff8a2a, 0x2fc6ff];
+const DRONE_TIME = 3.0, SMOKE_TIME = 12.0, FLASH_DELAY = 1.0, FRAG_DELAY = 1.6;
+const MOVE_COL = { sprint: 0xff5a5a, run: 0xff5a5a, walk: 0xf2f4f7, sneak: 0x7f9cff, careful: 0x7f9cff, hold: 0x6b7584 };
+const pairKey = (a, b) => [a, b].sort().join('|');
+const hash = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) / 4294967296; };
 const KIND_COL = {
   wall: 0x46505f, floor: 0x262d38, soft_wall: 0x8a4b45, hatch: 0x7a5a3a, stairs: 0x5d6878,
   railing: 0x9aa4b2, path: 0x313a2f, outside: 0x1c241c, prop_low: 0x6b5c45, prop_high: 0x7d6a4c,
@@ -51,14 +55,21 @@ const ray = new THREE.Raycaster();
 // ------------------------------------------------------------------ Map
 function floorOf(b) { return Math.floor((b.loc[2] - b.size[2] / 2 + 0.35) / FLOOR_H); }
 
+// Index: zerstörbare Wände, Luken, Wandstücke pro Raumpaar, Öffnungs-Marker
+let idx = { soft: {}, hatch: {}, segs: {}, open: {} };
 function buildMap(data) {
   world.clear();
   boxes = [];
+  idx = { soft: {}, hatch: {}, segs: {}, open: {} };
   const mats = {};
   const bb = new THREE.Box3();
   for (const b of data.boxes) {
     const kind = b.kind;
-    if (kind === 'opening') continue;   // nur Marker für Tür-/Fensteröffnungen (Barrikaden), keine Wand
+    const pr = b.props || {};
+    if (kind === 'opening') {   // nur Marker (Tür/Fenster), nicht zeichnen
+      if (pr.link) idx.open[pairKey(...pr.link.split('|'))] = b;
+      continue;
+    }
     if (!mats[kind]) {
       mats[kind] = new THREE.MeshStandardMaterial({ color: KIND_COL[kind] ?? 0x555555, roughness: 0.85, metalness: 0.05,
         transparent: kind === 'railing', opacity: kind === 'railing' ? 0.6 : 1 });
@@ -74,6 +85,13 @@ function buildMap(data) {
     world.add(m);
     boxes.push(m);
     if (kind !== 'outside' && kind !== 'path') bb.expandByObject(m);
+    m.userData.box = b;
+    if (pr.rooms) {
+      const key = pairKey(...pr.rooms.split('|'));
+      (idx.segs[key] = idx.segs[key] || []).push(b);
+      if (kind === 'soft_wall') { (idx.soft[key] = idx.soft[key] || []).push(m); m.userData.baseMat = m.material; }
+    }
+    if (kind === 'hatch' && pr.link) idx.hatch[pairKey(...pr.link.split('|'))] = m;
     // Kanten für den Blockout-Look
     if (kind === 'wall' || kind === 'soft_wall' || kind.startsWith('prop')) {
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(g),
@@ -104,6 +122,375 @@ function buildMap(data) {
   sun.position.set(center.x - 40, center.y - 60, 90);
   sun.target.position.copy(center);
   resetOverview();
+  geomReady = true;
+  if (F) buildState();
+}
+let geomReady = false;
+
+// ------------------------------------------------------------------ Zerstörung, Gadgets, Drohnen
+const stateG = new THREE.Group(); scene.add(stateG);
+const MAT = {
+  metal: new THREE.MeshStandardMaterial({ color: 0x6f7f92, roughness: 0.35, metalness: 0.75 }),
+  rib: new THREE.MeshStandardMaterial({ color: 0x9aa9bb, roughness: 0.3, metalness: 0.85 }),
+  plank: new THREE.MeshStandardMaterial({ color: 0x8a5a2b, roughness: 0.9 }),
+  hole: new THREE.MeshBasicMaterial({ color: 0x020305 }),
+  holeRim: new THREE.MeshBasicMaterial({ color: 0xff7a3d, transparent: true, opacity: 0.8 }),
+  holeEdge: new THREE.MeshStandardMaterial({ color: 0xd9ccb0, roughness: 1 }),   // aufgerissene Gipskante, bleibt sichtbar
+  rubble: new THREE.MeshStandardMaterial({ color: 0x5a4a44, roughness: 1 }),
+  wire: new THREE.MeshBasicMaterial({ color: 0xff2a3a }),
+  shield: new THREE.MeshStandardMaterial({ color: 0x40505f, roughness: 0.4, metalness: 0.6 }),
+  glass: new THREE.MeshBasicMaterial({ color: 0x9fd7ff, transparent: true, opacity: 0.45 }),
+  smoke: new THREE.MeshStandardMaterial({ color: 0xd4d8de, transparent: true, opacity: 0.5, roughness: 1, depthWrite: false }),
+  flash: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false }),
+  frag: new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.9, depthWrite: false }),
+  scorch: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.55, depthWrite: false }),
+};
+let S = null;   // Zustand der aktuellen Runde: Objekte mit Zeitfenster
+
+function roomPos(id) {
+  const r = F.replay.roomById[id];
+  return r ? { x: r.x, y: r.y, z: r.floor * FLOOR_H } : null;
+}
+// Position und Ausrichtung einer Öffnung zwischen zwei Räumen (Tür, Fenster, Loch)
+function openingOf(a, b) {
+  const key = pairKey(a, b);
+  const o = idx.open[key];
+  if (o) {
+    const along = o.size[0] >= o.size[1] ? 'x' : 'y';
+    return { x: o.loc[0], y: o.loc[1], z: o.loc[2] - o.size[2] / 2, w: Math.max(o.size[0], o.size[1]), h: o.size[2], along };
+  }
+  const segs = idx.segs[key] || [];
+  for (const along of ['x', 'y']) {
+    const ss = segs.filter(s => along === 'x' ? s.size[0] > s.size[1] : s.size[1] > s.size[0]);
+    const lines = {};
+    for (const s of ss) { const c = Math.round((along === 'x' ? s.loc[1] : s.loc[0]) * 4) / 4; (lines[c] = lines[c] || []).push(s); }
+    for (const c in lines) {
+      const L = lines[c].map(s => { const i = along === 'x' ? 0 : 1; return [s.loc[i] - s.size[i] / 2, s.loc[i] + s.size[i] / 2, s]; })
+        .filter(v => v[2].size[2] > 2.5).sort((p, q) => p[0] - q[0]);
+      for (let i = 0; i + 1 < L.length; i++) {
+        const gap = L[i + 1][0] - L[i][1];
+        if (gap > 0.7 && gap < 3.5) {
+          const m = (L[i][1] + L[i + 1][0]) / 2, z = L[i][2].loc[2] - L[i][2].size[2] / 2;
+          return along === 'x' ? { x: m, y: +c, z, w: gap, h: 2.3, along } : { x: +c, y: m, z, w: gap, h: 2.3, along };
+        }
+      }
+    }
+  }
+  const pa = roomPos(a), pb = roomPos(b); if (!pa || !pb) return null;
+  return { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2, z: Math.min(pa.z, pb.z), w: 1.2, h: 2.3,
+           along: Math.abs(pa.x - pb.x) > Math.abs(pa.y - pb.y) ? 'y' : 'x', guess: true };
+}
+function panel(o, thick, mat, h = o.h, z0 = o.z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(o.along === 'x' ? o.w : thick, o.along === 'x' ? thick : o.w, h), mat);
+  m.position.set(o.x, -o.y, z0 + h / 2); m.castShadow = true; return m;
+}
+function add(obj, from, to = Infinity, kind = '') { obj.visible = false; stateG.add(obj); S.items.push({ obj, from, to, kind }); return obj; }
+
+function buildState() {
+  stateG.clear();
+  S = { items: [], softOff: [], hatchOff: [], reinforced: new Set(), fx: [], drones: [] };
+  for (const list of Object.values(idx.soft)) for (const m of list) { m.material = m.userData.baseMat; m.visible = true; }
+  const R = F.replay, ev = R.events;
+  const setup = ev.find(e => e.type === 'setup') || {};
+  const prep = ev.find(e => e.type === 'prep') || {};
+  // Verstärkungen: Metall + Rippen auf der weichen Wand
+  for (const [a, b] of setup.reinforced || []) {
+    const key = pairKey(a, b); S.reinforced.add(key);
+    for (const m of idx.soft[key] || []) {
+      m.material = MAT.metal;
+      const bx = m.userData.box, along = bx.size[0] >= bx.size[1] ? 'x' : 'y', len = Math.max(bx.size[0], bx.size[1]);
+      for (let i = -1; i <= 1; i++) {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(along === 'x' ? 0.12 : bx.size[0] + 0.1, along === 'x' ? bx.size[1] + 0.1 : 0.12, bx.size[2] * 0.95), MAT.rib);
+        rib.position.set(bx.loc[0] + (along === 'x' ? i * len / 3 : 0), -(bx.loc[1] + (along === 'y' ? i * len / 3 : 0)), bx.loc[2]);
+        add(rib, 0, Infinity, 'reinf:' + key);
+      }
+    }
+  }
+  // Zerstörte weiche Wände (Breach, Hard Breach, Sprengladung)
+  const wallGone = (key, t) => {
+    if (!idx.soft[key]) return false;
+    S.softOff.push({ key, t });
+    for (const m of idx.soft[key]) {
+      const bx = m.userData.box, n = 7;
+      for (let i = 0; i < n; i++) {
+        const r = hash(key + i), r2 = hash(i + key);
+        const rb = new THREE.Mesh(new THREE.BoxGeometry(0.2 + r * 0.4, 0.2 + r2 * 0.4, 0.12 + r * 0.25), MAT.rubble);
+        rb.position.set(bx.loc[0] + (r - 0.5) * bx.size[0] * 0.9 + (r2 - 0.5) * 1.2, -(bx.loc[1] + (r2 - 0.5) * bx.size[1] * 0.9 + (r - 0.5) * 1.2),
+          bx.loc[2] - bx.size[2] / 2 + 0.1);
+        rb.rotation.z = r * 3; rb.castShadow = true;
+        add(rb, t, Infinity, 'rubble');
+      }
+    }
+    return true;
+  };
+  for (const e of ev) {
+    if (e.type === 'breach' && e.wall) wallGone(pairKey(...e.wall), e.t);
+    if (e.type === 'gadget' && e.gadget === 'breach' && Array.isArray(e.target) && !S.reinforced.has(pairKey(...e.target))) wallGone(pairKey(...e.target), e.t + 0.5);
+  }
+  // Barrikaden an Türen (bis sie eingeschlagen oder gesprengt werden)
+  const barrEnd = {};
+  for (const e of ev) {
+    const tg = (e.type === 'barricade' || (e.type === 'gadget' && e.gadget === 'breach')) && Array.isArray(e.target) ? pairKey(...e.target) : null;
+    if (tg && barrEnd[tg] == null) barrEnd[tg] = e.t;
+  }
+  for (const [a, b] of prep.barricades || []) {
+    const o = openingOf(a, b); if (!o) continue;
+    const key = pairKey(a, b), end = barrEnd[key] ?? Infinity;
+    const g = new THREE.Group();
+    for (let i = 0; i < 5; i++) {
+      const pl = panel({ ...o, w: o.w * 0.98 }, 0.05, MAT.plank, 0.32, o.z + 0.25 + i * 0.42);
+      pl.rotation.z += (hash(key + i) - 0.5) * 0.04;
+      g.add(pl);
+    }
+    add(g, 0, end, 'barricade');
+    // Splitter kurz nach dem Einschlagen
+    if (end < Infinity) for (let i = 0; i < 4; i++) {
+      const sp = panel({ ...o, w: o.w * 0.35 }, 0.05, MAT.plank, 0.18, o.z);
+      sp.position.x += (hash(key + 'x' + i) - 0.5) * 1.4; sp.position.y += (hash(key + 'y' + i) - 0.5) * 1.4; sp.rotation.z = hash(i + key) * 3;
+      add(sp, end, Infinity, 'splinter');
+    }
+  }
+  // Fallen-Drähte (Kniehöhe) und Schilde
+  for (const [a, b] of prep.wires || []) {
+    const o = openingOf(a, b); if (!o) continue;
+    add(panel({ ...o, w: o.w * 0.95 }, 0.03, MAT.wire, 0.03, o.z + 0.3), 0, Infinity, 'wire');
+  }
+  for (const [id, room] of Object.entries(prep.shields || {})) {
+    const p = roomPos(room); if (!p) continue;
+    const r = hash(id + room), g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.1, 1.05), MAT.shield); body.position.z = 0.52; body.castShadow = true;
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.5, 0.16), MAT.glass); win.position.z = 0.82;
+    g.add(body, win); g.position.set(p.x + (r - 0.5) * 3, -(p.y + (hash(room + id) - 0.5) * 3), p.z); g.rotation.z = r * 6;
+    add(g, 0, Infinity, 'shield');
+  }
+  // Löcher (Rotation, Murder, Drohne, Vault, Luke, Boden), falls der Simulator sie meldet
+  // Löcher, die Verteidiger in der Vorbereitung mit Impacts machen (prep.holes): Rotationsloch bzw. offene Luke
+  const prepHoles = (prep.holes || []).map(k => ({ t: 0, type: 'hole', link: k, kind: idx.hatch[pairKey(...k)] ? 'hatch' : 'rotation', prep: true }));
+  for (let e of ev.concat(prepHoles)) if (e.type === 'hole') {
+    const key = e.link ? pairKey(...e.link) : null;
+    if ((e.kind === 'hatch' || e.kind === 'floor') && key && idx.hatch[key]) { S.hatchOff.push({ key, t: e.t }); }
+    if (e.kind === 'full' && key) { wallGone(key, e.t); continue; }
+    let o;
+    if (e.x != null) {
+      let along;
+      if (key && idx.soft[key]) { const sz = new THREE.Box3().setFromObject(idx.soft[key][0]).getSize(new THREE.Vector3()); along = sz.x >= sz.y ? 'x' : 'y'; }
+      else { const ref = key && openingOf(...e.link); along = ref ? ref.along : 'x'; }
+      o = { x: e.x, y: e.y, z: e.z0 ?? 0, w: e.w ?? 0.6, h: (e.z1 ?? 1) - (e.z0 ?? 0), along };
+    } else if (key && (idx.soft[key] || idx.hatch[key])) {
+      // Loch mitten in der weichen Wand bzw. auf der Luke
+      const bb = new THREE.Box3().setFromObject((idx.soft[key] || [idx.hatch[key]])[0]), c = bb.getCenter(new THREE.Vector3()), sz = bb.getSize(new THREE.Vector3());
+      const along = sz.x >= sz.y ? 'x' : 'y', isH = !idx.soft[key];
+      const hh = { drone: [0.05, 0.25, 0.3], murder: [1.2, 1.6, 0.35], rotation: [0, 1.9, 1.0], vault: [0.9, 1.9, 1.1] }[e.kind] || [0.4, 1.4, 0.6];
+      o = isH ? { x: c.x, y: -c.y, z: bb.max.z - 0.17, w: Math.min(sz.x, sz.y) * 0.9, h: 0, along }
+              : { x: c.x + (hash(key + e.t) - 0.5) * 0.4 * (along === 'x' ? sz.x : 0), y: -c.y + (hash(e.t + key) - 0.5) * 0.4 * (along === 'y' ? sz.y : 0), z: bb.min.z + hh[0], h: hh[1] - hh[0], w: hh[2], along };
+      if (isH) e = { ...e, z0: o.z };
+    } else if (key) {
+      const ref = openingOf(...e.link); if (!ref) continue;
+      const hh = { drone: [0.05, 0.25, 0.3], murder: [1.2, 1.6, 0.35], rotation: [0, 1.9, 1.0], vault: [0.9, 1.9, 1.1] }[e.kind] || [0.4, 1.4, 0.6];
+      o = { ...ref, x: ref.x + (ref.along === 'x' ? 2 : 0), y: ref.y + (ref.along === 'y' ? 2 : 0), z: ref.z + hh[0], h: hh[1] - hh[0], w: hh[2] };
+    } else continue;
+    if (e.kind === 'hatch' || e.kind === 'floor') {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, e.d ?? o.w, 0.34), MAT.hole); m.position.set(o.x, -o.y, (e.z0 ?? o.z) + 0.02);
+      add(m, e.t, Infinity, 'hole');
+    } else {
+      const m = panel(o, 0.36, MAT.hole); add(m, e.t, Infinity, 'hole');
+      const rim = panel({ ...o, w: o.w + 0.08 }, 0.38, MAT.holeRim, o.h + 0.08, o.z - 0.04); rim.renderOrder = -1;
+      add(rim, e.t, e.t + 2.5, 'rim');
+      const edge = panel({ ...o, w: o.w + 0.12 }, 0.33, MAT.holeEdge, o.h + 0.12, o.z - 0.06); edge.renderOrder = -2;
+      add(edge, e.t, Infinity, 'hole');
+    }
+  }
+  // Rauch, Flash, Frag
+  for (const e of ev) if (e.type === 'gadget') {
+    const p = roomPos(e.room); if (!p) continue;
+    if (e.gadget === 'smoke') {
+      const g = new THREE.Group();
+      for (let i = 0; i < 9; i++) {
+        const sp = new THREE.Mesh(new THREE.SphereGeometry(1.1 + hash(e.t + 'r' + i) * 0.8, 12, 8), MAT.smoke);
+        sp.position.set((hash(i + 'x' + e.t) - 0.5) * 3.5, (hash(i + 'y' + e.t) - 0.5) * 3.5, 0.6 + hash(i + 'z') * 1.2);
+        g.add(sp);
+      }
+      g.position.set(p.x, -p.y, p.z); add(g, e.t, e.t + SMOKE_TIME, 'smoke');
+    } else if (e.gadget === 'flash' || e.gadget === 'frag' || e.gadget === 'impact') {
+      const t0 = e.t + (e.gadget === 'flash' ? FLASH_DELAY : e.gadget === 'frag' ? FRAG_DELAY : 0.6);
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), e.gadget === 'flash' ? MAT.flash : MAT.frag);
+      ball.position.set(p.x, -p.y, p.z + 1); add(ball, t0, t0 + 0.5, 'burst');
+      S.fx.push({ obj: ball, t0, max: e.gadget === 'flash' ? 4 : 2.5 });
+      if (e.gadget !== 'flash') {
+        const sc = new THREE.Mesh(new THREE.CircleGeometry(1.1, 20), MAT.scorch); sc.position.set(p.x, -p.y, p.z + 0.02); add(sc, t0, Infinity, 'scorch');
+      }
+    }
+  }
+  // Drohnen: aus den Frames, sonst aus den Drohnen-Events abgeleitet (fährt in 3 s zum Zielraum)
+  const anyDrones = R.frames.some(f => f.drones && f.drones.length);
+  if (!anyDrones) {
+    const byOwner = {};
+    for (const e of ev) if (e.type === 'gadget' && e.gadget === 'drone') (byOwner[e.by] = byOwner[e.by] || []).push(e);
+    for (const [own, list] of Object.entries(byOwner)) list.forEach((e, i) => {
+      const nxt = list[i + 1];
+      S.drones.push({ id: own + ':' + i, owner: +own, t0: e.t, t1: nxt ? nxt.t : e.t + 25, room: e.room, start: null });
+    });
+  }
+  S.droneMeshes = {};
+}
+
+function makeDrone(teamIdx) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.1), new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.5, metalness: 0.4 }));
+  body.position.z = 0.1; body.castShadow = true;
+  const wm = new THREE.MeshStandardMaterial({ color: 0x0b0d10 });
+  for (const s of [-1, 1]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.05, 12), wm); w.position.set(0, s * 0.16, 0.11); g.add(w); }
+  const led = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), new THREE.MeshBasicMaterial({ color: TEAM_COL[teamIdx] }));
+  led.position.set(0.18, 0, 0.14);
+  const ghost = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), new THREE.MeshBasicMaterial({ color: TEAM_COL[teamIdx], transparent: true, opacity: 0.45, depthTest: false }));
+  ghost.position.z = 0.12; ghost.renderOrder = 5;
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.38, 24), new THREE.MeshBasicMaterial({ color: TEAM_COL[teamIdx], transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
+  ring.position.z = 0.02;
+  g.add(body, led, ghost, ring);
+  g.userData = { led, ghost };
+  return g;
+}
+
+function updateState(t, pos, xray, cut, now) {
+  if (!S) return;
+  for (const it of S.items) it.obj.visible = t >= it.from && t < it.to;
+  for (const it of S.items) if (it.obj.visible && cut != null && it.obj.position.z > (cut + 1) * FLOOR_H - 0.2) it.obj.visible = false;
+  for (const list of Object.values(idx.soft)) for (const m of list) m.userData.gone = false;
+  for (const o of S.softOff) if (t >= o.t) for (const m of idx.soft[o.key] || []) m.userData.gone = true;
+  for (const m of Object.values(idx.hatch)) m.userData.gone = false;
+  for (const o of S.hatchOff) if (t >= o.t && idx.hatch[o.key]) idx.hatch[o.key].userData.gone = true;
+  for (const f of S.fx) if (f.obj.visible) { const k = (t - f.t0) / 0.5; f.obj.scale.setScalar(0.3 + k * f.max); f.obj.material.opacity = 0.9 * (1 - k); }
+  // Drohnen
+  const live = [];
+  const fr = F.replay.frames, fi = frameIndex(t);
+  if (fr[fi] && fr[fi].drones && fr[fi].drones.length) {
+    const nx = fr[Math.min(fi + 1, fr.length - 1)], k = nx.t > fr[fi].t ? (t - fr[fi].t) / (nx.t - fr[fi].t) : 0;
+    const N = Object.fromEntries((nx.drones || []).map(d => [d[0], d]));
+    for (const d of fr[fi].drones) {
+      const n = N[d[0]] || d;
+      const dead = !d[5], kk = dead ? 0 : k;   // zerstörte Drohnen bleiben als Wrack liegen
+      live.push({ id: d[0], owner: d[1], dead, x: d[2] + (n[2] - d[2]) * kk, y: d[3] + (n[3] - d[3]) * kk, z: (d[4] + (n[4] - d[4]) * kk) * FLOOR_H });
+    }
+  } else for (const d of S.drones) {
+    if (t < d.t0 || t >= d.t1) continue;
+    if (!d.start) { const f0 = fr[frameIndex(d.t0)].agents.find(a => a[0] === d.owner); d.start = f0 ? { x: f0[2], y: f0[3], z: f0[4] * FLOOR_H } : roomPos(d.room); }
+    const end = roomPos(d.room); if (!end || !d.start) continue;
+    const j = hash(d.id), q = Math.min(1, (t - d.t0) / DRONE_TIME);
+    const ex = end.x + (j - 0.5) * 2.5 + Math.sin(t * 0.7 + j * 9) * 0.4, ey = end.y + (hash(d.id + 'y') - 0.5) * 2.5 + Math.cos(t * 0.6 + j * 7) * 0.4;
+    live.push({ id: d.id, owner: d.owner, x: d.start.x + (ex - d.start.x) * q, y: d.start.y + (ey - d.start.y) * q, z: q < 0.5 ? d.start.z : end.z });
+  }
+  const seen = new Set();
+  for (const d of live) {
+    seen.add(String(d.id));
+    let m = S.droneMeshes[d.id];
+    if (!m) { const ti = players[d.owner] ? players[d.owner].userData.teamIdx : 0; m = S.droneMeshes[d.id] = makeDrone(ti); stateG.add(m); }
+    const yaw = Math.atan2(-(d.y - (m.userData.py ?? d.y)), d.x - (m.userData.px ?? d.x));
+    if (Math.hypot(d.x - (m.userData.px ?? d.x), d.y - (m.userData.py ?? d.y)) > 0.01) m.rotation.z = angLerp(m.rotation.z, yaw, 0.3);
+    m.userData.px = d.x; m.userData.py = d.y;
+    m.position.set(d.x, -d.y, d.z);
+    m.visible = !(cut != null && d.z > (cut + 0.5) * FLOOR_H);
+    m.userData.ghost.visible = xray;
+    m.userData.led.visible = !d.dead && Math.floor(now / 300) % 2 === 0;
+    m.rotation.x = d.dead ? 0.5 : 0;
+  }
+  for (const [id, m] of Object.entries(S.droneMeshes)) if (!seen.has(String(id))) m.visible = false;
+  S.live = live;
+}
+function frameIndex(t) {
+  const fr = F.replay.frames, step = fr.length > 1 ? (fr[fr.length - 1].t - fr[0].t) / (fr.length - 1) || 0.25 : 0.25;
+  let i = Math.min(fr.length - 1, Math.max(0, Math.floor(t / step)));
+  while (i < fr.length - 1 && fr[i + 1].t <= t) i++;
+  while (i > 0 && fr[i].t > t) i--;
+  return i;
+}
+
+// ------------------------------------------------------------------ Analyse-Overlays
+const overlayG = new THREE.Group(); scene.add(overlayG);
+const trailGeo = new THREE.BufferGeometry();
+const TRAIL_MAX = 10 * 80 * 2;
+trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL_MAX * 3), 3));
+trailGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(TRAIL_MAX * 3), 3));
+const trails = new THREE.LineSegments(trailGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 }));
+trails.frustumCulled = false; overlayG.add(trails);
+const percGeo = new THREE.BufferGeometry();
+percGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(200 * 6), 3));
+percGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(200 * 6), 3));
+const percLines = new THREE.LineSegments(percGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85, depthTest: false }));
+percLines.frustumCulled = false; percLines.renderOrder = 7; overlayG.add(percLines);
+const ringPool = [];
+function ringAt(i) {
+  if (!ringPool[i]) {
+    const m = new THREE.Mesh(new THREE.RingGeometry(0.93, 1, 48), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+    m.renderOrder = 4; overlayG.add(m); ringPool[i] = m;
+  }
+  return ringPool[i];
+}
+
+function updateOverlays(t, pos, ov, sel, cut) {
+  const fr = F.replay.frames, fi = frameIndex(t);
+  // Spuren der letzten 8 s, eingefärbt nach Bewegungsart
+  let n = 0;
+  const P = trailGeo.attributes.position.array, C = trailGeo.attributes.color.array, col = new THREE.Color();
+  if (ov.trails) {
+    const step = Math.max(1, Math.round(0.5 / ((fr[1]?.t ?? 0.25) - (fr[0]?.t ?? 0) || 0.25)));
+    const i0 = Math.max(0, frameIndex(t - 8));
+    for (let i = i0; i + step <= fi && n < TRAIL_MAX / 2 - 12; i += step) {
+      const A = fr[i].agents, Bn = fr[Math.min(i + step, fi)].agents;
+      for (let j = 0; j < A.length; j++) {
+        const a = A[j], b = Bn[j];
+        if (!a[7] || (sel != null && ov.trailsSel && a[0] !== sel)) continue;
+        if (cut != null && Math.round(a[4]) > cut) continue;
+        col.set(MOVE_COL[a[13]] ?? (players[a[0]] ? TEAM_COL[players[a[0]].userData.teamIdx] : 0xffffff));
+        const fade = 0.35 + 0.65 * (fr[i].t - (t - 8)) / 8;
+        P.set([a[2], -a[3], a[4] * FLOOR_H + 0.08, b[2], -b[3], b[4] * FLOOR_H + 0.08], n * 6);
+        C.set([col.r * fade, col.g * fade, col.b * fade, col.r * fade, col.g * fade, col.b * fade], n * 6);
+        n++;
+      }
+    }
+  }
+  trailGeo.setDrawRange(0, n * 2); trailGeo.attributes.position.needsUpdate = trailGeo.attributes.color.needsUpdate = true;
+  // Wahrnehmung: wen sieht / hört der Bot gerade (aus dem Replay, falls aufgezeichnet)
+  let m = 0;
+  const Q = percGeo.attributes.position.array, D = percGeo.attributes.color.array;
+  const pc = fr[fi].perc;
+  if (ov.perc && pc) {
+    for (const [id, p] of Object.entries(pc)) {
+      if (sel != null && +id !== sel) continue;
+      const s = pos[id]; if (!s || !s.alive) continue;
+      for (const [list, c] of [[p.seen || [], [1, 0.25, 0.25]], [p.heard || [], [1, 0.85, 0.3]]]) for (const e of list) {
+        const q = pos[e]; if (!q || m >= 199) continue;
+        Q.set([s.x, s.y, s.z + 1.5, q.x, q.y, q.z + 1.2], m * 6); D.set([...c, ...c], m * 6); m++;
+      }
+    }
+  }
+  percGeo.setDrawRange(0, m * 2); percGeo.attributes.position.needsUpdate = percGeo.attributes.color.needsUpdate = true;
+  // Geräusche als Ringe: Sprinten, Schüsse, Gadgets, Breach (aus der Zeit berechnet, also auch beim Spulen korrekt)
+  let r = 0;
+  if (ov.sound) {
+    const A = fr[fi].agents;
+    for (const a of A) {
+      if (!a[7] || r > 60) continue;
+      const s = pos[a[0]]; if (!s) continue;
+      const loud = a[13] === 'sprint' || a[13] === 'run' ? 7 : a[13] === 'walk' ? 3.5 : 0;
+      const shot = fr[fi].aim && fr[fi].aim[a[0]] != null;
+      for (const [rad, per, c] of [[loud, 0.9, 0xffffff], [shot ? 16 : 0, 0.5, 0xffd24a]]) {
+        if (!rad) continue;
+        const ph = ((t + hash(a[0] + '' + rad) * per) % per) / per;
+        const ring = ringAt(r++); ring.visible = true;
+        ring.position.set(s.x, s.y, s.z + 0.06); ring.scale.setScalar(0.3 + ph * rad);
+        ring.material.color.set(c); ring.material.opacity = 0.55 * (1 - ph);
+      }
+    }
+    for (const e of F.replay.events) {
+      if (r > 70 || e.t > t || t - e.t > 1.5) continue;
+      if (!['gadget', 'breach', 'barricade', 'kill', 'wallbang', 'hole'].includes(e.type)) continue;
+      const p = e.room ? roomPos(e.room) : e.wall ? roomPos(e.wall[0]) : null; if (!p) continue;
+      const ph = (t - e.t) / 1.5, ring = ringAt(r++); ring.visible = true;
+      ring.position.set(p.x, -p.y, p.z + 0.08); ring.scale.setScalar(0.5 + ph * 22);
+      ring.material.color.set(0xff7a3d); ring.material.opacity = 0.7 * (1 - ph);
+    }
+  }
+  for (let i = r; i < ringPool.length; i++) ringPool[i].visible = false;
 }
 
 function resetOverview() {
@@ -153,9 +540,12 @@ function makePlayer(id, teamIdx, name) {
   defu.position.z = 2.55; defu.visible = false;
   const label = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, transparent: true, sizeAttenuation: false }));
   label.scale.set(0.11, 0.031, 1); label.position.z = 2.25; label.renderOrder = 10;
-  g.add(pose, ring, defu, label);
+  const cone = new THREE.Mesh(new THREE.CircleGeometry(7, 24, -0.6, 1.2),
+    new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide }));
+  cone.position.z = 0.05; cone.renderOrder = 3; cone.visible = false;
+  g.add(pose, ring, defu, label, cone);
   for (const m of [body, head]) m.userData.pid = id;
-  g.userData = { id, teamIdx, name, col: '#' + col.toString(16).padStart(6, '0'), pose, ghost, ring, defu, label, mat,
+  g.userData = { id, teamIdx, name, col: '#' + col.toString(16).padStart(6, '0'), pose, ghost, ring, defu, label, mat, cone,
                  yaw: 0, key: '', z: 0, hitMeshes: [body, head] };
   return g;
 }
@@ -169,8 +559,10 @@ function setReplay(f) {
     const p = makePlayer(a[0], ti, R.names[a[0]]);
     players[a[0]] = p; actors.add(p);
   }
+  S = null; stateG.clear();
+  if (geomReady && R.map === mapName) buildState();
   if (R.map !== mapName || !boxes.length) {
-    mapName = R.map;
+    mapName = R.map; geomReady = false;
     fetch('/api/geometry?map=' + encodeURIComponent(R.map)).then(r => r.json()).then(buildMap)
       .catch(e => console.warn('Geometrie', e));
   }
@@ -256,12 +648,15 @@ function render(st) {
   resize();
   if (!F || !st) { if (mode === 'overview') controls.update(); renderer.render(scene, camera); return; }
   const { a, b, k, t, plant, sel, xray, cut } = st;
+  updateState(t, null, xray, cut, now);
   // Etagen-Schnitt
   for (const m of boxes) {
     const f = m.userData.floor;
     m.visible = cut == null || f <= cut || (m.userData.kind === 'ground' && cut >= 0);
     if (cut != null && f > cut && m.userData.kind === 'ground') m.visible = false;
+    if (m.userData.gone) m.visible = false;
   }
+  const ov = st.overlays || {};
   const B = Object.fromEntries(b.agents.map(x => [x[0], x]));
   const pos = {};
   for (const ag of a.agents) {
@@ -275,9 +670,13 @@ function render(st) {
     // Blickrichtung: auf das Ziel, sonst Laufrichtung
     const aim = b.aim ? b.aim[ag[0]] : undefined;
     let want = ud.yaw;
-    if (aim != null && B[aim]) want = Math.atan2(-(B[aim][3] - y), B[aim][2] - x);
-    else if (Math.hypot(dx, dy) > 0.15) want = Math.atan2(-dy, dx);
-    ud.yaw = angLerp(ud.yaw, want, Math.min(1, dt * 8));
+    const ya = a.yaw ? a.yaw[ag[0]] : undefined, yb = b.yaw ? b.yaw[ag[0]] : undefined;
+    if (ya != null) { want = -(yb != null ? angLerp(ya, yb, k) : ya); ud.yaw = want; }   // echte Blickrichtung aus dem Simulator
+    else {
+      if (aim != null && B[aim]) want = Math.atan2(-(B[aim][3] - y), B[aim][2] - x);
+      else if (Math.hypot(dx, dy) > 0.15) want = Math.atan2(-dy, dx);
+      ud.yaw = angLerp(ud.yaw, want, Math.min(1, dt * 8));
+    }
     p.position.set(x, -y, z);
     p.rotation.z = ud.yaw;
     pos[ag[0]] = { x, y: -y, z, alive, aim: aim == null ? null : aim };
@@ -302,6 +701,7 @@ function render(st) {
     ud.pose.visible = !(mode === 'pov' && ag[0] === sel);
     const hidden = cut != null && Math.round(z / FLOOR_H) > cut;
     p.visible = !hidden;
+    ud.cone.visible = !!ov.cones && alive && mode !== 'pov' && (!ov.conesSel || sel == null || ag[0] === sel);
   }
   // Tracer: Schüsse dieser Phase, flackernd
   const P = tracerGeo.attributes.position.array, C = tracerGeo.attributes.color.array;
@@ -325,6 +725,7 @@ function render(st) {
   }
   tracerGeo.setDrawRange(0, n * 2);
   tracerGeo.attributes.position.needsUpdate = tracerGeo.attributes.color.needsUpdate = true;
+  updateOverlays(t, pos, ov, sel, cut);
   // Plant
   if (plant) {
     const r = F.replay.roomById[plant.room];
@@ -355,6 +756,19 @@ function render(st) {
       camera.lookAt(p.x, p.y, p.z + 1.3);
     } else {
       const s = pos[sel];
+      const drone = st.droneCam && S && S.live && S.live.find(d => d.owner === sel && !d.dead);
+      if (drone) {
+        const dm = S.droneMeshes[drone.id];
+        const dy = (dm ? dm.rotation.z : 0) + look.dragYaw;
+        const eye = new THREE.Vector3(drone.x, -drone.y, drone.z + 0.18);
+        camera.position.copy(eye);
+        camera.lookAt(eye.x + Math.cos(dy), eye.y + Math.sin(dy), eye.z + 0.08 + look.dragPitch);
+        camera.fov = 92; camera.updateProjectionMatrix();
+        const vis = dm ? dm.visible : false; if (dm) dm.visible = false;   // eigene Drohne nicht im Bild
+        renderer.render(scene, camera);
+        if (dm) dm.visible = vis;
+        return { droneView: true };
+      }
       let pitch = look.dragPitch;
       if (s && s.aim != null && pos[s.aim]) pitch += Math.atan2(pos[s.aim].z - s.z, Math.hypot(pos[s.aim].x - s.x, pos[s.aim].y - s.y));
       const eye = new THREE.Vector3(p.x, p.y, p.z + (s && s.alive ? EYE : 0.5));
@@ -377,6 +791,7 @@ function render(st) {
   }
   camera.fov = mode === 'pov' ? 78 : 55; camera.updateProjectionMatrix();
   renderer.render(scene, camera);
+  return {};
 }
 
 return { setReplay, render, setMode };
