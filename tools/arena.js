@@ -273,7 +273,8 @@ function buildState() {
     let o;
     if (e.x != null) {
       let along;
-      if (key && idx.soft[key]) { const sz = new THREE.Box3().setFromObject(idx.soft[key][0]).getSize(new THREE.Vector3()); along = sz.x >= sz.y ? 'x' : 'y'; }
+      if (e.orient === 'h' || e.orient === 'v') along = e.orient === 'h' ? 'x' : 'y';   // Wandrichtung im Grundriss
+      else if (key && idx.soft[key]) { const sz = new THREE.Box3().setFromObject(idx.soft[key][0]).getSize(new THREE.Vector3()); along = sz.x >= sz.y ? 'x' : 'y'; }
       else { const ref = key && openingOf(...e.link); along = ref ? ref.along : 'x'; }
       o = { x: e.x, y: e.y, z: e.z0 ?? 0, w: e.w ?? 0.6, h: (e.z1 ?? 1) - (e.z0 ?? 0), along };
     } else if (key && (idx.soft[key] || idx.hatch[key])) {
