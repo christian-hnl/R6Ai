@@ -282,7 +282,7 @@ class Brain:
         if (g.get("drone", 0) > 0 and nxt not in self.droned_rooms and not known_in
                 and obs.time_left > 40 and not obs.planted):
             self.droned_rooms.add(nxt)
-            if self.rng.random() < self.p.drone_before_enter * 0.5:
+            if self.rng.random() < self.p.drone_before_enter:
                 a.gadget = {"type": "drone", "room": nxt}
                 a.hold = True
                 self.pause_until = obs.t + self.rng.uniform(1.5, 3.5)
@@ -319,7 +319,9 @@ class Brain:
         a.engage = tgt.id
         if tgt.id not in self.contact:
             # Pro Kontakt einmal entscheiden: stehen und schießen oder weiterlaufen/chasen
-            self.contact[tgt.id] = self.rng.random() > self.p.overpeek * 0.8
+            # Verteidiger laufen selten nach draußen hinterher (dort sind sie offen für den ganzen Spawn)
+            out = self.team == "defend" and self.L.rooms[tgt.room].outside
+            self.contact[tgt.id] = self.rng.random() > self.p.overpeek * 0.8 * (0.25 if out else 1.0)
         if obs.me.hp < 35 and self.p.teamplay > 0.55 and self.prev_room and self.rng.random() < 0.15:
             self._go(obs, a, self.prev_room, "run")
             a.note = "wenig HP, bricht Sichtlinie"
@@ -383,12 +385,13 @@ class Brain:
                 if l.kind == "soft_wall" and self.rng.random() < 0.45 + 0.5 * self.p.intel:
                     reinforce.append(l.key)
         # Eigene Ideen: Spawnpeek oder ein ungewöhnlicher Winkel
-        if self.rng.random() < self.pers.creativity * 0.5 * (0.3 + self.skill):
+        # Spawnpeek / Off-Angle sind Ausnahmen, nicht Standard: ~1 Spieler pro Team alle paar Runden
+        if self.rng.random() < self.pers.creativity * 0.18 * (0.3 + self.skill):
             peek = [n for n in self.spawn_near if not self.L.rooms[n].outside]
             if peek and self.rng.random() < 0.5:
                 self.idea = "Spawnpeek"
                 self.idea_goal = min(peek, key=lambda r: self.L.dist(r, self.home))
-                self.idea_until = self.rng.uniform(6, 11)
+                self.idea_until = self.rng.uniform(12, 20)
             else:
                 odd = [r for r, h in self.L.hops(site_rooms[0], 2).items()
                        if h == 2 and not self.L.rooms[r].outside and r not in opts]
@@ -578,7 +581,7 @@ class Brain:
         self.trader = self.rng.random() < self.p.teamplay
         # Wie lange am Anfang draußen droht/wartet (gute Teams spielen langsamer)
         # Droning-Phase zu Beginn der Action-Phase: gute Teams ~15-25 s, schwache kaum
-        self.go_time = self.rng.uniform(2, 6) + 0.45 * self.p.first_fight_s * self.team_rng.uniform(0.6, 1.0)
+        self.go_time = self.rng.uniform(0, 4) + self.p.first_fight_s * self.team_rng.uniform(0.6, 0.9)
         tempo = self.plan.get("tempo")
         if tempo == "rush":
             self.go_time = self.rng.uniform(2, 6)
@@ -586,7 +589,7 @@ class Brain:
             self.go_time = self.rng.uniform(25, 45)
         if self.strat == "rush" and "tempo" not in self.plan:
             self.go_time = self.rng.uniform(2, 6)
-        self.go_time = min(45.0, self.go_time * (0.7 + 0.6 * self.pers.patience))
+        self.go_time = min(75.0, self.go_time * (0.7 + 0.6 * self.pers.patience))
         self.drop_to = None
         self.fake_until = None
         self.real_target = self.target
@@ -602,7 +605,7 @@ class Brain:
                 self.target = self.team_rng.choice(others)["rooms"][0]
                 self.fake_until = self.go_time + self.rng.uniform(15, 30)
         # Eigene Ideen
-        if self.rng.random() < self.pers.creativity * 0.5 * (0.3 + self.skill) and not self.lone:
+        if self.rng.random() < self.pers.creativity * 0.3 * (0.3 + self.skill) and not self.lone:
             path = self.L.path(spawn, self.real_target, "attack", set(), set(), can_breach=True)
             inner = [r for r in path if not self.L.rooms[r].outside]
             if self.pers.lurk > 0.45:
@@ -615,6 +618,10 @@ class Brain:
                 self.idea, self.idea_goal = "Flankenwache", inner[len(inner) // 3]
                 self.idea_until = self.go_time + self.rng.uniform(25, 40)
         self.wait_budget = 6.0
+        # Restzeit, ab der das Team auf die Site geht (Copper sofort, Champion ~1:05)
+        self.exec_left = 175 - 95 * self.skill * self.team_rng.uniform(0.85, 1.1)
+        if self.strat == "rush" or self.plan.get("tempo") == "rush":
+            self.exec_left = 175
         self.clear_target: tuple[float, str] | None = None
         note = "lone wolf" if self.lone else "team"
         if self.idea:
@@ -638,7 +645,7 @@ class Brain:
         if self.fake_until is not None and obs.t >= self.fake_until:
             self.target, self.fake_until = self.real_target, None
         if (self.idea and obs.t < self.idea_until and not me.has_defuser and not obs.planted
-                and obs.time_left > 70):
+                and obs.time_left > 70 and obs.t >= self.go_time * 0.6):
             self._go(obs, a, self.idea_goal, "sneak" if self.pers.sneaky > 0.5 else "walk")
             a.note = self.idea
             return
@@ -714,6 +721,14 @@ class Brain:
                 self.clear_target = (obs.t, cands[0].room)
         if self.clear_target:
             goal = self.clear_target[1]
+
+        # Execute-Timing: gute Teams nehmen erst Map Control und gehen ~1:00 vor Schluss auf die Site,
+        # schwache laufen sofort rein (Recherche 3.5 / 4: "spielen, als hätten sie 1 Minute statt 3")
+        if (not self.lone and not obs.planted and goal in self.site and me.room not in self.site
+                and obs.time_left > self.exec_left and self.L.hops(goal, 2).get(me.room, 9) <= 1):
+            a.hold = True
+            a.note = "Map Control, wartet auf Execute"
+            return
 
         # Trade-Abstand: Nicht-Entry-Spieler laufen nicht vor den anderen her
         speed = None

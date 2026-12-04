@@ -43,6 +43,7 @@ class Agent:
     moving: bool = False
     holding: bool = False
     busy_until: float = 0.0
+    arrive_at: float = 0.0      # Angreifer: Anmarsch vom (weiter entfernten) Spawn
     breaching: tuple | None = None
     channel: float = 0.0
     contacts: dict = field(default_factory=dict)   # enemy_id -> {"react": t, "shots": n, "expected": bool}
@@ -195,7 +196,7 @@ class Round:
                 x, y = max(cands, key=lambda c: min(math.dist(c, d) for d in doors))
         elif ag.team == "defend":
             avoid = [n for n in self.L.neighbors(room) if self.L.rooms[n].outside]
-            if avoid and self.rng.random() < 0.3 + 0.7 * ag.brain.skill:
+            if avoid and self.rng.random() < 0.6 + 0.4 * ag.brain.skill:
                 x, y = self._covered_spot(room, avoid, [self.G.spot(room, self.rng) for _ in range(8)])
         ag.room, ag.x, ag.y, ag.floor = room, x, y, r.floor
 
@@ -238,6 +239,9 @@ class Round:
         for a in atks:
             act = a.brain.setup(intel=list(intel))
             self._place(a, act.spawn)
+            # Der echte Spawn liegt weiter weg als unser Außenbereich: Anmarsch 6-12 s,
+            # in der Zeit ist der Angreifer noch nicht am Gebäude (Drohnen fahren schon)
+            a.arrive_at = a.busy_until = self.rng.uniform(6, 12)
         self.rng.choice(atks).has_defuser = True
         self.events.append({"t": 0, "type": "setup", "site": self.site["name"],
                             "intel": [i.id for i in intel], "reinforced": [list(k) for k in self.reinforced]})
@@ -308,14 +312,23 @@ class Round:
         alive = [a for a in alive if a.alive]
         # 1) Wahrnehmung
         for a in alive:
+            if self.t < a.arrive_at:
+                continue
             for e in self.enemies(a):
+                if self.t < e.arrive_at:
+                    continue
                 if self._los(a.room, e.room) and self.G.los((a.x, a.y), a.room, a.floor, (e.x, e.y), e.room,
                                                             e.floor, self.destroyed, self.barricades.values()):
                     if e.id not in a.contacts:
                         known = a.brain.known.get(e.id)
                         expected = bool(known and known.room in (e.room, *self.L.neighbors(e.room))
                                         and a.holding)
-                        if self.rng.random() < a.brain.human.spot_chance(
+                        # auf Distanz (z. B. durchs Fenster ins dunkle Haus) sieht man schlechter
+                        dist = math.dist((a.x, a.y), (e.x, e.y))
+                        far = min(1.0, max(0.2, 1.3 - dist / 20.0))
+                        if self.L.rooms[a.room].outside != self.L.rooms[e.room].outside:
+                            far *= 0.5   # Hell/Dunkel-Kontrast und kleine Fensteröffnung [S]
+                        if self.rng.random() < far * a.brain.human.spot_chance(
                                 DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
                                 self.t < a.blinded_until, e.room in self.smoke):
                             a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected),
@@ -605,7 +618,7 @@ class Round:
                         avoid = [n for n in self.L.neighbors(a.room) if not self.L.rooms[n].outside]
                 elif a.team == "defend" and getattr(a.brain, "idea", "") != "Spawnpeek":
                     # Verteidiger halten Winkel nicht mitten im Fenster zum Spawn (außer beim Spawnpeek)
-                    if self.rng.random() < 0.3 + 0.7 * skill:
+                    if self.rng.random() < 0.6 + 0.4 * skill:
                         avoid = [n for n in self.L.neighbors(a.room) if self.L.rooms[n].outside]
                 a.hold_spot = self._covered_spot(a.room, avoid, cands)
                 a.next_reposition = self.t + self.rng.uniform(4, 10) * (1.6 - skill)
