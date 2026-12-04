@@ -421,7 +421,8 @@ class Viewer {
   }
   frameAt(t) {
     const fr = this.F.replay.frames;
-    let i = Math.min(fr.length - 1, Math.max(0, Math.floor(t / 0.5)));
+    const step = fr.length > 1 ? (fr[fr.length - 1].t - fr[0].t) / (fr.length - 1) || 0.25 : 0.25;
+    let i = Math.min(fr.length - 1, Math.max(0, Math.floor(t / step)));
     while (i < fr.length - 1 && fr[i + 1].t <= t) i++;
     while (i > 0 && fr[i].t > t) i--;
     const a = fr[i], b = fr[Math.min(i + 1, fr.length - 1)];
@@ -497,7 +498,7 @@ class Viewer {
     }
     let cut = this.cut;
     if (this.autoCut && (this.mode === 'follow' || this.mode === 'pov') && this.sel != null) {
-      const me = b.agents.find(x => x[0] === this.sel); if (me) cut = me[4];
+      const me = b.agents.find(x => x[0] === this.sel); if (me) cut = Math.round(me[4]);
     }
     this.drawMap(R, a, b, k, plant);
     if (this.arena) this.arena.render({a, b, k, t, plant, sel: this.sel, xray: this.xray, cut});
@@ -543,7 +544,7 @@ class Viewer {
   renderFeed(R, t) {
     if (t < this.lastFeedT) { this.r.kfeed.innerHTML = ''; this.shownEv = 0; }
     this.lastFeedT = t;
-    const evs = R.events.filter(e => ['kill', 'plant', 'defuse', 'breach', 'gadget'].includes(e.type) && e.t <= t);
+    const evs = R.events.filter(e => ['kill', 'plant', 'defuse', 'breach', 'gadget', 'barricade', 'wallbang'].includes(e.type) && e.t <= t);
     if (evs.length === this.shownEv) return;
     const box = this.r.kfeed, F = this.F;
     const team = id => (id >= 5 ? F.teamOfSide.attack : F.teamOfSide.defend);
@@ -553,6 +554,8 @@ class Viewer {
       if (e.type === 'kill') { d.className = 'kf' + (e.hs ? ' hs' : ''); d.innerHTML = `${nm(e.by)}<span class="x">${e.hs ? '◎ HS' : '✕'}</span>${nm(e.victim)}`; }
       else if (e.type === 'plant') { d.className = 'kf obj'; d.textContent = `${R.names[e.by]} plantet den Defuser`; }
       else if (e.type === 'defuse') { d.className = 'kf obj'; d.textContent = `${R.names[e.by]} entschärft`; }
+      else if (e.type === 'barricade') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">schlägt Barrikade ein</span>`; }
+      else if (e.type === 'wallbang') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">schießt durch die Wand</span>`; }
       else if (e.type === 'gadget') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">${esc(e.gadget)}</span>`; }
       else { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">öffnet Wand</span>`; }
       box.prepend(d);
@@ -620,8 +623,9 @@ class Viewer {
     }
     const B = Object.fromEntries(fb.agents.map(a => [a[0], a]));
     for (const ag of fa.agents) {
-      const nb = B[ag[0]]; let x = ag[2] + (nb[2] - ag[2]) * k, y = ag[3] + (nb[3] - ag[3]) * k, f = nb[4];
-      if (ag[4] !== nb[4] && k < .5) { f = ag[4]; x = ag[2]; y = ag[3]; }
+      // Etage kann auf Treppen anteilig sein (z. B. -0,4): fürs Radar auf die nächste Etage runden
+      const nb = B[ag[0]]; let x = ag[2] + (nb[2] - ag[2]) * k, y = ag[3] + (nb[3] - ag[3]) * k;
+      const f = Math.round(ag[4] + (nb[4] - ag[4]) * k);
       const [px, py] = g.pos(f, x, y), ti = ag[1] === 'attack' ? this.F.atk_team : 1 - this.F.atk_team;
       if (!nb[7]) { cx.strokeStyle = TEAM_COL[ti]; cx.globalAlpha = .45; cx.beginPath(); cx.moveTo(px - 3, py - 3); cx.lineTo(px + 3, py + 3); cx.moveTo(px + 3, py - 3); cx.lineTo(px - 3, py + 3); cx.stroke(); cx.globalAlpha = 1; continue; }
       cx.fillStyle = TEAM_COL[ti]; cx.beginPath(); cx.arc(px, py, 4.5, 0, 7); cx.fill();
