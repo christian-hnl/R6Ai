@@ -58,6 +58,7 @@ function buildMap(data) {
   const bb = new THREE.Box3();
   for (const b of data.boxes) {
     const kind = b.kind;
+    if (kind === 'opening') continue;   // nur Marker für Tür-/Fensteröffnungen (Barrikaden), keine Wand
     if (!mats[kind]) {
       mats[kind] = new THREE.MeshStandardMaterial({ color: KIND_COL[kind] ?? 0x555555, roughness: 0.85, metalness: 0.05,
         transparent: kind === 'railing', opacity: kind === 'railing' ? 0.6 : 1 });

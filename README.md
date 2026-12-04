@@ -14,6 +14,8 @@ python -m r6sim --atk diamond --def silver --rounds 200 # Rang-Unterschiede test
 python -m r6sim --atk platinum --def platinum --replay replay.json
 # dann tools/viewer.html im Browser öffnen und replay.json laden
 python -m r6sim.train                                   # Training + Live-Dashboard auf http://localhost:8765
+python -m r6sim.bench                                   # Scorecard: Bots gegen die Recherche-Zielwerte
+python -m r6sim.selfplay --minutes 20                   # Entscheidungen per Self-Play neu trainieren
 python -m pytest -q
 ```
 
@@ -54,6 +56,30 @@ die eine Engine mit echtem Zielen als Vorgabe für ihren Aim-Controller nehmen k
 - **Taktiken:** Angriff rush / default / split / vertical / fake, Verteidigung default / stack / roam_heavy / retake,
   Häufigkeit je nach Rang. Dazu eigene Ideen einzelner Bots: Spawnpeek, Off-Angle, Lurk, Flankenwache.
 - **Individualität:** Jeder Bot bekommt eine eigene Variante seines Rang-Profils.
+
+### Gelernte Entscheidungen (Self-Play mit menschlichen Grenzen)
+
+Die Regeln sagen, was ein Spieler dieses Rangs gewöhnlich tut. Dazu lernt `r6brain/policy.py` aus
+Self-Play, welche Option in welcher Lage Runden gewinnt (losgehen oder weiter drohnen, Execute, planten
+oder auf Deckung warten, Duell annehmen oder Sichtlinie brechen, rotieren, Retake ...). Der Rang
+bestimmt, wie stark ein Bot dem Gelernten folgt: Copper spielt fast nur nach Gewohnheit, Champion
+spielt, was gewinnt. Mechanik und Wahrnehmung bleiben menschlich begrenzt. Details, Befehle und
+Grenzen: [docs/LERNEN.md](docs/LERNEN.md).
+
+`python -m r6sim.bench` misst alle Ränge gegen die Zielwerte der Recherche (Angriffs-Winrate,
+Rundenlänge, Plant-Versuche, Headshot-Anteil, erster Kill, K/D gegen den Rang darunter).
+
+### Mechaniken im Simulator
+
+- **Zerstörung:** weiche Wände aufsprengen (Sprengladung, Hard Breach gegen verstärkte Wände) oder
+  einschlagen, Rotationslöcher der Verteidiger (Impact), Schusslöcher (Sicht ohne Durchgang),
+  Barrikaden, Luken (zu Rundenbeginn geschlossen, verstärkbar, zum Aufsprengen).
+- **Drohnen:** fahren wirklich vom Spieler Raum für Raum zum Ziel, passen unter Tür-Barrikaden und
+  durch Drohnenlöcher, melden gesehene Gegner ans Team und können abgeschossen werden.
+- **Replay:** Blickrichtung (`yaw`), Drohnen, Wahrnehmung pro Bot (`perc`) und Loch-Ereignisse mit
+  Koordinaten, damit das Dashboard alles zeigen kann.
+- Drohnenlöcher stehen in der Map-Datei unter `drone_holes`; fehlt der Eintrag, sitzt an etwa jeder
+  zweiten Wand eines (fest pro Map).
 
 ### Training & Dashboard
 

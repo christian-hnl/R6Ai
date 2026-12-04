@@ -203,6 +203,7 @@ class Builder:
                 props = {"rooms": f"{ra}|{rb or 'aussen'}"}
                 if op:
                     props["link_kind"] = op[0]
+                    props["link"] = "|".join(sorted((op[1]["a"], op[1]["b"])))
                 self._wall(orient, pos, lo, hi, z0, coll, name, op[0] if op else None, props)
 
     def _wall(self, orient, pos, lo, hi, z0, coll, name, kind, props):
@@ -234,6 +235,12 @@ class Builder:
         a, b = c - w / 2, c + w / 2
         seg(lo, a, z0, top)
         seg(b, hi, z0, top)
+        if kind in ("door", "window"):
+            # Marker für die Öffnung selbst (keine Wand): hier sitzen Barrikaden
+            za, zb = (z0, z0 + DOOR_H) if kind == "door" else (z0 + WIN_SILL, z0 + WIN_TOP)
+            sx, sy = (WALL_T, b - a) if orient == "v" else (b - a, WALL_T)
+            cx, cy = (pos, c) if orient == "v" else (c, pos)
+            self.box(f"opening_{name}_{len(self.boxes)}", "Öffnungen", "opening", cx, cy, za, zb, sx, sy, **props)
         if kind == "door":
             seg(a, b, z0 + DOOR_H, top)
         elif kind == "window":
