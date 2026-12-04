@@ -87,13 +87,109 @@ class MapGeometry:
         """Punkte, über die man von Raum a nach Raum b kommt (Tür, Treppenenden, Luke)."""
         p = self.portals.get(tuple(sorted((a, b))))
         if p is None:
-            ra, rb = self.rooms[a], self.rooms[b]
-            return [((ra["x"] + rb["x"]) / 2, (ra["y"] + rb["y"]) / 2)]
+            # ohne gebauten Durchgang: Punkt im eigenen Raum, der dem Nachbarraum am nächsten ist
+            rb = self.rooms[b]
+            return [self.nearest_cell(a, (rb["x"], rb["y"]))]
         if p["kind"] == "stairs":
             if p["low_room"] == a:
                 return [p["low"], p["high"]]
             return [p["high"], p["low"]]
         return [(p["x"], p["y"])]
+
+    # ------------------------------------------------------------ Laufen im Raum
+    def nearest_cell(self, room: str, p) -> tuple:
+        cs = self.cells.get(room)
+        if not cs:
+            return p
+        i, j = math.floor(p[0] / CELL), math.floor(p[1] / CELL)
+        c = ((i + 0.5) * CELL, (j + 0.5) * CELL)
+        if c in self._cellset(room):
+            return c
+        return min(cs, key=lambda q: (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2)
+
+    def inside_inner(self, room: str, x: float, y: float) -> bool:
+        """Im Raum und mit Körperabstand zur Wand (nicht halb in der Wand stehen)."""
+        cache = self.__dict__.setdefault("_innersets", {})
+        if room not in cache:
+            cache[room] = set(self._inner.get(room, ()))
+        if not cache[room]:
+            return self.inside(room, x, y)
+        i, j = math.floor(x / CELL), math.floor(y / CELL)
+        return ((i + 0.5) * CELL, (j + 0.5) * CELL) in cache[room]
+
+    def _cellset(self, room: str) -> set:
+        cache = self.__dict__.setdefault("_cellsets", {})
+        if room not in cache:
+            cache[room] = set(self.cells.get(room, ()))
+        return cache[room]
+
+    def route(self, room: str, p, q) -> list:
+        """Weg innerhalb eines Raums von p nach q über die begehbaren Zellen, nie durch Wände
+        (wichtig bei L-förmigen Räumen). Rückgabe: Zwischenpunkte, zuletzt q."""
+        if room not in self.cells:
+            return [q]
+        a, b = self.nearest_cell(room, p), self.nearest_cell(room, q)
+        start = [] if self.inside(room, *p) and math.dist(a, p) < 0.3 else [a]
+        if self._clear_body(a, q, room) and self._clear_body(a, b, room):
+            return start + [q]
+        cache = self.__dict__.setdefault("_routes", {})
+        key = (room, a, b)
+        if key not in cache:
+            cache[key] = self._grid_path(room, a, b)
+            if len(cache) > 20000:
+                cache.clear()
+        return start + list(cache[key]) + [q]
+
+    def _clear_body(self, p, q, room: str, r: float = 0.25) -> bool:
+        """Freie Linie mit Körperbreite: auch links und rechts versetzt keine Wand."""
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        n = math.hypot(dx, dy)
+        if n < 1e-6:
+            return True
+        ox, oy = -dy / n * r, dx / n * r
+        return all(self.clear((p[0] + k * ox, p[1] + k * oy), room, (q[0] + k * ox, q[1] + k * oy), room, set())
+                   for k in (0, 1, -1))
+
+    def _grid_path(self, room: str, a, b) -> list:
+        import heapq
+        S = self._cellset(room)
+        steps = [(CELL, 0, 1.0), (-CELL, 0, 1.0), (0, CELL, 1.0), (0, -CELL, 1.0),
+                 (CELL, CELL, 1.414), (CELL, -CELL, 1.414), (-CELL, CELL, 1.414), (-CELL, -CELL, 1.414)]
+        rnd = lambda c: (round(c[0], 3), round(c[1], 3))
+        S = {rnd(c) for c in S}
+        a, b = rnd(a), rnd(b)
+        dist, prev, pq = {a: 0.0}, {}, [(0.0, a)]
+        while pq:
+            d, c = heapq.heappop(pq)
+            if c == b:
+                break
+            if d > dist.get(c, 1e9):
+                continue
+            for dx, dy, w in steps:
+                n = rnd((c[0] + dx, c[1] + dy))
+                if n not in S:
+                    continue
+                if dx and dy and (rnd((c[0] + dx, c[1])) not in S or rnd((c[0], c[1] + dy)) not in S):
+                    continue   # keine Ecken schneiden
+                nd = d + w + math.hypot(n[0] - b[0], n[1] - b[1]) * 0   # Dijkstra
+                if nd < dist.get(n, 1e9):
+                    dist[n], prev[n] = nd, c
+                    heapq.heappush(pq, (nd, n))
+        if b not in dist:
+            return [b]
+        path = [b]
+        while path[-1] != a:
+            path.append(prev[path[-1]])
+        path.reverse()
+        # Punkte glätten: nur Knicke behalten, an denen man sonst durch eine Wand liefe
+        out, i = [], 0
+        while i < len(path) - 1:
+            j = len(path) - 1
+            while j > i + 1 and not self._clear_body(path[i], path[j], room):
+                j -= 1
+            out.append(path[j])
+            i = j
+        return out
 
     # ------------------------------------------------------------ Sicht
     def barricade_seg(self, key):

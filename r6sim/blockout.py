@@ -282,8 +282,42 @@ class Builder:
                  (i0 + n / 2) * CELL, (j0 + n / 2) * CELL, z - SLAB, z - SLAB + 0.08, n * CELL, n * CELL,
                  destructible=True, link=f"{upper['id']}|{lower['id']}")
 
+    def _stair_line(self, lo, hi):
+        """Treppenlauf so legen, dass er ganz im unteren Raum liegt und der obere Teil
+        (dort, wo man schon über der Decke ist) ganz im oberen Raum endet. Sonst läuft man
+        auf der Treppe durch Wände der oberen Etage."""
+        cl = self._cells_of(lo["id"])
+        ch = self._cells_of(hi["id"])
+        inner_l = {c for c in cl if all((c[0] + dx, c[1] + dy) in cl for dx in (-1, 0, 1) for dy in (-1, 0, 1))}
+        inner_h = {c for c in ch if all((c[0] + dx, c[1] + dy) in ch for dx in (-1, 0, 1) for dy in (-1, 0, 1))}
+        if not inner_l or not inner_h:
+            return None
+        best = None
+        for run in (6.0, 5.0, 4.0, 3.5):
+            n = int(run / CELL)
+            for (i, j) in sorted(inner_l):
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    pts = [(i + di * k, j + dj * k) for k in range(n + 1)]
+                    if not all(p in inner_l for p in pts):
+                        continue
+                    if not all(p in inner_h for p in pts[int(n * 0.3):]):
+                        continue
+                    end = pts[-1]
+                    score = sum((p in inner_h) for p in pts) - abs(di) * 0.01
+                    if best is None or score > best[0]:
+                        best = (score, pts[0], end)
+            if best:
+                break
+        if not best:
+            return None
+        (i0, j0), (i1, j1) = best[1], best[2]
+        return ((i0 + 0.5) * CELL, (j0 + 0.5) * CELL), ((i1 + 0.5) * CELL, (j1 + 0.5) * CELL)
+
     def _stairs(self, a, b, holes):
         lo, hi = (a, b) if a["floor"] < b["floor"] else (b, a)
+        line = self._stair_line(lo, hi)
+        if line:
+            return self._stairs_on(lo, hi, line, holes)
         cl = self._cells_of(lo["id"])
         xs, ys = [c[0] for c in cl], [c[1] for c in cl]
         x0, x1, y0, y1 = min(xs) * CELL, (max(xs) + 1) * CELL, min(ys) * CELL, (max(ys) + 1) * CELL
@@ -316,6 +350,34 @@ class Builder:
                 if (i, j) in g:
                     holes[g[(i, j)]].add((i, j))
 
+    def _stairs_on(self, lo, hi, line, holes):
+        (ax, ay), (bx, by) = line
+        dz = self.z(hi["id"]) - self.z(lo["id"])
+        coll = FLOOR_NAMES.get(lo["floor"], "x")
+        run = math.hypot(bx - ax, by - ay)
+        rot = math.atan2(by - ay, bx - ax)
+        self.box(f"stairs_{lo['id']}_{hi['id']}", coll, "stairs", (ax + bx) / 2, (ay + by) / 2,
+                 self.z(lo["id"]) + dz / 2 - 0.15, self.z(lo["id"]) + dz / 2 + 0.15,
+                 math.hypot(run, dz), 1.6, rot=rot, tilt=-math.atan2(dz, run),
+                 link=f"{lo['id']}|{hi['id']}")
+        self.portals[tuple(sorted((lo["id"], hi["id"])))] = {
+            "x": (ax + bx) / 2, "y": (ay + by) / 2, "floor": lo["floor"],
+            "kind": "stairs", "low": (ax, ay), "high": (bx, by), "low_room": lo["id"], "high_room": hi["id"]}
+        # Loch in der oberen Etage über dem oberen Teil des Laufs (nur im oberen Raum)
+        g = self.grid[hi["floor"]]
+        steps = max(2, int(run / (CELL / 2)))
+        for k in range(steps + 1):
+            t = k / steps
+            if t < 0.3:
+                continue
+            x, y = ax + (bx - ax) * t, ay + (by - ay) * t
+            for ox in (-0.75, -0.25, 0.25, 0.75):
+                px = x + ox * abs(math.sin(rot))
+                py = y + ox * abs(math.cos(rot))
+                c = (math.floor(px / CELL), math.floor(py / CELL))
+                if g.get(c) == hi["id"]:
+                    holes[hi["id"]].add(c)
+
     def _overlook(self, upper, lower, holes):
         cu = self._cells_of(upper["id"])
         cl = {c for c, r in self.grid[lower["floor"]].items() if r == lower["id"]}
@@ -329,6 +391,12 @@ class Builder:
         xs = [c[0] for c in over]
         z = self.z(upper["id"])
         yr = (ys[0] + 3) * CELL
+        # Durchgang zum Runterspringen: an der Geländerkante, auf dem Laufsteg
+        edge = sorted(c[0] for c in over if c[1] == ys[min(2, len(ys) - 1)])
+        if edge:
+            self.portals[tuple(sorted((upper["id"], lower["id"])))] = {
+                "x": (edge[len(edge) // 2] + 0.5) * CELL, "y": (ys[min(2, len(ys) - 1)] + 0.5) * CELL,
+                "floor": upper["floor"], "kind": "overlook"}
         self.box(f"railing_{upper['id']}", FLOOR_NAMES.get(upper["floor"], "x"), "railing",
                  (min(xs) + max(xs) + 1) / 2 * CELL, yr, z, z + 1.0, (max(xs) - min(xs) + 1) * CELL, 0.08)
 

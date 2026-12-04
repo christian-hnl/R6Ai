@@ -44,6 +44,10 @@ class Agent:
     holding: bool = False
     busy_until: float = 0.0
     watch: str | None = None    # Raum/Durchgang, auf den vorgezielt wird (Pre-Aim)
+    route: list = field(default_factory=list)   # Zwischenpunkte im Raum (um Ecken, nie durch Wände)
+    route_key: tuple | None = None
+    stair: tuple | None = None  # ((x, y, Etage) unten/oben) solange man auf der Treppe ist
+    wp_switch: int = 2          # bei wie vielen restlichen Wegpunkten der Raum wechselt
     prev_room: str | None = None
     arrive_at: float = 0.0      # Angreifer: Anmarsch vom (weiter entfernten) Spawn
     breaching: tuple | None = None
@@ -393,9 +397,11 @@ class Round:
                         if self.rng.random() < e.brain.human.hear_chance(DT, LOUD.get(getattr(a, "_speed", "walk"), 0.7)
                                                                          * (0.3 if a.stance == "prone" else 1.0)):
                             e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
-        if self.record and abs(self.t * 2 - round(self.t * 2)) < 1e-6:
+        if self.record:
+            # jeder Tick: zwischen zwei Frames läuft der Viewer gerade, also müssen die Ecken
+            # (Türen, Treppen) als eigene Frames drin sein, sonst schneidet die Linie durch die Wand
             self.frames.append({"t": round(self.t, 2), "agents": [
-                [g.id, g.team, round(g.x, 1), round(g.y, 1), g.floor, g.room, g.hp, int(g.alive),
+                [g.id, g.team, round(g.x, 2), round(g.y, 2), self._floor_z(g), g.room, g.hp, int(g.alive),
                  int(g.has_defuser), g.note, g.cover, g.stance, g.lean, g.move, g.gadget_hand]
                 for g in self.agents],
                 "aim": {g.id: actions[g.id].engage for g in self.agents
@@ -467,22 +473,28 @@ class Round:
         if link is None:
             return
         if a.wp_room != nxt:
-            a.wp = self.G.waypoints(a.room, nxt) + [self.G.spot(nxt, self.rng)]
+            pts = self.G.waypoints(a.room, nxt)
+            if len(pts) == 2:
+                # Treppe: Raumwechsel auf halber Höhe, dann weiter bis zum Treppenende
+                mid = ((pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2)
+                a.wp = [pts[0], mid, pts[1], self.G.spot(nxt, self.rng)]
+                a.wp_switch = 3
+                a.stair = ((pts[0][0], pts[0][1], a.floor), (pts[1][0], pts[1][1], self.L.rooms[nxt].floor))
+            else:
+                a.wp = pts + [self.G.spot(nxt, self.rng)]
+                a.wp_switch = 2
+                a.stair = None
             a.wp_room = nxt
         speed = (PRONE_SPEED if act.stance == "prone" else SPEED.get(act.speed, 2.8)) * DT
-        # Ziel: nächster Wegpunkt
+        # Ziel: nächster Wegpunkt; im Raum über die begehbaren Zellen, um Ecken herum
         tx, ty = a.wp[0]
-        dx, dy = tx - a.x, ty - a.y
-        d = math.hypot(dx, dy)
-        if d > 0.3:
-            f = min(1.0, speed / d)
-            a.x += dx * f
-            a.y += dy * f
-            a.moving = True
+        # auf der Treppe selbst geradeaus (der Lauf liegt in beiden Räumen)
+        crossing = a.wp_switch == 3 and len(a.wp) in (2, 3)
+        if not self._walk(a, tx, ty, speed, direct=crossing):
             a.cover = None
             return
         # Wegpunkt erreicht
-        if len(a.wp) == 2 and a.room != nxt:
+        if len(a.wp) == a.wp_switch and a.room != nxt:
             # am Durchgang: Wand/Treppe/Luke passieren
             if not self.L.passable(link, a.room, self.destroyed, a.team):
                 self._try_breach(a, link, nxt)
@@ -498,6 +510,10 @@ class Round:
                 return
             a.prev_room = a.room
             a.room, a.floor = nxt, self.L.rooms[nxt].floor
+            # einen Schritt in den neuen Raum hinein, nicht auf der Wandlinie stehen bleiben
+            if a.wp_switch == 2:
+                a.x, a.y = self.G.nearest_cell(nxt, (a.x, a.y))
+            a.route_key = None
             a.busy_until = self.t + CROSS_COST.get(link.kind, 0.3) * 0.6
             if a.team == "attack" and link.key in self.wires:
                 # Stacheldraht: bremst und macht Lärm
@@ -509,8 +525,50 @@ class Round:
                 a.has_defuser, self.defuser_room = True, None
         a.wp.pop(0)
         a.moving = True
+        if len(a.wp) <= 1:
+            a.stair = None
         if not a.wp:
             a.wp_room = None
+
+    def _floor_z(self, a: Agent):
+        """Etage für die Darstellung; auf der Treppe anteilig zwischen den Etagen."""
+        st = a.stair
+        if not st or not a.alive:
+            return a.floor
+        (x0, y0, f0), (x1, y1, f1) = st
+        L2 = (x1 - x0) ** 2 + (y1 - y0) ** 2 or 1.0
+        u = max(0.0, min(1.0, ((a.x - x0) * (x1 - x0) + (a.y - y0) * (y1 - y0)) / L2))
+        return round(f0 + (f1 - f0) * u, 2)
+
+    def _jitter(self, a: Agent):
+        """Kleine Körperbewegung beim Stehen, aber nie in die Wand hinein."""
+        nx, ny = a.x + self.rng.gauss(0, 0.03), a.y + self.rng.gauss(0, 0.03)
+        if self.G.inside_inner(a.room, nx, ny) or not self.G.inside_inner(a.room, a.x, a.y) \
+                and self.G.inside(a.room, nx, ny):
+            a.x, a.y = nx, ny
+
+    def _walk(self, a: Agent, tx: float, ty: float, step: float, direct: bool = False) -> bool:
+        """Einen Schritt Richtung (tx, ty) gehen. Innerhalb des Raums wird um Wände herum
+        gelaufen (Zellen-Weg), nie geradeaus durch eine Wand. True = angekommen."""
+        if direct:
+            pts = [(tx, ty)]
+        else:
+            key = (a.room, round(tx, 2), round(ty, 2))
+            if a.route_key != key:
+                a.route = self.G.route(a.room, (a.x, a.y), (tx, ty))
+                a.route_key = key
+            pts = a.route
+        while len(pts) > 1 and math.hypot(pts[0][0] - a.x, pts[0][1] - a.y) <= 0.3:
+            pts.pop(0)
+        px, py = pts[0]
+        d = math.hypot(px - a.x, py - a.y)
+        if d <= 0.3 and len(pts) == 1:
+            return True
+        f = min(1.0, step / d) if d > 0 else 1.0
+        a.x += (px - a.x) * f
+        a.y += (py - a.y) * f
+        a.moving = True
+        return False
 
     def _barricade(self, defs):
         """Jeder Verteidiger hat 2 Barrikaden. Gute Teams verbarrikadieren die Türen und Fenster
@@ -591,18 +649,17 @@ class Round:
         prop = self.L.props.get(cover) if cover else None
         if prop and prop.room == a.room:
             tx, ty = self._cover_spot(a, prop)
+            if not self.G.inside_inner(a.room, tx, ty):
+                inner = self.G._inner.get(a.room) or [self.G.nearest_cell(a.room, (tx, ty))]
+                tx, ty = min(inner, key=lambda c: (c[0] - tx) ** 2 + (c[1] - ty) ** 2)
             d = math.hypot(tx - a.x, ty - a.y)
             step = SPEED["walk"] * DT
             if d > 0.4:
-                f = min(1.0, step / d)
-                a.x += (tx - a.x) * f
-                a.y += (ty - a.y) * f
-                a.moving = True
+                self._walk(a, tx, ty, step)
                 a.cover = None
             else:
                 a.cover = prop.id
-                a.x += self.rng.gauss(0, 0.03)
-                a.y += self.rng.gauss(0, 0.03)
+                self._jitter(a)
         else:
             a.cover = None
             # eigener Platz im Raum; gute Spieler wechseln öfter den Winkel
@@ -620,7 +677,7 @@ class Round:
                         cands = [(wx + (r.x - wx) * f + self.rng.uniform(-3, 3),
                                   wy + (r.y - wy) * f + self.rng.uniform(-3, 3))
                                  for f in (0.2, 0.3, 0.4, 0.5, 0.6, 0.7)]
-                        cands = [c for c in cands if self.G.inside(a.room, *c)] or [self.G.spot(a.room, self.rng)]
+                        cands = [c for c in cands if self.G.inside_inner(a.room, *c)] or [self.G.spot(a.room, self.rng)]
                     if self.rng.random() < 0.3 + 0.7 * skill:
                         avoid = [n for n in self.L.neighbors(a.room) if not self.L.rooms[n].outside]
                 elif a.team == "defend" and getattr(a.brain, "idea", "") != "Spawnpeek":
@@ -634,19 +691,15 @@ class Round:
                 a.next_micro = self.t + self.rng.uniform(2, 6)
                 hx, hy = a.hold_spot
                 nx, ny = hx + self.rng.uniform(-0.8, 0.8), hy + self.rng.uniform(-0.8, 0.8)
-                if self.G.inside(a.room, nx, ny):
+                if self.G.inside_inner(a.room, nx, ny):
                     a.hold_spot = (nx, ny)
             tx, ty = a.hold_spot
             d = math.hypot(tx - a.x, ty - a.y)
             step = SPEED["walk"] * DT
             if d > 0.3:
-                f = min(1.0, step / d)
-                a.x += (tx - a.x) * f
-                a.y += (ty - a.y) * f
-                a.moving = True
+                self._walk(a, tx, ty, step)
             else:
-                a.x += self.rng.gauss(0, 0.03)
-                a.y += self.rng.gauss(0, 0.03)
+                self._jitter(a)
         if a.team == "attack" and self.defuser_room == a.room and not a.has_defuser:
             a.has_defuser, self.defuser_room = True, None
 

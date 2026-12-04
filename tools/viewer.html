@@ -54,7 +54,7 @@ document.getElementById('file').onchange = e => {
 };
 document.getElementById('play').onclick = () => { playing = !playing; document.getElementById('play').textContent = playing ? '⏸' : '▶'; };
 document.getElementById('slider').oninput = e => { i = +e.target.value; draw(); };
-setInterval(() => { if (playing && R && i < R.frames.length - 1) { i++; document.getElementById('slider').value = i; draw(); } }, 120);
+setInterval(() => { if (playing && R && i < R.frames.length - 1) { i++; document.getElementById('slider').value = i; draw(); } }, 60);
 function draw() {
   ctx.clearRect(0, 0, c.width, c.height);
   if (!R) return;
@@ -91,7 +91,7 @@ function draw() {
   document.getElementById('time').textContent = f.t.toFixed(1) + ' s';
   const rows = [];
   for (const [id, team, x, y, floor, room, hp, alive, def, note, cover, stance, lean, move, gadget] of f.agents) {
-    const [px, py] = pos(floor, x, y);
+    const [px, py] = pos(Math.round(floor), x, y);
     ctx.globalAlpha = alive ? 1 : 0.25;
     ctx.fillStyle = team === 'attack' ? '#f0a030' : '#3fa0ff';
     ctx.beginPath(); ctx.arc(px, py, 6, 0, 7); ctx.fill();
