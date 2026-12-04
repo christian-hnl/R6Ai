@@ -91,6 +91,29 @@ Kein öffentliches Aggregat pro Rang. Erfahrungswert aus Profilen/Community: nie
 unter 40 %, hohe 50–60 % [P/S]. Der Simulator liefert heute 35 % (Copper) und 60 % (Champion);
 das passt als Ziel.
 
+### 3.5 Rundenlänge (Rückrechnung)
+Direkte Messwerte zur Rundenlänge sind nicht öffentlich. Rückrechnung aus belegten Eckdaten:
+- Ranked-Match dauert 15–30 min, meist 4–9 Runden [P, Q25: siege.gg, ohne Datenquelle].
+- Pro Runde fallen außerhalb der Aktion an: 45 s Prep [B, Q4] plus Operator-Auswahl und
+  Rundenende/Übergang, zusammen grob 30–45 s [S].
+- Typisch ~22 min bei ~7 Runden ≈ 3:10 pro Runde gesamt → **Aktionsphase im Mittel ≈ 1:40–2:00** [S].
+
+Daraus Zielwerte für den Simulator [S] (Aktionsphase, Median):
+
+| Copper | Bronze | Silver | Gold | Plat | Emerald | Diamond | Champion |
+|---|---|---|---|---|---|---|---|
+| 80 s | 90 s | 95 s | 105 s | 115 s | 120 s | 130 s | 135 s |
+
+Begründung der Steigung: niedrige Ränge suchen das Gefecht früh und Runden enden schnell durch
+Elimination; hohe Ränge drohnen, verzögern (Roamer 45–90 s, Q13) und spielen bis zur Endphase
+(Plant meist in der letzten Minute) [P, Q13, Q16]. Anteil Runden bis Zeitablauf oder mit Plant in
+der letzten Minute steigt mit dem Rang. Erster Kill im Mittel etwa 25–45 s (niedrig) bis 50–80 s
+(hoch) nach Aktionsstart [S, passt zur Tabelle in Abschnitt 8].
+
+**Folgerung:** Ein Simulator-Median von ~60 s ist rund **halb so lang** wie echt. Hebel: erstes
+Gefecht später (Abschnitt 8), Roamer verzögern länger, Angreifer clearen Außenbereich und drohnen
+vor jedem Raum, Plant-Execute erst ab ~1:00 Restzeit.
+
 ---
 
 ## 4. Rundenablauf: Entscheidungen mit Timing
@@ -270,6 +293,7 @@ Werte zwischen Copper und Champion; der Bot-Thread interpoliert wie bisher.
 - Q21 Reaktionszeit-Studie (Jiang, Kundu, Claypool, CHI PLAY '20): https://web.cs.wpi.edu/~claypool/papers/reaction-time/paper.pdf
 - Q22 NVIDIA Latenz/FPS-Aufgaben (SIGGRAPH Asia '19): https://research.nvidia.com/sites/default/files/pubs/2019-11_Latency-of-30/FPS_Tasks_sa2019_AuthorVersion.pdf
 - Q24 Ubisoft-Rangverteilung Y10S4 und Top-100-K/D: https://siegeradar.com/guides/r6-rank-distribution
+- Q25 Match- und Rundenlänge: https://siege.gg/news/3265-how-long-does-a-rainbow-six-siege-game-last
 - Q23 Kommunikation (Dignitas, 2019): https://dignitas.gg/articles/communication-tips-in-rainbow-six-siege
 
 Hinweis: BoostRoom verkauft Boosting/Coaching; deren Zeitangaben sind Faustregeln, keine Messwerte.
