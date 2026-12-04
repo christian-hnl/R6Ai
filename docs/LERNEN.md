@@ -72,3 +72,18 @@ In eigenem Code: `Round(..., policies={"attack": False})` schaltet das Gelernte 
 - Bekannte Abweichungen: Hohe Ränge warten lange am Spawn, bevor sie ins Gebäude gehen (echte
   Teams nehmen früher Map Control), und geplantet wird in zu wenigen Runden, weil die meisten Runden
   vorher durch Eliminierung enden.
+
+## Messwerte (4. Dezember 2026)
+
+Mitgelieferte Gewichte: rund 15.000 Self-Play-Runden, 1,1 Mio. Entscheidungen, beide Maps, alle Ränge.
+
+- **Gelernt gegen reine Regeln** (gleicher Rang, gleiche Seeds, je 240 Runden für Copper, Silver, Gold,
+  Diamond, Champion): gelernte Angreifer gewinnen im Schnitt etwa 3 Prozentpunkte mehr, gelernte
+  Verteidiger etwa 2,5. Pro Rang schwankt das zwischen −1 und +9 (Messfehler je Rang rund ±4).
+  Der Effekt ist also echt, aber klein.
+- **Scorecard** (`python -m r6sim.bench --rounds 240`): 36 von 47 Werten im Zielband. Rundenlänge und
+  Headshot-Anteil passen in fast allen Rängen, erster Kill und K/D gegen den Rang darunter meist.
+  Außerhalb: Angriffs-Winrate in fünf Rängen (34–45 % statt 40/45–55 %), Plant-Versuche bei Bronze bis
+  Gold zu häufig.
+- Ein erster Trainingslauf hat gezeigt, warum der Deckel nötig ist: Mit frei gelerntem Timing gingen
+  hohe Ränge nach 30 Sekunden rein, weil das im Simulator gewinnt. Das sah nicht mehr nach hohem Rang aus.
