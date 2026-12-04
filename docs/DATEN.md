@@ -48,7 +48,7 @@ Das Format kann sich mit jeder Siege-Season ändern.
 
 `python -m r6data.train_tempo` lernt daraus den Bewegungsrhythmus (`r6brain/tempo_human.json`, nur
 zusammengefasste Wahrscheinlichkeiten). Auf ungesehenen Matches sagt das Modell das Tempo der nächsten Sekunde
-besser voraus als reine Häufigkeiten (Fehler 1,13 statt 1,50). Da die Daten keinen Rang enthalten, gilt der
+besser voraus als reine Häufigkeiten (Fehler 1,33 statt 1,56). Da die Daten keinen Rang enthalten, gilt der
 Rhythmus für alle Ränge gleich. Noch nicht gelernt: Wege, Zielräume und Zeitpunkt des Angriffs.
 
 `python -m r6data.viewer` schreibt die Chalet-Runden als Replays für `tools/viewer.html`.

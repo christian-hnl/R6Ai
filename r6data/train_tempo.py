@@ -14,6 +14,7 @@ from pathlib import Path
 from r6brain.tempo import CLASSES, context
 
 LIMITS = (0.5, 1.45, 2.2, 3.65, 5.05)     # Mitte zwischen den Tempo-Werten des Simulators (m/s)
+TRAVEL = (3, 4.0)                          # unterwegs: in +-3 s mindestens 4 m vom Fleck gekommen
 PRIOR = 30.0                               # Gewicht der allgemeinen Kette in seltenen Lagen
 
 
@@ -22,7 +23,10 @@ def speed_index(v: float) -> int:
 
 
 def sequences(rnd: dict) -> list[tuple]:
-    """(Lage, Klasse vorher, Klasse jetzt) pro Spieler und Sekunde."""
+    """(Lage, Klasse vorher, Klasse jetzt) pro Spieler und Sekunde, nur während er unterwegs ist.
+
+    Wann ein Bot an seinem Ziel steht, entscheidet r6brain selbst; sonst würde Stehen doppelt zählen.
+    """
     fps, side = rnd["fps"], {p["slot"]: p["side"] for p in rnd["players"]}
     pos: dict = defaultdict(dict)
     for f, fr in enumerate(rnd["frames"]):
@@ -37,7 +41,8 @@ def sequences(rnd: dict) -> list[tuple]:
                 prev = None
                 continue
             now = speed_index(sum(math.dist(p[i], p[i + 1]) for i in range(f, f + fps)))
-            if prev is not None:
+            a, b = p.get(f - TRAVEL[0] * fps, p[min(p)]), p.get(f + TRAVEL[0] * fps, p[max(p)])
+            if prev is not None and math.dist(a, b) >= TRAVEL[1]:
                 t = f / fps
                 last = max((k for k in kills if k <= t), default=None)
                 out.append((context(side[slot], t, None if last is None else t - last), prev, now))
