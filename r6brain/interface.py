@@ -51,6 +51,7 @@ class Observation:
     wires: set = field(default_factory=set)        # Links mit Stacheldraht (nur eigene Seite sieht sie sicher)
     plant_heard: str | None = None                 # Verteidiger: Raum, in dem gerade geplantet wird (gehört)
     defuse_heard: str | None = None                # Angreifer: Raum, in dem gerade defused wird (gehört)
+    mate_planting: str | None = None               # Angreifer: Raum, in dem ein Mitspieler gerade plantet (Ansage)
 
 
 @dataclass
@@ -71,5 +72,7 @@ class Action:
     reinforce: list[tuple] = field(default_factory=list)
     spawn: str | None = None
     destroy: list[tuple] = field(default_factory=list)   # nur setup(): Wände, die Verteidiger aufschießen (Rotationslöcher)
+    peek: list[tuple] = field(default_factory=list)      # nur setup(): kleine Schusslöcher (Sicht, kein Durchgang)
     watch: str | None = None         # beim Halten: Nachbarraum, auf dessen Durchgang vorgezielt wird
+    at_spawn: bool = False           # Angreifer drohnt noch am Spawn (abseits, von drinnen nicht zu sehen)
     note: str = ""                   # Debug: was denkt der Bot gerade

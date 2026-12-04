@@ -36,6 +36,8 @@ def place(data, root_name="Blockout"):
         bpy.context.scene.collection.children.link(root)
     colls, mats = {}, {}
     for b in boxes:
+        if b["kind"] == "opening":   # nur Marker für Öffnungen, keine Geometrie
+            continue
         if b["coll"] not in colls:
             c = bpy.data.collections.new(b["coll"])
             root.children.link(c)

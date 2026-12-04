@@ -6,6 +6,7 @@ Engine-unabhängiges Format (JSON): rooms (id, floor, x, y, ...), links
 from __future__ import annotations
 
 import heapq
+import zlib
 import json
 import math
 import random
@@ -15,7 +16,9 @@ from dataclasses import dataclass, field
 CROSS_COST = {"door": 0.3, "window": 1.5, "stairs": 1.5, "ladder": 3.0, "hatch": 2.5,
               "overlook": 1.0, "soft_wall": 3.0, "hard_wall": 0.0}
 # Durch welche Verbindungen man sehen kann (soft_wall erst nach Zerstörung)
-LOS_KINDS = {"door", "window", "stairs", "overlook", "hatch"}
+LOS_KINDS = {"door", "window", "stairs", "overlook"}
+# Müssen erst geöffnet werden (Sprengladung, Schüsse); Luken sind zu Rundenbeginn geschlossen
+BREAKABLE = {"soft_wall", "hatch"}
 
 
 @dataclass
@@ -73,6 +76,15 @@ class Layout:
             self.adj[link.a].append(link)
             self.adj[link.b].append(link)
         self.sites: list[dict] = data["sites"]
+        # Drohnenlöcher: kleine Durchlässe am Boden einer Wand, nur für Drohnen. Aus der Map-Datei
+        # ("drone_holes": [[a, b], ...]) oder, wenn dort nichts steht, fest an etwa jeder zweiten Wand.
+        if "drone_holes" in data:
+            self.drone_holes = {tuple(sorted(k)) for k in data["drone_holes"]}
+        else:
+            self.drone_holes = {l.key for l in self.links.values()
+                                if l.kind in ("soft_wall", "hard_wall")
+                                and self.rooms[l.a].floor == self.rooms[l.b].floor
+                                and zlib.crc32("|".join(l.key).encode()) % 2 == 0}
         self.props: dict[str, Prop] = {}
         self.room_props: dict[str, list[Prop]] = {rid: [] for rid in self.rooms}
         for p in data.get("props", []):
@@ -106,7 +118,7 @@ class Layout:
             return False
         if link.kind == "hard_wall":
             return False
-        if link.kind == "soft_wall":
+        if link.kind in BREAKABLE:
             return link.key in destroyed
         return True
 
@@ -118,7 +130,7 @@ class Layout:
             return False
         if link.kind in LOS_KINDS:
             return True
-        return link.kind == "soft_wall" and link.key in destroyed
+        return link.kind in BREAKABLE and link.key in destroyed
 
     def neighbors(self, room: str) -> list[str]:
         return [self.other(l, room) for l in self.adj[room]]
@@ -142,7 +154,7 @@ class Layout:
             for link in self.adj[room]:
                 nxt = self.other(link, room)
                 if not self.passable(link, room, destroyed, team):
-                    breachable = (can_breach and link.kind == "soft_wall"
+                    breachable = (can_breach and link.kind in BREAKABLE
                                   and link.key not in reinforced)
                     if not breachable:
                         continue
