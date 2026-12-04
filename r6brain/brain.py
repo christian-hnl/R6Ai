@@ -17,6 +17,7 @@ from .interface import Action, EnemyInfo, Observation
 from .layout import Layout
 from .profiles import RankProfile
 from .personality import Personality, apply_personality, sample_personality
+from .tempo import Tempo
 
 # Team-Taktiken. Gewichte: (Copper-Team, Champion-Team); dazwischen wird interpoliert.
 ATTACK_STRATS = {"rush": (0.45, 0.12), "default": (0.40, 0.33), "split": (0.08, 0.22),
@@ -76,6 +77,8 @@ class Brain:
         self.idea_goal: str | None = None
         self.roam_decided: bool | None = None      # kehrt der Roamer überhaupt zurück?
         self.wait_plant: bool | None = None        # wartet der Planter auf Deckung?
+        self.tempo = Tempo(random.Random(seed ^ 0x5EED))   # eigener Zufall: verschiebt die anderen Entscheidungen nicht
+        self.alive_seen, self.last_kill = 10, None
         self.droned_rooms: set[str] = set()        # Räume, die vor dem Betreten gedrohnt wurden
 
     # ------------------------------------------------------------------ Setup
@@ -117,6 +120,7 @@ class Brain:
         if a.gadget is None and not a.plant and not a.defuse:
             self._gadget(obs, a)
         self._posture(obs, a)
+        self._human_tempo(obs, a)
         if a.hold and a.watch is None:
             a.watch = self._watch(obs)
         return a
@@ -157,6 +161,26 @@ class Brain:
             hops = self.L.hops(tgt, 12)
             return min(entries, key=lambda r: hops.get(r, 99))
         return None
+
+    # Hier zählt jede Sekunde: kein Trödeln, auch wenn Menschen sonst so laufen
+    URGENT = ("verhindert Plant", "stoppt Defuse", "holt Defuser", "retake", "überpeekt", "Spawnpeek")
+
+    def _human_tempo(self, obs: Observation, a: Action):
+        """Unterwegs gilt der aus echten Runden gelernte Rhythmus aus Gehen, Schleichen, Rennen, Stehen."""
+        alive = obs.enemies_alive + sum(m.alive for m in obs.teammates)
+        if alive < self.alive_seen:
+            self.last_kill = obs.t
+        self.alive_seen = alive
+        state = self.tempo.step(self.team, obs.t, None if self.last_kill is None else obs.t - self.last_kill)
+        if (state is None or a.hold or a.plant or a.defuse or not a.path or obs.planted or obs.time_left < 35
+                or a.note.startswith(self.URGENT)):
+            return
+        if state == "hold":
+            a.hold = True
+            a.note = (a.note + " | lauscht").strip(" |")
+        else:
+            a.speed = state
+            a.stance = "crouch" if state == "sneak" else "stand"
 
     # ------------------------------------------------------------ Haltung & Bewegung
     def team_strat_weights(self, table: dict) -> tuple[list, list]:

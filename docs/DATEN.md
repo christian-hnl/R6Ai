@@ -42,7 +42,13 @@ Noch unrealistisch: kurze Runden (~45 s Action) und wenige Plants (9–25 %).
 schreibt nach `replays/human/` (nicht eingecheckt): pro Runde eine JSON mit Positionen, Blickrichtung und Kills
 sowie `samples.jsonl` mit „Situation → was hat der Mensch getan“ für r6brain. Ohne Namen und Konto-IDs.
 
-Stand 03.12.2026: 35 Runden, 7 Matches, 7 Maps, rund 33.000 Beispiele, davon rund 3.700 vom eigenen Spieler.
-In 28 Runden sind alle Spieler zugeordnet. Grenzen: kein Rang in den Daten, keine Schüsse, Gadgets oder Plants,
-keine Raumnamen (Koordinaten des Spiels sind noch nicht auf unsere Map-Graphen abgebildet). Die Tempo-Grenzen
-in `dataset.py` sind geschätzt. Das Format kann sich mit jeder Siege-Season ändern.
+Stand 04.12.2026: 35 Runden, 7 Matches, 7 Maps, rund 33.000 Beispiele, davon rund 3.700 vom eigenen Spieler.
+In 28 Runden sind alle Spieler zugeordnet. Grenzen: kein Rang in den Daten, keine Schüsse, Gadgets oder Plants.
+Das Format kann sich mit jeder Siege-Season ändern.
+
+`python -m r6data.train_tempo` lernt daraus den Bewegungsrhythmus (`r6brain/tempo_human.json`, nur
+zusammengefasste Wahrscheinlichkeiten). Auf ungesehenen Matches sagt das Modell das Tempo der nächsten Sekunde
+besser voraus als reine Häufigkeiten (Fehler 1,33 statt 1,56). Da die Daten keinen Rang enthalten, gilt der
+Rhythmus für alle Ränge gleich. Noch nicht gelernt: Wege, Zielräume und Zeitpunkt des Angriffs.
+
+`python -m r6data.viewer` schreibt die Chalet-Runden als Replays für `tools/viewer.html`.

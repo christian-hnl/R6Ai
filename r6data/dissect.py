@@ -158,24 +158,36 @@ def _tracks(d: bytes) -> tuple[dict, _Ticks]:
     return out, ticks
 
 
-def _pawns(d: bytes, players: list[dict], tracks: dict) -> dict[int, bytes]:
+def _pawns(d: bytes, players: list[dict], tracks: dict, spawn_tick: int) -> dict[int, bytes]:
     """Spieler-ID -> Objekt-ID der Figur.
 
     Das Spiel speichert Tabellen mit Spieler-ID, Status und gesteuertem Objekt. Drohnen und Kameras
     sind schon aussortiert (kein Skelett), übrig bleibt die eigene Figur.
     """
+    # Alle Angreifer-Figuren erscheinen gleichzeitig am Ende der Vorbereitung, Verteidiger vorher
+    late = {o for o, t in tracks.items() if t and t[0][0] >= spawn_tick - 100 and t[0][0] <= spawn_tick + 100}
+    real = {o for o, t in tracks.items() if len(t) >= 20}
+
+    def fits(p, obj):
+        return obj in real and (p.get("alliance") == "4") != (obj in late)
+
     votes = Counter()
     for p in players:
         for m in re.finditer(re.escape(struct.pack("<Q", p["id"])), d):
             for gap in (*range(1, 7), *range(9, 15)):      # ggf. steht erst noch eine Drohne/Kamera davor
                 obj = d[m.end() + gap:m.end() + gap + 8]
-                if obj in tracks:
+                if obj in tracks and fits(p, obj):
                     votes[p["id"], obj] += 3 if gap < 7 else 1
                     break
     out: dict[int, bytes] = {}
     for (pid, obj), _ in votes.most_common():              # beste Paare zuerst, jede Figur nur einmal
         if pid not in out and obj not in out.values():
             out[pid] = obj
+    for defend in (True, False):                           # fehlt auf einer Seite genau einer: Ausschluss
+        miss = [p["id"] for p in players if (p.get("alliance") == "4") == defend and p["id"] not in out]
+        free = [o for o in real - set(out.values()) if (o not in late) == defend]
+        if len(miss) == len(free) == 1:
+            out[miss[0]] = free[0]
     return out
 
 
@@ -224,7 +236,10 @@ def parse(path: str) -> dict:
         return anchors[i][1] + (tick - at[i]) / rate
 
     # --- Spieler ---------------------------------------------------------
-    pawns = _pawns(d, meta["players"], tracks)
+    # Angreifer erscheinen kurz vor dem Uhrensprung: häufigster Starttick in diesem Fenster
+    near = [t[0][0] for t in tracks.values() if t and t0 - 5 * rate <= t[0][0] <= t0 + 2 * rate]
+    spawn_tick = sorted(near)[len(near) // 2] if near else t0
+    pawns = _pawns(d, meta["players"], tracks, spawn_tick)
     players, slot_of, paths = [], {}, {}
     for slot, p in enumerate(meta["players"]):
         slot_of[p["playername"]] = slot
