@@ -37,4 +37,27 @@ def test_each_figure_belongs_to_one_player():
     a, b = b"\x01\x02\x03\xf0" + b"\0" * 4, b"\x05\x06\x07\xf0" + b"\0" * 4
     ids = [0x1122334455667788, 0x99AABBCCDDEEFF11]
     table = b"".join(i.to_bytes(8, "little") + b"\x39\x01\x03\x01\xff" + o for i, o in zip(ids, (a, b)))
-    assert _pawns(table + b"\0" * 20, [{"id": i} for i in ids], {a: [], b: []}) == {ids[0]: a, ids[1]: b}
+    assert _pawns(table + b"\0" * 20, [{"id": i, "alliance": "4"} for i in ids],
+                  {a: [(0, 0, 0, 0, 0)] * 30, b: [(0, 0, 0, 0, 0)] * 30}, 9000) == {ids[0]: a, ids[1]: b}
+
+
+def test_tempo_model_drives_bots_and_stays_optional():
+    import random
+
+    from r6brain.tempo import CLASSES, Tempo, load
+    from r6data.train_tempo import fit, sequences
+    assert load() and all(abs(sum(row) - 1) < 0.01 for m in load().values() for row in m)
+    t = Tempo(random.Random(1))
+    assert {t.step("attack", float(s)) for s in range(200)} <= set(CLASSES)
+    assert Tempo(random.Random(1), {}).step("attack", 5.0) is None
+    table = fit(sequences(build_round(_parsed())))          # läuft dauerhaft mit 3 m/s: "walk" bleibt "walk"
+    walk = CLASSES.index("walk")
+    assert max(table["attack|0|0"][walk]) == table["attack|0|0"][walk][walk]
+
+
+def test_viewer_replay_maps_players_to_rooms():
+    from r6brain import Layout
+    from r6data.viewer import to_replay
+    rep = to_replay(build_round(_parsed()), Layout.load("maps/chalet_approx.json"))
+    assert rep["frames"][0]["agents"][0][5] in {r["id"] for r in rep["rooms"]}
+    assert rep["frames"][-1]["agents"][1][7] == 0           # Opfer bleibt tot liegen
