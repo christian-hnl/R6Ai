@@ -613,7 +613,7 @@ class Viewer {
     for (const e of R.events) {
       if (e.type === 'kill' && e.by === id) out.push({t: e.t, s: `<b>schaltet ${esc(R.names[e.victim])} aus${e.hs ? ' (Kopftreffer)' : ''}</b>`, raw: 1});
       else if (e.type === 'kill' && e.victim === id) out.push({t: e.t, s: `<b>wird von ${esc(R.names[e.by])} ausgeschaltet</b>`, raw: 1});
-      else if (e.by === id && ['plant', 'defuse', 'breach', 'barricade', 'wallbang', 'gadget', 'hole', 'drone_destroyed'].includes(e.type))
+      else if (e.by === id && ['plant', 'defuse', 'breach', 'barricade', 'wallbang', 'gadget', 'hole', 'drone_destroyed'].includes(e.type) && !(e.type === 'hole' && e.kind === 'full'))
         out.push({t: e.t, s: {plant: 'plantet', defuse: 'entschärft', breach: 'öffnet eine Wand', barricade: 'schlägt eine Barrikade ein', wallbang: 'schießt durch die Wand', hole: 'macht ein Loch (' + (e.kind || '') + ')', drone_destroyed: 'zerstört eine Drohne'}[e.type] || (GADGET_DE[e.gadget] || ('setzt ' + (e.gadget || 'Gadget') + ' ein'))});
     }
     return out.sort((x, y) => x.t - y.t);
@@ -659,7 +659,7 @@ class Viewer {
   renderFeed(R, t) {
     if (t < this.lastFeedT) { this.r.kfeed.innerHTML = ''; this.shownEv = 0; }
     this.lastFeedT = t;
-    const evs = R.events.filter(e => (['kill', 'plant', 'defuse', 'breach', 'gadget', 'barricade', 'wallbang', 'drone_destroyed'].includes(e.type) || (e.type === 'hole' && e.t > 0)) && e.t <= t);
+    const evs = R.events.filter(e => (['kill', 'plant', 'defuse', 'breach', 'gadget', 'barricade', 'wallbang', 'drone_destroyed'].includes(e.type) || (e.type === 'hole' && e.t > 0 && e.kind !== 'full')) && e.t <= t);
     if (evs.length === this.shownEv) return;
     const box = this.r.kfeed, F = this.F;
     const team = id => (id >= 5 ? F.teamOfSide.attack : F.teamOfSide.defend);
