@@ -104,6 +104,27 @@
   .ctrl { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); flex-wrap: wrap; }
   .ctrl input[type=range] { flex: 1; min-width: 140px; accent-color: #d7ff3a; }
   .ctrl .tm { font: 700 14px var(--cond); font-variant-numeric: tabular-nums; min-width: 92px; color: var(--mute); }
+  .ctrl.ana { border-top: 0; padding-top: 0; }
+  .ctrl .lbl { font: 700 11px var(--cond); letter-spacing: .16em; text-transform: uppercase; color: var(--mute); margin-right: 2px; }
+  .mvleg { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; font: 600 11.5px var(--cond); color: var(--mute); letter-spacing: .06em; margin-left: auto; }
+  .mvleg i { display: inline-block; width: 14px; height: 3px; background: var(--c); margin-right: 2px; vertical-align: middle; }
+  .mvleg em { font-style: normal; color: #ffb547; }
+  .insp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 14px; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
+  .insp:empty { display: none; }
+  .insp .ttl { font: 800 15px var(--cond); letter-spacing: .08em; text-transform: uppercase; margin-bottom: 6px; }
+  .insp .ttl small { font-weight: 600; color: var(--mute); letter-spacing: .12em; margin-left: 6px; }
+  .insp .now { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+  .insp .tag { font: 700 11px var(--cond); letter-spacing: .1em; text-transform: uppercase; padding: 2px 6px; border: 1px solid var(--line2); border-radius: 2px; color: var(--fg); }
+  .insp .trait { display: grid; grid-template-columns: 96px 1fr 30px; align-items: center; gap: 6px; font-size: 12px; color: var(--mute); margin: 2px 0; }
+  .insp .trait .bar { height: 5px; background: rgba(255,255,255,.08); } .insp .trait .bar i { display: block; height: 100%; background: var(--tc, #d7ff3a); }
+  .insp .trait b { font: 700 11.5px var(--cond); color: var(--fg); text-align: right; }
+  .insp ol { list-style: none; margin: 0; padding: 0; max-height: 196px; overflow: auto; font-size: 12.5px; }
+  .insp li { display: grid; grid-template-columns: 42px 1fr; gap: 6px; padding: 3px 4px; cursor: pointer; border-radius: 2px; color: var(--mute); }
+  .insp li:hover { background: rgba(255,255,255,.05); color: var(--fg); }
+  .insp li.cur { color: var(--fg); background: rgba(215,255,58,.08); }
+  .insp li span:first-child { font: 700 12px var(--cond); font-variant-numeric: tabular-nums; color: var(--fg); }
+  .insp .empty2 { grid-column: 1 / -1; color: var(--mute); font-size: 12.5px; }
+  @media (max-width: 760px) { .insp { grid-template-columns: 1fr; } .mvleg { margin-left: 0; } }
   .ctrl .sep { width: 1px; height: 20px; background: var(--line2); margin: 0 2px; }
   .hud { position: absolute; left: 12px; top: 10px; pointer-events: none; display: none; }
   .hud b { display: block; font: 800 26px/1 var(--cond); text-transform: uppercase; letter-spacing: .04em; text-shadow: 0 2px 8px #000; }
@@ -301,6 +322,7 @@ const viewers = [];
 // ================================================================== Viewer
 // Ein Viewer = Scoreboard + Lineups + 3D-Arena + Radar + Kill-Feed + Steuerung.
 // Live und Replay benutzen dieselbe Klasse.
+const GADGET_DE = {drone: 'schickt Drohne', smoke: 'wirft Rauch', flash: 'wirft Flash', frag: 'wirft Granate', breach: 'setzt Breach-Ladung', impact: 'wirft Impact', wire: 'legt Draht', shield: 'stellt Schild auf'};
 const TPL = `
   <section class="score">
     <div class="team l"><div><div class="nm" data-r="t0-name">–</div><div class="meta"><span data-r="t0-rank">–</span> <span class="side" data-r="t0-side">–</span></div></div><div class="pts" data-r="t0-pts">0</div></div>
@@ -330,13 +352,23 @@ const TPL = `
         <button class="btn" data-r="play" title="P / Leertaste">❚❚</button>
         <span class="tm" data-r="tm">0:00 / 0:00</span>
         <input type="range" data-r="scrub" min="0" max="1000" value="0" aria-label="Zeitleiste">
-        <select data-r="spd" aria-label="Tempo"><option value="0.5">0,5×</option><option value="1">1×</option><option value="2">2×</option><option value="4" selected>4×</option><option value="8">8×</option></select>
+        <select data-r="spd" aria-label="Tempo"><option value="0.1">0,1×</option><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1">1×</option><option value="2">2×</option><option value="4" selected>4×</option><option value="8">8×</option></select>
         <button class="btn on" data-r="live">Live</button>
         <span class="sep"></span><span class="modes" data-r="floors"></span><span class="sep"></span>
         <button class="btn on" data-r="xray" title="Spieler durch Wände (X)">X-Ray</button>
         <button class="btn" data-r="fs" title="Vollbild (F)">⛶</button>
       </div>
+      <div class="ctrl ana" data-r="ana">
+        <span class="lbl">Analyse</span>
+        <button class="btn on" data-o="cones" title="Blickrichtung jedes Bots als Kegel (K)">Blickkegel</button>
+        <button class="btn" data-o="trails" title="Laufwege der letzten 8 s, gefärbt nach Bewegungsart (T)">Spuren</button>
+        <button class="btn" data-o="perc" title="Wen der Bot gerade sieht (durchgezogen) oder hört (gestrichelt)">Wahrnehmung</button>
+        <button class="btn" data-o="sound" title="Geräusche: Schritte beim Sprinten, Schüsse, Breaches, Gadgets">Geräusche</button>
+        <button class="btn" data-o="drone" title="In der Ego-Sicht: Kamera der Drohne des Spielers, solange sie fährt">Drohnenkamera</button>
+        <span class="mvleg" data-r="legend"><i style="--c:#ff5a5a"></i>Sprint <i style="--c:#f2f4f7"></i>Gehen <i style="--c:#7f9cff"></i>Schleichen <i style="--c:#6b7584"></i>Steht</span>
+      </div>
       <div class="hint" data-r="mapinfo" style="padding-top:8px">–</div>
+      <div class="insp" data-r="insp"></div>
     </div>
     <div class="panel" style="--tc:var(--b)"><div class="ph"><h2>Lineup</h2><small data-r="t1-short">–</small></div><div class="roster" data-r="roster1"></div><div class="plans" data-r="plan1"></div></div>
   </section>`;
@@ -348,6 +380,7 @@ class Viewer {
     this.F = null; this.pending = null; this.arena = null;
     this.clock = {t: 0, playing: true, speed: opts.live ? 4 : 2, live: !!opts.live, last: performance.now(), endedAt: 0};
     this.sel = null; this.mode = 'overview'; this.xray = true; this.cut = null; this.autoCut = true;
+    this.ov = {cones: true, trails: false, perc: false, sound: false, drone: false}; this.logKey = null; this.log = [];
     this.shownEv = 0; this.lastFeedT = 0; this.geomKey = null; this.deadSince = 0;
     this.cx = this.r.map.getContext('2d');
     this.r.title.textContent = opts.live ? 'Live-Arena 3D' : 'Replay 3D';
@@ -378,15 +411,29 @@ class Viewer {
     r.live.onclick = () => { this.clock.live = true; this.clock.playing = true; this.clock.speed = 4; r.spd.value = 4; if (this.pending) this.load(this.pending); this.syncCtrl(); };
     r.xray.onclick = () => { this.xray = !this.xray; this.syncCtrl(); };
     r.fs.onclick = () => { document.fullscreenElement ? document.exitFullscreen() : r.wrap.requestFullscreen && r.wrap.requestFullscreen(); };
+    r.ana.onclick = e => { const o = e.target.dataset && e.target.dataset.o; if (o) this.toggleOv(o); };
+    r.insp.onclick = e => { const li = e.target.closest('li[data-t]'); if (li && this.F) { this.clock.t = +li.dataset.t; this.clock.live = false; this.clock.playing = false; } };
     r.radar.onclick = () => { r.radar.classList.toggle('big'); this.geomKey = null; };
     for (const i of [0, 1]) r['roster' + i].onclick = e => { const el = e.target.closest('.pl'); if (el) this.select(+el.dataset.id); };
+  }
+  toggleOv(o) {
+    this.ov[o] = !this.ov[o];
+    for (const b of this.r.ana.querySelectorAll('[data-o]')) b.classList.toggle('on', !!this.ov[b.dataset.o]);
+    if (o === 'drone' && this.ov.drone && this.mode !== 'pov') this.setMode('pov');
+  }
+  step(dir) {   // Einzelbild vor/zurück (ein Aufnahme-Takt)
+    if (!this.F) return;
+    const fr = this.F.replay.frames, dt = fr.length > 1 ? fr[1].t - fr[0].t : 0.25;
+    this.clock.playing = false; this.clock.live = false;
+    this.clock.t = Math.max(0, Math.min(this.F.end, Math.round(this.clock.t / dt) * dt + dir * dt));
   }
   load(f) {
     const R = f.replay;
     R.roomById = Object.fromEntries(R.rooms.map(x => [x.id, x]));
     f.teamOfSide = {attack: f.atk_team, defend: 1 - f.atk_team};
     f.end = R.frames[R.frames.length - 1].t;
-    this.F = f; this.pending = null; this.clock.t = 0; this.clock.endedAt = 0; this.geomKey = null;
+    R.hasPerc = R.frames.some(x => x.perc); R.hasYaw = R.frames.some(x => x.yaw);
+    this.F = f; this.pending = null; this.logKey = null; this.clock.t = 0; this.clock.endedAt = 0; this.geomKey = null;
     this.r.kfeed.innerHTML = ''; this.shownEv = 0; this.lastFeedT = 0;
     if (this.sel != null && !(this.sel in R.names)) this.sel = null;
     this.r.empty.style.display = 'none';
@@ -417,7 +464,7 @@ class Viewer {
       pov: 'Blick des Bots · <kbd>Ziehen</kbd> umschauen · <kbd>N</kbd>/<kbd>B</kbd> Spieler wechseln',
       free: '<kbd>Klick</kbd> Maus fangen · <kbd>WASD</kbd> laufen · <kbd>Leertaste</kbd>/<kbd>C</kbd> hoch/runter · <kbd>Shift</kbd> schnell · <kbd>Esc</kbd> los',
     }[m];
-    this.r.keys.innerHTML = k + '<br><kbd>1–4</kbd> Ansicht · <kbd>P</kbd> Pause · <kbd>←/→</kbd> ±5 s · <kbd>X</kbd> X-Ray · <kbd>F</kbd> Vollbild';
+    this.r.keys.innerHTML = k + '<br><kbd>1–4</kbd> Ansicht · <kbd>P</kbd> Pause · <kbd>←/→</kbd> ±5 s · <kbd>X</kbd> X-Ray · <kbd>F</kbd> Vollbild<br><kbd>,</kbd>/<kbd>.</kbd> Einzelbild · <kbd>Z</kbd> Zeitlupe · <kbd>K</kbd> Blickkegel · <kbd>T</kbd> Spuren';
   }
   frameAt(t) {
     const fr = this.F.replay.frames;
@@ -449,6 +496,11 @@ class Viewer {
     else if (e.code === 'KeyN') this.cycle(1);
     else if (e.code === 'KeyB') this.cycle(-1);
     else if (e.code === 'KeyX') this.r.xray.click();
+    else if (e.code === 'Comma') this.step(-1);
+    else if (e.code === 'Period') this.step(1);
+    else if (e.code === 'KeyT') this.toggleOv('trails');
+    else if (e.code === 'KeyK') this.toggleOv('cones');
+    else if (e.code === 'KeyZ') { const s = this.clock.speed <= 0.25 ? 1 : 0.25; this.clock.speed = s; this.r.spd.value = s; }
     else if (e.code === 'KeyF') this.r.fs.click();
     else if ((e.code === 'ArrowRight' || e.code === 'ArrowLeft') && this.F) {
       this.clock.t = Math.max(0, Math.min(this.F.end, this.clock.t + (e.code === 'ArrowRight' ? 5 : -5))); this.clock.live = false;
@@ -501,7 +553,11 @@ class Viewer {
       const me = b.agents.find(x => x[0] === this.sel); if (me) cut = Math.round(me[4]);
     }
     this.drawMap(R, a, b, k, plant);
-    if (this.arena) this.arena.render({a, b, k, t, plant, sel: this.sel, xray: this.xray, cut});
+    const ov = {cones: this.ov.cones, trails: this.ov.trails, perc: this.ov.perc, sound: this.ov.sound, conesSel: false};
+    const res = this.arena ? this.arena.render({a, b, k, t, plant, sel: this.sel, xray: this.xray, cut, overlays: ov, droneCam: this.ov.drone}) || {} : {};
+    this.droneView = !!res.droneView;
+    this.renderLegend(R);
+    this.renderInsp(R, b, t, tA);
     this.renderHud(R, b, tA);
     this.renderRoster(R, b, tA);
     this.renderFeed(R, t);
@@ -522,7 +578,66 @@ class Viewer {
     const ti = ag[1] === 'attack' ? tA : 1 - tA;
     r['hud-n'].textContent = R.names[this.sel]; r['hud-n'].style.color = TEAM_COL[ti];
     r['hud-s'].textContent = `${ag[1] === 'attack' ? 'Angriff' : 'Verteidigung'} · ${(R.roomById[ag[5]] || {}).name || ''}${ag[7] ? (ag[9] ? ' · ' + ag[9] : '') + (ag[11] && ag[11] !== 'stand' ? ' · ' + ({crouch: 'hockt', prone: 'liegt'}[ag[11]] || ag[11]) : '') + (ag[14] ? ' · hält ' + ag[14] : '') : ' · ausgeschaltet'}`;
+    if (this.droneView) r['hud-s'].textContent = 'Drohnenkamera · ' + r['hud-s'].textContent;
     r['hud-hp'].style.width = ag[6] + '%'; r['hud-hp'].style.background = TEAM_COL[ti];
+  }
+  renderLegend(R) {
+    const miss = [];
+    if (this.ov.perc && !R.hasPerc) miss.push('Wahrnehmung');
+    if (this.ov.drone && this.mode === 'pov' && !this.droneView) miss.push('keine Drohne aktiv');
+    const html = '<i style="--c:#ff5a5a"></i>Sprint <i style="--c:#f2f4f7"></i>Gehen <i style="--c:#7f9cff"></i>Schleichen <i style="--c:#6b7584"></i>Steht'
+      + (miss.length ? ` · <em>${miss[0] === 'Wahrnehmung' ? 'Wahrnehmung ist in diesem Replay nicht aufgezeichnet' : 'Drohnenkamera: ' + miss[0]}</em>` : '');
+    if (this.r.legend._h !== html) { this.r.legend.innerHTML = html; this.r.legend._h = html; }
+  }
+  // Gedanken-Log: was der Bot wann geändert hat (Notiz, Bewegungsart, Haltung, Gadget, Raum) plus seine Kills/Tod
+  buildLog(R, id) {
+    const out = [], MV = {sprint: 'sprintet', run: 'rennt', walk: 'geht', careful: 'geht vorsichtig', sneak: 'schleicht', hold: 'hält die Position'};
+    const ST = {stand: 'steht auf', crouch: 'geht in die Hocke', prone: 'legt sich hin'};
+    let prev = null; const recent = {};
+    for (const f of R.frames) {
+      const a = f.agents.find(x => x[0] === id); if (!a || !a[7]) break;
+      if (!prev) { out.push({t: f.t, s: `startet in ${(R.roomById[a[5]] || {}).name || a[5]}${a[9] ? ' · ' + a[9] : ''}`}); prev = a; continue; }
+      const parts = [];
+      if (a[9] !== prev[9] && a[9]) parts.push('„' + a[9] + '“');
+      if (a[13] !== prev[13] && a[13]) parts.push(MV[a[13]] || a[13]);
+      if (a[11] !== prev[11] && a[11]) parts.push(ST[a[11]] || a[11]);
+      if (a[12] !== prev[12] && a[12]) parts.push('lehnt ' + (a[12] < 0 || a[12] === 'left' ? 'links' : 'rechts'));
+      if (a[14] !== prev[14] && a[14]) parts.push('nimmt ' + a[14]);
+      if (a[5] !== prev[5]) parts.push('→ ' + ((R.roomById[a[5]] || {}).name || a[5]));
+      // Lehnen/Haltung wechseln oft im Sekundentakt: gleiche Meldung innerhalb von 4 s nicht wiederholen
+      const txt = parts.filter(x => !(recent[x] != null && f.t - recent[x] < 4));
+      for (const x of parts) recent[x] = f.t;
+      if (txt.length) out.push({t: f.t, s: txt.join(' · ')});
+      prev = a;
+    }
+    for (const e of R.events) {
+      if (e.type === 'kill' && e.by === id) out.push({t: e.t, s: `<b>schaltet ${esc(R.names[e.victim])} aus${e.hs ? ' (Kopftreffer)' : ''}</b>`, raw: 1});
+      else if (e.type === 'kill' && e.victim === id) out.push({t: e.t, s: `<b>wird von ${esc(R.names[e.by])} ausgeschaltet</b>`, raw: 1});
+      else if (e.by === id && ['plant', 'defuse', 'breach', 'barricade', 'wallbang', 'gadget', 'hole', 'drone_destroyed'].includes(e.type))
+        out.push({t: e.t, s: {plant: 'plantet', defuse: 'entschärft', breach: 'öffnet eine Wand', barricade: 'schlägt eine Barrikade ein', wallbang: 'schießt durch die Wand', hole: 'macht ein Loch (' + (e.kind || '') + ')', drone_destroyed: 'zerstört eine Drohne'}[e.type] || (GADGET_DE[e.gadget] || ('setzt ' + (e.gadget || 'Gadget') + ' ein'))});
+    }
+    return out.sort((x, y) => x.t - y.t);
+  }
+  renderInsp(R, fr, t, tA) {
+    const box = this.r.insp;
+    if (this.sel == null) { const h = '<div class="empty2">Spieler anklicken (im Lineup oder in der 3D-Ansicht), um Persönlichkeit, aktuellen Zustand und den Ablauf seiner Entscheidungen zu sehen. Mit Zeitlupe (<kbd>Z</kbd>) und Einzelbild (<kbd>,</kbd> <kbd>.</kbd>) lässt sich prüfen, ob Bewegung und Blick natürlich wirken.</div>'; if (box._h !== h) { box.innerHTML = h; box._h = h; } return; }
+    const key = (this.F.id ?? this.F.round) + ':' + this.sel;
+    if (this.logKey !== key) { this.log = this.buildLog(R, this.sel); this.logKey = key; }
+    const ag = fr.agents.find(a => a[0] === this.sel); if (!ag) return;
+    const ti = ag[1] === 'attack' ? tA : 1 - tA, P = (R.personalities || {})[this.sel];
+    const MV = {sprint: 'Sprint', run: 'Rennen', walk: 'Gehen', careful: 'Vorsichtig', sneak: 'Schleichen', hold: 'Steht'};
+    const tags = ag[7] ? [MV[ag[13]] || ag[13], {stand: 'Stehend', crouch: 'Hockend', prone: 'Liegend'}[ag[11]] || ag[11],
+      ag[12] ? 'Lehnt ' + (ag[12] < 0 || ag[12] === 'left' ? 'links' : 'rechts') : '', ag[14] ? 'Hält ' + ag[14] : '', ag[10] ? 'Deckung' : '', ag[6] + ' HP',
+      (fr.aim && fr.aim[this.sel] != null) ? 'Zielt auf ' + R.names[fr.aim[this.sel]] : ''].filter(Boolean) : ['Ausgeschaltet'];
+    const TR = [['aggression', 'Aggression'], ['patience', 'Geduld'], ['sneaky', 'Leise'], ['lurk', 'Lurken'], ['creativity', 'Kreativität'], ['ego', 'Ego']];
+    const traits = P ? TR.filter(([k]) => P[k] != null).map(([k, l]) => `<div class="trait">${l}<div class="bar"><i style="width:${Math.round(P[k] * 100)}%"></i></div><b>${Math.round(P[k] * 100)}</b></div>`).join('') : '<div class="trait">Keine Persönlichkeitsdaten im Replay</div>';
+    let cur = -1; this.log.forEach((l, i) => { if (l.t <= t) cur = i; });
+    const vis = this.log.slice(Math.max(0, cur - 9), Math.max(cur + 4, 12));
+    const items = vis.map(l => `<li data-t="${l.t}" class="${this.log.indexOf(l) === cur ? 'cur' : ''}"><span>${fmtT(l.t)}</span><span>${l.raw ? l.s : esc(l.s)}</span></li>`).join('');
+    const h = `<div style="--tc:${TEAM_COL[ti]}"><div class="ttl" style="color:${TEAM_COL[ti]}">${esc(R.names[this.sel])}<small>${P ? esc([P.role, P.idea].filter(Boolean).join(' · ')) : ''}</small></div>
+      <div class="now">${tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>${traits}</div>
+      <div><div class="ttl">Ablauf <small>Klick springt zur Stelle</small></div><ol>${items}</ol></div>`;
+    if (box._h !== h) { box.innerHTML = h; box._h = h; const c = box.querySelector('li.cur'); if (c) c.scrollIntoView({block: 'nearest'}); }
   }
   renderRoster(R, fr, tA) {
     const teams = [[], []], kills = {};
@@ -544,7 +659,7 @@ class Viewer {
   renderFeed(R, t) {
     if (t < this.lastFeedT) { this.r.kfeed.innerHTML = ''; this.shownEv = 0; }
     this.lastFeedT = t;
-    const evs = R.events.filter(e => ['kill', 'plant', 'defuse', 'breach', 'gadget', 'barricade', 'wallbang'].includes(e.type) && e.t <= t);
+    const evs = R.events.filter(e => (['kill', 'plant', 'defuse', 'breach', 'gadget', 'barricade', 'wallbang', 'drone_destroyed'].includes(e.type) || (e.type === 'hole' && e.t > 0)) && e.t <= t);
     if (evs.length === this.shownEv) return;
     const box = this.r.kfeed, F = this.F;
     const team = id => (id >= 5 ? F.teamOfSide.attack : F.teamOfSide.defend);
@@ -556,7 +671,9 @@ class Viewer {
       else if (e.type === 'defuse') { d.className = 'kf obj'; d.textContent = `${R.names[e.by]} entschärft`; }
       else if (e.type === 'barricade') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">schlägt Barrikade ein</span>`; }
       else if (e.type === 'wallbang') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">schießt durch die Wand</span>`; }
-      else if (e.type === 'gadget') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">${esc(e.gadget)}</span>`; }
+      else if (e.type === 'drone_destroyed') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">zerstört Drohne von</span>${nm(e.owner)}`; }
+      else if (e.type === 'hole') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">${({hatch: 'sprengt eine Luke auf', full: 'reißt die Wand auf', rotation: 'macht ein Rotationsloch', murder: 'macht ein Murder-Hole', drone: 'macht ein Drohnenloch', vault: 'macht ein Vault-Loch'})[e.kind] || 'macht ein Loch'}</span>`; }
+      else if (e.type === 'gadget') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">${esc(GADGET_DE[e.gadget] || e.gadget)}</span>`; }
       else { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">öffnet Wand</span>`; }
       box.prepend(d);
     }
