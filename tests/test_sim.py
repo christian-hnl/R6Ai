@@ -109,3 +109,17 @@ def test_geometry_blocks_walls_floors_and_barricades():
         p1, p2 = p2, p1
     assert G.clear(p1, ra, p2, rb, set())
     assert not G.clear(p1, ra, p2, rb, set(), [seg])
+
+
+def test_pre_aim_watches_a_real_entry():
+    from r6sim.sim import Round
+    ch = Layout.load(os.path.join(os.path.dirname(__file__), "..", "maps", "chalet_approx.json"))
+    r = Round(ch, "gold", "gold", 3)
+    seen = 0
+    for _ in range(120):
+        r.step()
+        for a in r.agents:
+            if a.alive and a.holding and a.watch is not None:
+                assert a.watch in ch.neighbors(a.room)
+                seen += 1
+    assert seen > 50

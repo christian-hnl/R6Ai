@@ -71,4 +71,5 @@ class Action:
     reinforce: list[tuple] = field(default_factory=list)
     spawn: str | None = None
     destroy: list[tuple] = field(default_factory=list)   # nur setup(): Wände, die Verteidiger aufschießen (Rotationslöcher)
+    watch: str | None = None         # beim Halten: Nachbarraum, auf dessen Durchgang vorgezielt wird
     note: str = ""                   # Debug: was denkt der Bot gerade

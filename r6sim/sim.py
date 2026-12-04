@@ -43,6 +43,8 @@ class Agent:
     moving: bool = False
     holding: bool = False
     busy_until: float = 0.0
+    watch: str | None = None    # Raum/Durchgang, auf den vorgezielt wird (Pre-Aim)
+    prev_room: str | None = None
     arrive_at: float = 0.0      # Angreifer: Anmarsch vom (weiter entfernten) Spawn
     breaching: tuple | None = None
     channel: float = 0.0
@@ -321,8 +323,11 @@ class Round:
                                                             e.floor, self.destroyed, self.barricades.values()):
                     if e.id not in a.contacts:
                         known = a.brain.known.get(e.id)
-                        expected = bool(known and known.room in (e.room, *self.L.neighbors(e.room))
-                                        and a.holding)
+                        # Pre-Aim: wer den Winkel hält, aus dem der Gegner kommt, ist schneller
+                        expected = bool(a.holding and (
+                            (known and known.room in (e.room, *self.L.neighbors(e.room)))
+                            or (a.watch is not None and e.room in (a.watch, a.room)
+                                and (e.room != a.room or e.prev_room == a.watch))))
                         # auf Distanz (z. B. durchs Fenster ins dunkle Haus) sieht man schlechter
                         dist = math.dist((a.x, a.y), (e.x, e.y))
                         far = min(1.0, max(0.2, 1.3 - dist / 20.0))
@@ -416,6 +421,7 @@ class Round:
     def _move(self, a: Agent, act: Action):
         a.moving = False
         a.holding = act.hold
+        a.watch = act.watch if act.hold else None
         a._speed = act.speed
         a.stance, a.lean = act.stance, act.lean
         a.gadget_hand = None
@@ -490,6 +496,7 @@ class Round:
                     if e.room in self.L.hops(nxt, 2):
                         e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
                 return
+            a.prev_room = a.room
             a.room, a.floor = nxt, self.L.rooms[nxt].floor
             a.busy_until = self.t + CROSS_COST.get(link.kind, 0.3) * 0.6
             if a.team == "attack" and link.key in self.wires:
@@ -674,8 +681,13 @@ class Round:
                 e.hp = 0 if res == "hs" else e.hp - BODY_DMG
                 e.damaged_by = a.id
                 if a.id not in e.contacts:
-                    e.contacts[a.id] = {"react": self.t + e.brain.human.reaction_time() + 0.1,
-                                        "shots": 0, "expected": False}
+                    if self.G.los((e.x, e.y), e.room, e.floor, (a.x, a.y), a.room, a.floor,
+                                  self.destroyed, self.barricades.values()):
+                        e.contacts[a.id] = {"react": self.t + e.brain.human.reaction_time() + 0.1,
+                                            "shots": 0, "expected": False}
+                    else:
+                        # getroffen ohne Sicht (Wallbang): nur Richtung/Raum, wie die Trefferanzeige
+                        e.heard.append(EnemyInfo(a.id, a.room, self.t, "hit"))
                 if e.hp <= 0:
                     self._kill(a, e, res == "hs")
 
@@ -689,23 +701,29 @@ class Round:
             # selten: nur wenn sich wirklich eine Gelegenheit ergibt (pro Sekunde höchstens ~5 %)
             if self.rng.random() >= p.wallbang * 0.08 * DT:
                 continue
-            for e in self.enemies(a):
-                info = a.brain.known.get(e.id)
-                if (not info or self.t - info.t > 3.0 or info.room != e.room or e.floor != a.floor
-                        or e.moving or math.dist((a.x, a.y), (e.x, e.y)) > 10.0):
+            # Entscheidung nur aus dem, was der Spieler weiß (gesehen, gehört, Drohne, Callout),
+            # nie aus der echten Position des Gegners
+            for info in sorted(a.brain.known.values(), key=lambda i: -i.t):
+                if self.t - info.t > 3.0 or info.room == a.room:
                     continue
-                link = self.L.link(a.room, e.room)
+                ri = self.L.rooms[info.room]
+                if ri.floor != a.floor or math.dist((a.x, a.y), (ri.x, ri.y)) > 12.0:
+                    continue
+                link = self.L.link(a.room, info.room)
                 soft = link and link.kind == "soft_wall" and link.key not in self.destroyed \
                     and link.key not in self.reinforced
                 barr = link and link.key in self.barricades
                 if not (soft or barr):
                     continue
                 n = 3 + int(self.rng.random() * 4)
-                self.events.append({"t": self.t, "type": "wallbang", "by": a.id, "target": e.id,
-                                    "room": e.room})
-                for _ in range(n):
-                    if self.rng.random() < p.accuracy * 0.25:
-                        dmg.append((a, e, "body"))
+                self.events.append({"t": self.t, "type": "wallbang", "by": a.id, "target": info.id,
+                                    "room": info.room})
+                e = self.agents[info.id]
+                # trifft nur, wenn der Gegner wirklich noch dort ist; wer läuft, ist schwer zu treffen
+                if e.alive and e.room == info.room:
+                    for _ in range(n):
+                        if self.rng.random() < p.accuracy * 0.25 * (0.35 if e.moving else 1.0):
+                            dmg.append((a, e, "body"))
                 for o in self.enemies(a):
                     if o.room in self.L.hops(a.room, 2):
                         o.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))

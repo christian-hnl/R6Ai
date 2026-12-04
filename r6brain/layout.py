@@ -164,7 +164,15 @@ class Layout:
         return out[::-1]
 
     def hops(self, start: str, max_hops: int = 99) -> dict[str, int]:
-        """Graph-Abstand in Räumen (ignoriert Wände nicht: für 'Nähe')."""
+        """Graph-Abstand in Räumen (ignoriert Wände nicht: für 'Nähe'). Gecacht, der Graph ist fest.
+        Rückgabe nicht verändern."""
+        cache = self.__dict__.setdefault("_hops_cache", {})
+        key = (start, max_hops)
+        if key not in cache:
+            cache[key] = self._hops(start, max_hops)
+        return cache[key]
+
+    def _hops(self, start: str, max_hops: int) -> dict[str, int]:
         seen = {start: 0}
         frontier = [start]
         while frontier:

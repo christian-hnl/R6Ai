@@ -117,7 +117,46 @@ class Brain:
         if a.gadget is None and not a.plant and not a.defuse:
             self._gadget(obs, a)
         self._posture(obs, a)
+        if a.hold and a.watch is None:
+            a.watch = self._watch(obs)
         return a
+
+    def _watch(self, obs: Observation) -> str | None:
+        """Pre-Aim: auf welchen Durchgang zielt man beim Halten vor? Nur aus eigenem Wissen:
+        zuletzt gesehene/gehörte Gegner, der einzige Zugang, sonst die Richtung, aus der
+        der Gegner kommen muss. Schwache Spieler zielen öfter irgendwohin."""
+        room = obs.me.room
+        entries = [self.L.other(l, room) for l in self.L.adj[room] if l.kind != "hard_wall"]
+        if not entries:
+            return None
+        if self.rng.random() < self.p.temperature * 0.35:
+            return self.rng.choice(entries)
+        fresh = [e for e in self.known.values() if obs.t - e.t < self.p.memory_s and e.room != room]
+        if fresh:
+            e = max(fresh, key=lambda x: x.t)
+            hops = self.L.hops(e.room, 6)
+            return min(entries, key=lambda r: hops.get(r, 9))
+        if len(entries) == 1:
+            return entries[0]
+        if self.team == "defend":
+            # von dort, wo die Angreifer herkommen müssen (Weg vom nächsten Spawn)
+            best, cost = None, 99
+            for sp in self.L.spawns():
+                hops = self.L.hops(sp, 12)
+                for r in entries:
+                    c = hops.get(r, 99)
+                    if c < cost:
+                        best, cost = r, c
+            return best
+        if self.path and room in self.path:
+            i = self.path.index(room)
+            if i + 1 < len(self.path):
+                return self.path[i + 1]
+        tgt = getattr(self, "target", None)
+        if tgt:
+            hops = self.L.hops(tgt, 12)
+            return min(entries, key=lambda r: hops.get(r, 99))
+        return None
 
     # ------------------------------------------------------------ Haltung & Bewegung
     def team_strat_weights(self, table: dict) -> tuple[list, list]:
