@@ -147,6 +147,41 @@ const MAT = {
 };
 let S = null;   // Zustand der aktuellen Runde: Objekte mit Zeitfenster
 
+// ------------------------------------------------------------------ Ego-Waffe
+// Eigene kleine Szene mit fester Kamera: wird nach der Welt mit frischem Tiefenpuffer
+// gezeichnet, damit die Waffe nie in Wände ragt.
+const vmScene = new THREE.Scene(), vmCam = new THREE.PerspectiveCamera(62, 1, 0.01, 10);
+vmScene.add(new THREE.HemisphereLight(0xdfe8ff, 0x20242c, 1.4));
+const vmSun = new THREE.DirectionalLight(0xffffff, 1.4); vmSun.position.set(1, 2, 1.5); vmScene.add(vmSun);
+const VM = (() => {
+  const metal = new THREE.MeshStandardMaterial({ color: 0x3a4048, roughness: 0.4, metalness: 0.5 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x262a31, roughness: 0.7, metalness: 0.2 });
+  const glove = new THREE.MeshStandardMaterial({ color: 0x2c3138, roughness: 0.9 });
+  const sleeve = new THREE.MeshStandardMaterial({ color: 0xff8a2a, roughness: 0.8 });
+  const box = (w, h, d, m, x, y, z) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); return o; };
+  const gun = new THREE.Group();
+  gun.add(box(0.07, 0.09, 0.42, metal, 0, 0, 0));                 // Gehäuse
+  gun.add(box(0.06, 0.07, 0.26, dark, 0, -0.005, -0.33));          // Handschutz
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.22, 10), metal);
+  barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.01, -0.56); gun.add(barrel);
+  gun.add(box(0.05, 0.13, 0.06, dark, 0, -0.1, -0.08));           // Magazin
+  gun.add(box(0.045, 0.11, 0.05, dark, 0, -0.08, 0.1));           // Griff
+  gun.add(box(0.06, 0.08, 0.2, dark, 0, -0.01, 0.3));             // Schaft
+  gun.add(box(0.04, 0.05, 0.1, dark, 0, 0.07, -0.02));            // Visier
+  const lens = box(0.03, 0.03, 0.005, new THREE.MeshBasicMaterial({ color: 0xff3b4f }), 0, 0.075, -0.07); gun.add(lens);
+  const flash = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.9 }));
+  flash.position.set(0, 0.01, -0.7); flash.scale.set(1, 1, 2.2); gun.add(flash);
+  // Hände/Unterarme in Teamfarbe
+  const handR = box(0.08, 0.08, 0.1, glove, 0.0, -0.09, 0.12), armR = box(0.08, 0.08, 0.16, sleeve, 0.03, -0.12, 0.22);
+  const handL = box(0.08, 0.06, 0.12, glove, 0.0, -0.06, -0.33), armL = box(0.07, 0.07, 0.3, sleeve, -0.1, -0.11, -0.2);
+  armL.rotation.y = -0.6;
+  const g = new THREE.Group(); g.add(gun, handR, armR, handL, armL);
+  // Gadget in der Hand (Drohne, Granate, Ladung ...)
+  const gadget = box(0.12, 0.08, 0.12, new THREE.MeshStandardMaterial({ color: 0x4a5260, roughness: 0.6 }), -0.05, -0.02, -0.3);
+  const root = new THREE.Group(); root.add(g, gadget); root.scale.setScalar(0.85); root.rotation.y = 0.04; vmScene.add(root);
+  return { root, g, flash, sleeve, gadget, base: new THREE.Vector3(0.2, -0.2, -0.62), sway: new THREE.Vector2(), kick: 0, lower: 0, bob: 0 };
+})();
+
 function roomPos(id) {
   const r = F.replay.roomById[id];
   return r ? { x: r.x, y: r.y, z: r.floor * FLOOR_H } : null;
@@ -547,7 +582,7 @@ function makePlayer(id, teamIdx, name) {
   g.add(pose, ring, defu, label, cone);
   for (const m of [body, head]) m.userData.pid = id;
   g.userData = { id, teamIdx, name, col: '#' + col.toString(16).padStart(6, '0'), pose, ghost, ring, defu, label, mat, cone,
-                 yaw: 0, key: '', z: 0, hitMeshes: [body, head] };
+                 yaw: 0, key: '', z: 0, hitMeshes: [body, head], lean: 0, init: true, pitch: 0 };
   return g;
 }
 
@@ -640,6 +675,11 @@ function resize() {
   }
 }
 
+// Catmull-Rom (uniform, Spannung 0,5): Position ohne Knicke an jedem 0,25-s-Takt
+function spline(p0, p1, p2, p3, k) {
+  const k2 = k * k, k3 = k2 * k;
+  return 0.5 * (2 * p1 + (-p0 + p2) * k + (2 * p0 - 5 * p1 + 4 * p2 - p3) * k2 + (-p0 + 3 * p1 - 3 * p2 + p3) * k3);
+}
 const angLerp = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * k;
 let lastT = performance.now();
 
@@ -659,33 +699,46 @@ function render(st) {
   }
   const ov = st.overlays || {};
   const B = Object.fromEntries(b.agents.map(x => [x[0], x]));
+  // Nachbar-Takte für die Spline: Takt vor a und nach b
+  const FR = F.replay.frames, fi = frameIndex(t);
+  const P0 = Object.fromEntries((FR[Math.max(0, fi - 1)] || a).agents.map(x => [x[0], x]));
+  const P3 = Object.fromEntries((FR[Math.min(FR.length - 1, fi + 2)] || b).agents.map(x => [x[0], x]));
   const pos = {};
   for (const ag of a.agents) {
     const p = players[ag[0]]; if (!p) continue;
     const nb = B[ag[0]] || ag;
     const ud = p.userData;
-    const x = ag[2] + (nb[2] - ag[2]) * k, y = ag[3] + (nb[3] - ag[3]) * k;
-    const z = (ag[4] + (nb[4] - ag[4]) * k) * FLOOR_H;
     const alive = !!nb[7];
+    const q0 = P0[ag[0]] || ag, q3 = P3[ag[0]] || nb;
+    // nur glätten, solange der Bot lebt und nicht springt (Respawn, Teleport > 3 m pro Takt)
+    const smooth = alive && q0[7] && Math.hypot(nb[2] - ag[2], nb[3] - ag[3]) < 3 && Math.hypot(ag[2] - q0[2], ag[3] - q0[3]) < 3 && Math.hypot(q3[2] - nb[2], q3[3] - nb[3]) < 3;
+    const x = smooth ? spline(q0[2], ag[2], nb[2], q3[2], k) : ag[2] + (nb[2] - ag[2]) * k;
+    const y = smooth ? spline(q0[3], ag[3], nb[3], q3[3], k) : ag[3] + (nb[3] - ag[3]) * k;
+    const z = (smooth ? spline(q0[4], ag[4], nb[4], q3[4], k) : ag[4] + (nb[4] - ag[4]) * k) * FLOOR_H;
     const dx = nb[2] - ag[2], dy = nb[3] - ag[3];
     // Blickrichtung: auf das Ziel, sonst Laufrichtung
     const aim = b.aim ? b.aim[ag[0]] : undefined;
     let want = ud.yaw;
     const ya = a.yaw ? a.yaw[ag[0]] : undefined, yb = b.yaw ? b.yaw[ag[0]] : undefined;
-    if (ya != null) { want = -(yb != null ? angLerp(ya, yb, k) : ya); ud.yaw = want; }   // echte Blickrichtung aus dem Simulator
-    else {
+    if (ya != null) {   // echte Blickrichtung aus dem Simulator, weich nachgeführt (kein Zucken am Takt)
+      want = -(yb != null ? angLerp(ya, yb, k) : ya);
+      ud.yaw = Math.abs(Math.atan2(Math.sin(want - ud.yaw), Math.cos(want - ud.yaw))) > 2.6 && !ud.init ? want : angLerp(ud.yaw, want, Math.min(1, dt * 14));
+      ud.init = false;
+    } else {
       if (aim != null && B[aim]) want = Math.atan2(-(B[aim][3] - y), B[aim][2] - x);
       else if (Math.hypot(dx, dy) > 0.15) want = Math.atan2(-dy, dx);
       ud.yaw = angLerp(ud.yaw, want, Math.min(1, dt * 8));
     }
     p.position.set(x, -y, z);
     p.rotation.z = ud.yaw;
-    pos[ag[0]] = { x, y: -y, z, alive, aim: aim == null ? null : aim };
+    pos[ag[0]] = { x, y: -y, z, alive, aim: aim == null ? null : aim, crouch: 1, moving: Math.hypot(dx, dy) > 0.1, gadget: nb[14] };
     const stance = nb[11];
     const crouch = stance === 'prone' ? 0.35 : stance === 'crouch' ? 0.68 : (nb[10] && !Math.hypot(dx, dy) ? 0.72 : 1);
-    ud.pose.scale.set(1, 1, alive ? crouch : 1);
+    ud.pose.scale.set(1, 1, alive ? crouch : 1); pos[ag[0]].crouch = crouch;
     ud.pose.rotation.y = alive ? 0 : -Math.PI / 2;
-    ud.pose.rotation.x = alive ? (nb[12] || 0) * 0.28 : 0;   // Lehnen links/rechts
+    const leanT = alive ? (typeof nb[12] === 'string' ? (nb[12] === 'left' ? -1 : nb[12] === 'right' ? 1 : 0) : (+nb[12] || 0)) : 0;
+    ud.lean += (leanT - ud.lean) * Math.min(1, dt * 9);
+    ud.pose.rotation.x = ud.lean * 0.28;   // Lehnen links/rechts
     ud.pose.position.z = alive ? 0 : 0.3;
     ud.mat.color.set(alive ? TEAM_COL[ud.teamIdx] : 0x3a3f47);
     ud.mat.emissiveIntensity = alive ? 0.18 : 0;
@@ -770,11 +823,41 @@ function render(st) {
         if (dm) dm.visible = vis;
         return { droneView: true };
       }
-      let pitch = look.dragPitch;
-      if (s && s.aim != null && pos[s.aim]) pitch += Math.atan2(pos[s.aim].z - s.z, Math.hypot(pos[s.aim].x - s.x, pos[s.aim].y - s.y));
-      const eye = new THREE.Vector3(p.x, p.y, p.z + (s && s.alive ? EYE : 0.5));
+      const ud = me.userData;
+      let aimPitch = 0;
+      if (s && s.aim != null && pos[s.aim]) aimPitch = Math.atan2(pos[s.aim].z - s.z, Math.hypot(pos[s.aim].x - s.x, pos[s.aim].y - s.y));
+      ud.pitch += (aimPitch - ud.pitch) * Math.min(1, dt * 8);
+      const pitch = ud.pitch + look.dragPitch;
+      const alive = s && s.alive;
+      // Augenhöhe folgt der Haltung, beim Lehnen Kopf seitlich raus und Bild gekippt
+      const eyeH = alive ? EYE * (0.35 + 0.65 * (s.crouch ?? 1)) : 0.5;
+      const lean = alive ? ud.lean : 0;
+      const eye = new THREE.Vector3(p.x + Math.sin(yaw) * lean * 0.38, p.y - Math.cos(yaw) * lean * 0.38, p.z + eyeH - Math.abs(lean) * 0.08);
+      // leichter Schritt-Wippen beim Laufen
+      if (alive && s.moving) { VM.bob += dt * 9; eye.z += Math.sin(VM.bob * 2) * 0.025; }
       camera.position.copy(eye);
       camera.lookAt(eye.x + Math.cos(yaw) * Math.cos(pitch), eye.y + Math.sin(yaw) * Math.cos(pitch), eye.z + Math.sin(pitch));
+      camera.rotateZ(-lean * 0.22);
+      camera.fov = 78; camera.updateProjectionMatrix();
+      renderer.render(scene, camera);
+      if (alive) {
+        // Waffe: Schwenken gegen die Drehung, Rückstoß beim Schießen, gesenkt mit Gadget in der Hand
+        const dYaw = Math.atan2(Math.sin(yaw - (VM.lastYaw ?? yaw)), Math.cos(yaw - (VM.lastYaw ?? yaw))); VM.lastYaw = yaw;
+        VM.sway.x += (Math.max(-0.06, Math.min(0.06, dYaw * 0.9)) - VM.sway.x) * Math.min(1, dt * 10);
+        const firing = s.aim != null && pos[s.aim];
+        VM.kick = firing && Math.floor(now / 90) % 2 === 0 ? 1 : Math.max(0, VM.kick - dt * 12);
+        VM.lower += ((s.gadget ? 1 : 0) - VM.lower) * Math.min(1, dt * 8);
+        const bx = s.moving ? Math.sin(VM.bob) * 0.012 : 0, by = s.moving ? Math.abs(Math.cos(VM.bob)) * 0.012 : 0;
+        VM.root.position.set(VM.base.x + VM.sway.x + bx, VM.base.y + by - VM.lower * 0.25, VM.base.z + VM.kick * 0.035);
+        VM.g.rotation.set(VM.kick * 0.05 - VM.lower * 0.6, VM.sway.x * 2, -lean * 0.15);
+        VM.flash.visible = firing && VM.kick > 0.9;
+        VM.gadget.visible = !!s.gadget && VM.lower > 0.5;
+        VM.gadget.position.set(-0.05, -0.02 + VM.lower * 0.22, -0.3);
+        VM.sleeve.color.set(TEAM_COL[ud.teamIdx]);
+        vmCam.aspect = camera.aspect; vmCam.updateProjectionMatrix();
+        renderer.autoClear = false; renderer.clearDepth(); renderer.render(vmScene, vmCam); renderer.autoClear = true;
+      }
+      return {};
     }
   } else if (mode === 'free') {
     const sp = (free.keys.ShiftLeft || free.keys.ShiftRight ? 14 : 5) * dt;

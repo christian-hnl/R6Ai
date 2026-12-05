@@ -475,6 +475,18 @@ class Viewer {
     const a = fr[i], b = fr[Math.min(i + 1, fr.length - 1)];
     return {a, b, k: b.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t))) : 0};
   }
+  // Verfolgter Spieler tot: zum nächsten lebenden Teamkollegen (am nächsten dran), sonst zum Gegner, der ihn erwischt hat
+  switchAfterDeath(R, fr, t) {
+    const me = fr.agents.find(a => a[0] === this.sel); if (!me) return;
+    const mates = fr.agents.filter(a => a[7] && a[1] === me[1] && a[0] !== me[0])
+      .sort((p, q) => Math.hypot(p[2] - me[2], p[3] - me[3], (p[4] - me[4]) * 3.5) - Math.hypot(q[2] - me[2], q[3] - me[3], (q[4] - me[4]) * 3.5));
+    const kill = R.events.filter(e => e.type === 'kill' && e.victim === me[0] && e.t <= t + 0.5).pop();
+    const killer = kill && fr.agents.find(a => a[0] === kill.by && a[7]);
+    const next = mates[0] || killer; if (!next) return;
+    const from = R.names[me[0]];
+    this.sel = next[0]; this.deadSince = 0;
+    this.switchMsg = {until: performance.now() + 2500, text: `${from} ausgeschaltet${kill ? ' von ' + R.names[kill.by] : ''} · weiter mit ${R.names[next[0]]}`};
+  }
   pickDefault() {
     const alive = this.frameAt(this.clock.t).b.agents.filter(a => a[7]);
     return (alive.find(a => a[8]) || alive[0] || this.F.replay.frames[0].agents[0])[0];
@@ -546,7 +558,10 @@ class Viewer {
     // Verfolgter Spieler tot: nach 2 s zum nächsten lebenden Teamkollegen
     if ((this.mode === 'follow' || this.mode === 'pov') && this.sel != null) {
       const me = b.agents.find(x => x[0] === this.sel);
-      if (me && !me[7]) { if (!this.deadSince) this.deadSince = now; else if (now - this.deadSince > 2000) this.cycle(1, true); }
+      if (me && !me[7]) {
+        if (!this.deadSince) this.deadSince = now;
+        else if (now - this.deadSince > 1200) this.switchAfterDeath(R, b, t);
+      }
     }
     let cut = this.cut;
     if (this.autoCut && (this.mode === 'follow' || this.mode === 'pov') && this.sel != null) {
@@ -579,6 +594,7 @@ class Viewer {
     r['hud-n'].textContent = R.names[this.sel]; r['hud-n'].style.color = TEAM_COL[ti];
     r['hud-s'].textContent = `${ag[1] === 'attack' ? 'Angriff' : 'Verteidigung'} · ${(R.roomById[ag[5]] || {}).name || ''}${ag[7] ? (ag[9] ? ' · ' + ag[9] : '') + (ag[11] && ag[11] !== 'stand' ? ' · ' + ({crouch: 'hockt', prone: 'liegt'}[ag[11]] || ag[11]) : '') + (ag[14] ? ' · hält ' + ag[14] : '') : ' · ausgeschaltet'}`;
     if (this.droneView) r['hud-s'].textContent = 'Drohnenkamera · ' + r['hud-s'].textContent;
+    if (this.switchMsg && performance.now() < this.switchMsg.until) r['hud-s'].textContent = this.switchMsg.text;
     r['hud-hp'].style.width = ag[6] + '%'; r['hud-hp'].style.background = TEAM_COL[ti];
   }
   renderLegend(R) {
