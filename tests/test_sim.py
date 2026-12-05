@@ -202,7 +202,7 @@ def test_chalet_stairs_and_ramps_do_not_cross_walls():
     path = os.path.join(os.path.dirname(__file__), "..", "maps", "chalet_approx.json")
     with open(path, encoding="utf-8") as f:
         boxes = Builder(json.load(f)).build()
-    solids = [x for x in boxes if x["kind"] in ("wall", "soft_wall", "floor")]
+    solids = [x for x in boxes if x["kind"] in ("wall", "soft_wall", "floor", "outside")]
     ramps = [x for x in boxes if x["kind"] in ("stairs", "path") and not x["props"].get("rope")]
     assert len(ramps) >= 12
     for s in ramps:
@@ -218,7 +218,7 @@ def test_chalet_stairs_and_ramps_do_not_cross_walls():
                 for o in solids:
                     (ox, oy, oz), (sx, sy, sz) = o["loc"], o["size"]
                     if abs(x - ox) < sx / 2 and abs(y - oy) < sy / 2:
-                        foot = 0.45 if o["kind"] == "floor" else 0.25
+                        foot = 0.25 if "wall" in o["kind"] else 0.45
                         assert not (oz - sz / 2 < z + 1.7 and oz + sz / 2 > z + foot), (s["name"], o["name"])
 
 
