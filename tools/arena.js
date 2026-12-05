@@ -49,7 +49,7 @@ const fx = new THREE.Group();         // Tracer, Defuser
 scene.add(world, actors, fx);
 
 let mapName = null, boxes = [], center = new THREE.Vector3(), radius = 40, floors = [];
-let F = null, mode = 'overview', players = {};
+let F = null, mode = 'overview', players = {}, lastPos = {}, lastSel = null;
 const ray = new THREE.Raycaster();
 
 // ------------------------------------------------------------------ Map
@@ -779,6 +779,7 @@ function render(st) {
   tracerGeo.setDrawRange(0, n * 2);
   tracerGeo.attributes.position.needsUpdate = tracerGeo.attributes.color.needsUpdate = true;
   updateOverlays(t, pos, ov, sel, cut);
+  lastPos = pos; lastSel = sel;
   // Plant
   if (plant) {
     const r = F.replay.roomById[plant.room];
@@ -887,5 +888,24 @@ function render(st) {
   return {};
 }
 
-return { setReplay, render, setMode };
+// Für die Geräusche: Zuhörer, Spielerpositionen, Drohnen, Wände zwischen Zuhörer und Quelle
+const aRay = new THREE.Raycaster();
+function audio() {
+  const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd);
+  const up = camera.up.clone().applyQuaternion(camera.quaternion);
+  let L = camera.position.clone();
+  if ((mode === 'follow' || mode === 'pov') && lastSel != null && lastPos[lastSel]) { const q = lastPos[lastSel]; L = new THREE.Vector3(q.x, q.y, q.z + 1.6); }
+  else if (mode === 'overview') L = controls.target.clone().add(new THREE.Vector3(0, 0, 6));
+  const occ = mode === 'overview' ? null : (p) => {
+    const to = new THREE.Vector3(p[0], p[1], p[2]), dir = to.clone().sub(L), len = dir.length();
+    if (len < 0.5) return 0;
+    aRay.set(L, dir.normalize()); aRay.far = len - 0.2;
+    const hits = aRay.intersectObjects(boxes.filter(m => m.visible && m.isMesh && m.userData.kind !== 'ground'), false);
+    return Math.min(3, hits.length);
+  };
+  const drones = S && S.live ? S.live.map(d => ({ id: d.id, dead: d.dead, pos: [d.x, -d.y, d.z + 0.1] })) : [];
+  return { listener: { pos: [L.x, L.y, L.z], fwd: [fwd.x, fwd.y, fwd.z], up: [up.x, up.y, up.z] }, pos: lastPos, occlusion: occ, drones };
+}
+
+return { setReplay, render, setMode, audio };
 }

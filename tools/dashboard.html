@@ -125,6 +125,7 @@
   .insp li span:first-child { font: 700 12px var(--cond); font-variant-numeric: tabular-nums; color: var(--fg); }
   .insp .empty2 { grid-column: 1 / -1; color: var(--mute); font-size: 12.5px; }
   @media (max-width: 760px) { .insp { grid-template-columns: 1fr; } .mvleg { margin-left: 0; } }
+  .ctrl input.vol { flex: 0 0 80px; min-width: 60px; }
   .ctrl .sep { width: 1px; height: 20px; background: var(--line2); margin: 0 2px; }
   .hud { position: absolute; left: 12px; top: 10px; pointer-events: none; display: none; }
   .hud b { display: block; font: 800 26px/1 var(--cond); text-transform: uppercase; letter-spacing: .04em; text-shadow: 0 2px 8px #000; }
@@ -357,6 +358,9 @@ const TPL = `
         <span class="sep"></span><span class="modes" data-r="floors"></span><span class="sep"></span>
         <button class="btn on" data-r="xray" title="Spieler durch Wände (X)">X-Ray</button>
         <button class="btn" data-r="fs" title="Vollbild (F)">⛶</button>
+        <span class="sep"></span>
+        <button class="btn" data-r="snd" title="Ton an/aus (M). Alle Geräusche werden im Browser erzeugt.">Ton aus</button>
+        <input type="range" data-r="vol" class="vol" min="0" max="100" value="70" aria-label="Lautstärke" title="Lautstärke">
       </div>
       <div class="ctrl ana" data-r="ana">
         <span class="lbl">Analyse</span>
@@ -413,6 +417,8 @@ class Viewer {
     r.fs.onclick = () => { document.fullscreenElement ? document.exitFullscreen() : r.wrap.requestFullscreen && r.wrap.requestFullscreen(); };
     r.ana.onclick = e => { const o = e.target.dataset && e.target.dataset.o; if (o) this.toggleOv(o); };
     r.insp.onclick = e => { const li = e.target.closest('li[data-t]'); if (li && this.F) { this.clock.t = +li.dataset.t; this.clock.live = false; this.clock.playing = false; } };
+    r.snd.onclick = () => { if (sound) { sound.setOn(!sound.on); activeViewer = this; } syncSound(); };
+    r.vol.oninput = e => { if (sound) { sound.setVolume(+e.target.value / 100); if (!sound.on) sound.setOn(true); } syncSound(); };
     r.radar.onclick = () => { r.radar.classList.toggle('big'); this.geomKey = null; };
     for (const i of [0, 1]) r['roster' + i].onclick = e => { const el = e.target.closest('.pl'); if (el) this.select(+el.dataset.id); };
   }
@@ -464,7 +470,7 @@ class Viewer {
       pov: 'Blick des Bots · <kbd>Ziehen</kbd> umschauen · <kbd>N</kbd>/<kbd>B</kbd> Spieler wechseln',
       free: '<kbd>Klick</kbd> Maus fangen · <kbd>WASD</kbd> laufen · <kbd>Leertaste</kbd>/<kbd>C</kbd> hoch/runter · <kbd>Shift</kbd> schnell · <kbd>Esc</kbd> los',
     }[m];
-    this.r.keys.innerHTML = k + '<br><kbd>1–4</kbd> Ansicht · <kbd>P</kbd> Pause · <kbd>←/→</kbd> ±5 s · <kbd>X</kbd> X-Ray · <kbd>F</kbd> Vollbild<br><kbd>,</kbd>/<kbd>.</kbd> Einzelbild · <kbd>Z</kbd> Zeitlupe · <kbd>K</kbd> Blickkegel · <kbd>T</kbd> Spuren';
+    this.r.keys.innerHTML = k + '<br><kbd>1–4</kbd> Ansicht · <kbd>P</kbd> Pause · <kbd>←/→</kbd> ±5 s · <kbd>X</kbd> X-Ray · <kbd>F</kbd> Vollbild<br><kbd>,</kbd>/<kbd>.</kbd> Einzelbild · <kbd>Z</kbd> Zeitlupe · <kbd>K</kbd> Blickkegel · <kbd>T</kbd> Spuren · <kbd>M</kbd> Ton';
   }
   frameAt(t) {
     const fr = this.F.replay.frames;
@@ -508,6 +514,7 @@ class Viewer {
     else if (e.code === 'KeyN') this.cycle(1);
     else if (e.code === 'KeyB') this.cycle(-1);
     else if (e.code === 'KeyX') this.r.xray.click();
+    else if (e.code === 'KeyM') this.r.snd.click();
     else if (e.code === 'Comma') this.step(-1);
     else if (e.code === 'Period') this.step(1);
     else if (e.code === 'KeyT') this.toggleOv('trails');
@@ -571,6 +578,10 @@ class Viewer {
     const ov = {cones: this.ov.cones, trails: this.ov.trails, perc: this.ov.perc, sound: this.ov.sound, conesSel: false};
     const res = this.arena ? this.arena.render({a, b, k, t, plant, sel: this.sel, xray: this.xray, cut, overlays: ov, droneCam: this.ov.drone}) || {} : {};
     this.droneView = !!res.droneView;
+    if (sound && this.arena && activeViewer === this) {
+      const A = this.arena.audio();
+      sound.update({t, playing: c.playing, speed: c.speed, R, frame: b, roundKey: (F.id ?? F.round) + (this.opts.live ? 'L' : 'R'), ...A});
+    }
     this.renderLegend(R);
     this.renderInsp(R, b, t, tA);
     this.renderHud(R, b, tA);
@@ -772,6 +783,17 @@ class Viewer {
   }
 }
 
+let sound = null;
+function syncSound() {
+  for (const v of viewers) {
+    const onv = !!(sound && sound.on);
+    v.r.snd.textContent = onv ? 'Ton an' : 'Ton aus'; v.r.snd.classList.toggle('on', onv);
+    if (sound) v.r.vol.value = Math.round(sound.volume * 100);
+  }
+}
+window.soundReady = fn => { sound = fn(); syncSound(); };
+// Browser erlauben Ton erst nach einer Nutzeraktion: gespeichertes "Ton an" beim ersten Klick starten
+for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { if (sound && sound.on) sound.setOn(true); }, {once: true});
 window.addEventListener('keydown', e => {
   if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
   (activeViewer || live).key(e);
@@ -956,6 +978,7 @@ window.addEventListener('resize', () => { viewers.forEach(v => v.geomKey = null)
 <script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
   "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 <script type="module">
+import('./sound.js').then(m => window.soundReady(m.createSound)).catch(err => console.warn('Ton nicht verfügbar', err));
 import('./arena.js').then(m => window.arenaReady(m.createArena))
   .catch(err => { console.warn('3D nicht verfügbar', err); window.arenaFail(); });
 </script>
