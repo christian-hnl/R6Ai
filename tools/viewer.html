@@ -76,6 +76,13 @@ function draw() {
     const [x, y] = pos(r.floor, r.x, r.y);
     const w = (r.w || 8) * S, h = (r.d || 8) * S;
     ctx.fillStyle = r.outside ? '#1d2a1f' : '#2a2e36';
+    if (r.poly) {   // echter Raumumriss (L-Formen, Nischen)
+      ctx.beginPath();
+      r.poly.forEach((p, k) => { const [qx, qy] = pos(r.floor, p[0], p[1]); k ? ctx.lineTo(qx, qy) : ctx.moveTo(qx, qy); });
+      ctx.closePath(); ctx.fill(); ctx.strokeStyle = '#4a505c'; ctx.stroke();
+      ctx.fillStyle = '#8a8f98'; ctx.font = '9px system-ui'; ctx.fillText(r.name, x - 14, y);
+      continue;
+    }
     ctx.fillRect(x - w / 2, y - h / 2, w, h);
     if (!r.outside) { ctx.strokeStyle = '#4a505c'; ctx.strokeRect(x - w / 2, y - h / 2, w, h); }
     ctx.fillStyle = '#8a8f98'; ctx.font = '9px system-ui';

@@ -14,9 +14,9 @@ from dataclasses import dataclass, field
 
 # Zeitkosten (Sekunden) zusätzlich zur Laufstrecke
 CROSS_COST = {"door": 0.3, "window": 1.5, "stairs": 1.5, "ladder": 3.0, "hatch": 2.5,
-              "overlook": 1.0, "soft_wall": 3.0, "hard_wall": 0.0}
+              "overlook": 1.0, "soft_wall": 3.0, "hard_wall": 0.0, "open": 0.0}
 # Durch welche Verbindungen man sehen kann (soft_wall erst nach Zerstörung)
-LOS_KINDS = {"door", "window", "stairs", "overlook"}
+LOS_KINDS = {"door", "window", "stairs", "overlook", "open"}
 # Müssen erst geöffnet werden (Sprengladung, Schüsse); Luken sind zu Rundenbeginn geschlossen
 BREAKABLE = {"soft_wall", "hatch"}
 
@@ -32,6 +32,7 @@ class Room:
     spawn: str | None = None
     w: float = 8.0
     d: float = 8.0
+    poly: list | None = None    # echter Umriss, wenn der Raum kein Rechteck ist
 
 
 @dataclass
@@ -40,10 +41,13 @@ class Link:
     b: str
     kind: str
     oneway: bool = False
+    tag: str | None = None      # zweite Verbindung zwischen denselben Räumen (z. B. Tür UND weiche Wand)
     key: tuple = field(init=False)
 
     def __post_init__(self):
         self.key = tuple(sorted((self.a, self.b)))
+        if self.tag:
+            self.key += (str(self.tag),)
 
 
 @dataclass
@@ -67,11 +71,13 @@ class Layout:
         for r in data["rooms"]:
             self.rooms[r["id"]] = Room(r["id"], r.get("name", r["id"]), r.get("floor", 0),
                                        r["x"], r["y"], r.get("outside", False), r.get("spawn"),
-                                       r.get("w", 8.0), r.get("d", 8.0))
+                                       r.get("w", 8.0), r.get("d", 8.0), r.get("poly"))
         self.links: dict[tuple, Link] = {}
         self.adj: dict[str, list[Link]] = {rid: [] for rid in self.rooms}
         for l in data["links"]:
-            link = Link(l["a"], l["b"], l["kind"], l.get("oneway", False))
+            link = Link(l["a"], l["b"], l["kind"], l.get("oneway", False), l.get("tag"))
+            if link.key in self.links:
+                raise ValueError(f"Verbindung doppelt: {link.key} (zweite braucht ein 'tag')")
             self.links[link.key] = link
             self.adj[link.a].append(link)
             self.adj[link.b].append(link)
@@ -133,7 +139,10 @@ class Layout:
         return link.kind in BREAKABLE and link.key in destroyed
 
     def neighbors(self, room: str) -> list[str]:
-        return [self.other(l, room) for l in self.adj[room]]
+        cache = self.__dict__.setdefault("_nb_cache", {})
+        if room not in cache:
+            cache[room] = list(dict.fromkeys(self.other(l, room) for l in self.adj[room]))
+        return cache[room]
 
     # --- Wegfindung -----------------------------------------------------
     def path(self, start: str, goal: str, team: str, destroyed: set, reinforced: set,

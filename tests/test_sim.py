@@ -1,7 +1,9 @@
+import json
 import os
 
 from r6brain import RANKS, Layout, rank_profile
 from r6sim import Match, simulate_round
+from r6sim.geometry import MapGeometry
 
 MAP = os.path.join(os.path.dirname(__file__), "..", "maps", "lagerhaus.json")
 L = Layout.load(MAP)
@@ -161,3 +163,33 @@ def test_agents_never_walk_through_walls():
     assert steps > 1000
     assert crossings <= 1, crossings
     assert outside <= 2, outside
+
+
+def test_chalet_exact_map_matches_plan():
+    """Genaue Map: Öffnungen sitzen dort, wo sie abgelesen wurden; Tür UND weiche Wand
+    zwischen denselben Räumen sind getrennte Verbindungen; Räume überlappen nicht."""
+    from r6sim.blockout import Builder, link_key
+    path = os.path.join(os.path.dirname(__file__), "..", "maps", "chalet_approx.json")
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    b = Builder(data)
+    b.build()
+    assert not b.unrealized
+    for l in data["links"]:
+        p = b.portals.get(link_key(l))
+        if "at" in l and l["kind"] != "hatch":
+            assert p and abs(p["x"] - l["at"][0]) + abs(p["y"] - l["at"][1]) <= 0.6, l
+    ch = Layout(data)
+    door, soft = ch.links[("kitchen", "kitchen_hall")], ch.links[("kitchen", "kitchen_hall", "2")]
+    assert (door.kind, soft.kind) == ("door", "soft_wall") and ch.link("kitchen", "kitchen_hall") is door
+    assert ch.neighbors("kitchen").count("kitchen_hall") == 1
+    # zerstörte zweite Wand öffnet die Sichtlinie, die Tür bleibt unabhängig davon
+    G = MapGeometry.for_layout(ch)
+    ps, pd = b.portals[soft.key], b.portals[door.key]
+    a, c = (ps["x"] - 1.0, ps["y"]), (ps["x"] + 1.0, ps["y"])
+    assert not G.clear(a, "kitchen_hall", c, "kitchen", set())
+    assert G.clear(a, "kitchen_hall", c, "kitchen", {soft.key})
+    assert G.clear((pd["x"] - 1.0, pd["y"]), "kitchen_hall", (pd["x"] + 1.0, pd["y"]), "kitchen", set())
+    # Maßstab: Gebäude rund 29 m x 41 m
+    xs = [r["x"] for r in data["rooms"] if not r.get("outside")]
+    assert max(xs) - min(xs) < 30
