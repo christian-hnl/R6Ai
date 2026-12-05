@@ -347,8 +347,8 @@ def make_handler(trainer: Trainer):
             if path in ("/", "/index.html"):
                 with open(DASHBOARD, "rb") as f:
                     return self._send(200, f.read(), "text/html")
-            if path == "/arena.js":
-                with open(os.path.join(ROOT, "tools", "arena.js"), "rb") as f:
+            if path in ("/arena.js", "/sound.js"):
+                with open(os.path.join(ROOT, "tools", path[1:]), "rb") as f:
                     return self._send(200, f.read(), "text/javascript")
             if path == "/api/state":
                 return self._send(200, json.dumps(trainer.snapshot(), ensure_ascii=False).encode())
