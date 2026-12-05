@@ -190,7 +190,7 @@ class Round:
         if key not in cache:
             pts = list(self._probes(o))
             p = self.G.portals.get(tuple(sorted((room, o))))
-            if p and "x" in p and p.get("kind") in ("door", "window", "soft_wall"):
+            if p and "x" in p and p.get("kind") in ("door", "window", "soft_wall", "open"):
                 r = self.L.rooms[room]
                 dx, dy = p["x"] - r.x, p["y"] - r.y
                 n = math.hypot(dx, dy) or 1.0

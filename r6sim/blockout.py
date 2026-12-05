@@ -8,6 +8,14 @@ aneinanderstoßen, also gibt es keine doppelten oder schwebenden Wände.
 Verbindungen werden als Tür-/Fensteröffnung bzw. zerstörbare Wandfläche in die
 passende Wand gesetzt, Luken und Treppen als Löcher im Boden.
 
+Genaue Maps ("exact": true) können mehr angeben:
+- Raum "poly": Umriss als Punktliste statt Rechteck (L-Formen, Nischen).
+- "voids": massive Blöcke / frei stehende Trennwände (floor, x0, y0, x1, y1).
+- Verbindung "at": [x, y] legt Tür, Fenster, Wandfläche oder Luke genau fest, "w" die Breite.
+- Verbindung "tag": zweite Verbindung zwischen denselben Räumen (z. B. Tür UND weiche Wand).
+- Verbindung "line": [[x, y] unten, [x, y] oben] legt den Treppenlauf fest.
+- Art "open": offener Übergang ohne Wand (ein Flur, der in den nächsten übergeht).
+
 Reines Python. Ergebnis: Liste von Quadern für tools/blender_blockout.py.
 Koordinaten: x rechts, y nach unten wie im Grundriss, z oben, Meter.
 """
@@ -32,6 +40,31 @@ def _cells(r):
     x0, y0 = r["x"] - r["w"] / 2, r["y"] - r["d"] / 2
     x1, y1 = r["x"] + r["w"] / 2, r["y"] + r["d"] / 2
     return range(round(x0 / CELL), round(x1 / CELL)), range(round(y0 / CELL), round(y1 / CELL))
+
+
+def link_key(l):
+    """Schlüssel einer Verbindung: sortiertes Raumpaar, bei einer zweiten Verbindung plus Tag."""
+    k = tuple(sorted((l["a"], l["b"])))
+    return k + (str(l["tag"]),) if l.get("tag") else k
+
+
+def _poly_cells(poly):
+    """Rasterzellen, deren Mittelpunkt im Vieleck liegt."""
+    xs = [p[0] for p in poly]
+    ys = [p[1] for p in poly]
+    out = []
+    n = len(poly)
+    for i in range(math.floor(min(xs) / CELL), math.ceil(max(xs) / CELL)):
+        for j in range(math.floor(min(ys) / CELL), math.ceil(max(ys) / CELL)):
+            x, y = (i + 0.5) * CELL, (j + 0.5) * CELL
+            inside = False
+            for k in range(n):
+                (x1, y1), (x2, y2) = poly[k], poly[(k + 1) % n]
+                if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                    inside = not inside
+            if inside:
+                out.append((i, j))
+    return out
 
 
 def _runs(sorted_ints):
@@ -72,11 +105,22 @@ class Builder:
     def rasterize(self):
         indoor = [r for r in self.data["rooms"] if not r.get("outside")]
         for r in sorted(indoor, key=lambda r: -r["w"] * r["d"]):
-            xs, ys = _cells(r)
             g = self.grid[r["floor"]]
+            if r.get("poly"):
+                for c in _poly_cells(r["poly"]):
+                    g[c] = r["id"]
+                continue
+            xs, ys = _cells(r)
             for i in xs:
                 for j in ys:
                     g[(i, j)] = r["id"]
+        for v in self.data.get("voids", []):
+            g = self.grid[v["floor"]]
+            for i in range(round(v["x0"] / CELL), round(v["x1"] / CELL)):
+                for j in range(round(v["y0"] / CELL), round(v["y1"] / CELL)):
+                    g.pop((i, j), None)
+        if self.data.get("exact"):
+            return
         # kleine Lücken (Ablesefehler) schließen
         for g in self.grid.values():
             for _ in range(3):
@@ -117,10 +161,10 @@ class Builder:
         for l in self.links:
             a, b = self.rooms[l["a"]], self.rooms[l["b"]]
             if l["kind"] == "hatch":
-                self._hatch(a, b, holes)
+                self._hatch(a, b, holes, l.get("at"))
             elif l["kind"] in ("stairs", "ladder") and not a.get("outside") and not b.get("outside") \
                     and a["floor"] != b["floor"]:
-                self._stairs(a, b, holes)
+                self._stairs(a, b, holes, l.get("line"))
             elif l["kind"] == "overlook":
                 self._overlook(a, b, holes)
         for floor in sorted(self.grid):
@@ -138,84 +182,102 @@ class Builder:
                          self.z(r["id"]), r["w"], r["d"], room=r["id"], room_name=r.get("name", r["id"]))
         return self.boxes
 
+    @staticmethod
+    def _run_pt(key, s, e, at):
+        """Abstand eines Punkts zum Wandlauf und seine Lage entlang des Laufs."""
+        pos, lo, hi = key[1] * CELL, s * CELL, e * CELL
+        along, across = (at[1], at[0]) if key[0] == "v" else (at[0], at[1])
+        c = min(max(along, lo), hi)
+        return math.hypot(along - c, across - pos), c
+
     def _walls(self, floor):
         coll = FLOOR_NAMES.get(floor, str(floor))
         z0 = floor * FLOOR_H
         runs = self.boundaries(floor)
-        # Öffnungen zuordnen
-        openings = {}   # (key, run_index) -> (kind, link)
+        g = self.grid[floor]
+        openings = defaultdict(list)   # (key, run_index) -> [(Mitte oder None, Breite, kind, link)]
+        open_pairs = set()
         for l in self.links:
             a, b = self.rooms[l["a"]], self.rooms[l["b"]]
-            if l["kind"] not in ("door", "window", "soft_wall", "stairs"):
+            if l["kind"] not in ("door", "window", "soft_wall", "stairs", "open"):
                 continue
             ins, out = (a, b) if not a.get("outside") else (b, a)
             if ins.get("outside") or ins["floor"] != floor:
                 continue
-            if not out.get("outside") and out["floor"] == floor:
-                if l["kind"] == "stairs":
+            at = l.get("at")
+            inner = not out.get("outside") and out["floor"] == floor
+            if not inner and not out.get("outside"):
+                continue
+            if inner and l["kind"] == "stairs":
+                continue
+            kind = l["kind"] if inner or l["kind"] != "stairs" else "door"
+            width = l.get("w") or {"door": DOOR_W, "window": WIN_W, "soft_wall": SOFT_W, "open": 2.0}[kind]
+            pair = tuple(sorted((ins["id"], out["id"])))
+            best = None
+            for key, rs in runs.items():
+                if inner and (key[2], key[3]) != pair:
                     continue
-                pair = tuple(sorted((ins["id"], out["id"])))
-                best = None
-                for key, rs in runs.items():
-                    if (key[2], key[3]) == pair:
-                        for k, (s, e) in enumerate(rs):
-                            if best is None or e - s > best[2]:
-                                best = (key, k, e - s)
-                if best and best[2] * CELL >= 1.0:
-                    openings[(best[0], best[1])] = (l["kind"], l)
-                else:
-                    self.unrealized.append((l["a"], l["b"], l["kind"]))
-            elif out.get("outside") or out["floor"] != floor:
-                if not out.get("outside"):
+                if not inner and (key[2] != ins["id"] or key[3] is not None):
                     continue
-                # Außenwand-Lauf, der dem Außenbereich am nächsten liegt
-                best = None
-                for key, rs in runs.items():
-                    if key[2] != ins["id"] or key[3] is not None:
-                        continue
-                    for k, (s, e) in enumerate(rs):
-                        if (e - s) * CELL < 2.0 or (key, k) in openings:
+                for k, (s, e) in enumerate(rs):
+                    length = (e - s) * CELL
+                    if at:
+                        d, c = self._run_pt(key, s, e, at)
+                        score = d + (5.0 if length < min(width, 1.0) else 0.0)
+                    elif inner:
+                        if length < 1.0:
+                            continue
+                        score, c = -length, None
+                    else:
+                        if length < 2.0 or openings.get((key, k)):
                             continue
                         mid = (s + e) / 2 * CELL
                         px, py = (key[1] * CELL, mid) if key[0] == "v" else (mid, key[1] * CELL)
-                        d = math.hypot(px - out["x"], py - out["y"])
-                        if best is None or d < best[2]:
-                            best = (key, k, d, px, py)
-                if best:
-                    kind = "door" if l["kind"] in ("door", "stairs") else l["kind"]
-                    openings[(best[0], best[1])] = (kind, l)
-                    self._path(ins, out, best[3], best[4], best[0][0])
+                        score, c = math.hypot(px - out["x"], py - out["y"]), None
+                    if best is None or score < best[0]:
+                        best = (score, key, k, c)
+            if best is None or (at and best[0] > 3.0):
+                self.unrealized.append((l["a"], l["b"], l["kind"]))
+                continue
+            _, key, k, c = best
+            s, e = runs[key][k]
+            lo, hi = s * CELL, e * CELL
+            w = min(width, hi - lo - 0.2)
+            c = (lo + hi) / 2 if c is None else min(max(c, lo + w / 2 + 0.1), hi - w / 2 - 0.1)
+            pos = key[1] * CELL
+            px, py = (pos, c) if key[0] == "v" else (c, pos)
+            self.portals[link_key(l)] = {"x": px, "y": py, "floor": floor, "kind": kind, "orient": key[0]}
+            if kind == "open":
+                open_pairs.add(pair)
+                continue
+            openings[(key, k)].append((c, w, kind, l))
+            if not inner:
+                # nach außen zeigt die Seite, auf der keine Raumzelle liegt
+                if key[0] == "v":
+                    sign = -1 if g.get((key[1], math.floor(c / CELL))) == ins["id"] else 1
                 else:
-                    self.unrealized.append((l["a"], l["b"], l["kind"]))
+                    sign = -1 if g.get((math.floor(c / CELL), key[1])) == ins["id"] else 1
+                self._path(ins, out, px, py, key[0], sign)
         for key, rs in runs.items():
             orient, line, ra, rb = key
+            if rb is not None and (ra, rb) in open_pairs:
+                continue   # offener Übergang: keine Wand zwischen diesen Räumen
             for k, (s, e) in enumerate(rs):
-                lo, hi = s * CELL, e * CELL
-                pos = line * CELL
-                op = openings.get((key, k))
-                if op:
-                    c = (lo + hi) / 2
-                    px, py = (pos, c) if orient == "v" else (c, pos)
-                    l = op[1]
-                    self.portals[tuple(sorted((l["a"], l["b"])))] = {
-                        "x": px, "y": py, "floor": floor, "kind": op[0], "orient": orient}
                 name = f"wall_{ra}_{rb or 'aussen'}_{len(self.boxes)}"
                 props = {"rooms": f"{ra}|{rb or 'aussen'}"}
-                if op:
-                    props["link_kind"] = op[0]
-                    props["link"] = "|".join(sorted((op[1]["a"], op[1]["b"])))
-                self._wall(orient, pos, lo, hi, z0, coll, name, op[0] if op else None, props)
+                self._wall(orient, line * CELL, s * CELL, e * CELL, z0, coll, name,
+                           sorted(openings.get((key, k), []), key=lambda o: o[0]), props)
 
-    def _wall(self, orient, pos, lo, hi, z0, coll, name, kind, props):
+    def _wall(self, orient, pos, lo, hi, z0, coll, name, ops, props):
         top = z0 + WALL_H
-        def seg(a, b, za, zb, k="wall", extra=None):
+        fl = round(z0 / FLOOR_H)
+
+        def seg(a, b, za, zb, k="wall", extra=None, lk=None):
             if b - a < 0.05 or zb - za < 0.05:
                 return
             p = dict(props, **(extra or {}))
             if za <= z0 + 1e-6 and zb >= top - 1e-6:
                 rooms = props.get("rooms", "")
-                lk = tuple(sorted(rooms.split("|"))) if k == "soft_wall" else None
-                fl = round(z0 / FLOOR_H)
                 if orient == "v":
                     self.segs[fl].append((pos, a, pos, b, k, lk, rooms))
                 else:
@@ -226,42 +288,43 @@ class Builder:
             else:
                 self.box(f"{name}_{len(self.boxes)}", "Destructible" if k == "soft_wall" else coll, k,
                          (a + b) / 2, pos, za, zb, b - a, WALL_T, **p)
-        if kind is None:
-            seg(lo, hi, z0, top)
-            return
-        c = (lo + hi) / 2
-        w = {"door": DOOR_W, "window": WIN_W, "soft_wall": SOFT_W}[kind]
-        w = min(w, hi - lo - 0.2)
-        a, b = c - w / 2, c + w / 2
-        seg(lo, a, z0, top)
-        seg(b, hi, z0, top)
-        if kind in ("door", "window"):
-            # Marker für die Öffnung selbst (keine Wand): hier sitzen Barrikaden
-            za, zb = (z0, z0 + DOOR_H) if kind == "door" else (z0 + WIN_SILL, z0 + WIN_TOP)
-            sx, sy = (WALL_T, b - a) if orient == "v" else (b - a, WALL_T)
-            cx, cy = (pos, c) if orient == "v" else (c, pos)
-            self.box(f"opening_{name}_{len(self.boxes)}", "Öffnungen", "opening", cx, cy, za, zb, sx, sy, **props)
-        if kind == "door":
-            seg(a, b, z0 + DOOR_H, top)
-        elif kind == "window":
-            seg(a, b, z0, z0 + WIN_SILL)
-            seg(a, b, z0 + WIN_TOP, top)
-        else:
-            seg(a, b, z0, top, "soft_wall", {"destructible": True})
 
-    def _path(self, ins, out, px, py, orient):
+        cur = lo
+        for c, w, kind, l in ops:
+            a, b = max(c - w / 2, cur), min(c + w / 2, hi)
+            if b - a < 0.3:
+                continue
+            key = link_key(l)
+            lp = {"link_kind": kind, "link": "|".join(key)}
+            seg(cur, a, z0, top)
+            if kind in ("door", "window"):
+                # Marker für die Öffnung selbst (keine Wand): hier sitzen Barrikaden
+                za, zb = (z0, z0 + DOOR_H) if kind == "door" else (z0 + WIN_SILL, z0 + WIN_TOP)
+                sx, sy = (WALL_T, b - a) if orient == "v" else (b - a, WALL_T)
+                cx, cy = (pos, (a + b) / 2) if orient == "v" else ((a + b) / 2, pos)
+                self.box(f"opening_{name}_{len(self.boxes)}", "Öffnungen", "opening", cx, cy, za, zb, sx, sy,
+                         **dict(props, **lp))
+            if kind == "door":
+                seg(a, b, z0 + DOOR_H, top, extra=lp)
+            elif kind == "window":
+                seg(a, b, z0, z0 + WIN_SILL, extra=lp)
+                seg(a, b, z0 + WIN_TOP, top, extra=lp)
+            else:
+                seg(a, b, z0, top, "soft_wall", dict(lp, destructible=True), lk=key)
+            cur = b
+        seg(cur, hi, z0, top)
+
+    def _path(self, ins, out, px, py, orient, sign):
         """Weg vom Außenbereich zur Öffnung; bei Höhenunterschied eine Rampe."""
         dz = self.z(out["id"]) - self.z(ins["id"])
         length = max(3.0, abs(dz) * 1.8)
         if orient == "v":
-            sign = 1 if out["x"] > px else -1
             cx, cy, rot = px + sign * length / 2, py, 0.0
         else:
-            sign = 1 if out["y"] > py else -1
             cx, cy, rot = px, py + sign * length / 2, math.pi / 2
         z = self.z(ins["id"]) + dz / 2
         tilt = -math.atan2(dz, length) * sign
-        self.box(f"path_{ins['id']}_{out['id']}", "Außen", "path", cx, cy, z - 0.1, z + 0.1,
+        self.box(f"path_{ins['id']}_{out['id']}_{len(self.boxes)}", "Außen", "path", cx, cy, z - 0.1, z + 0.1,
                  math.hypot(length, dz), 1.8, rot=rot, tilt=tilt, link=f"{ins['id']}|{out['id']}")
 
     def _cells_of(self, rid):
@@ -276,8 +339,8 @@ class Builder:
         ys = [c[1] for c in src]
         return (sum(xs) / len(xs) + 0.5) * CELL, (sum(ys) / len(ys) + 0.5) * CELL
 
-    def _hatch(self, upper, lower, holes):
-        cx, cy = self._overlap(upper, lower)
+    def _hatch(self, upper, lower, holes, at=None):
+        cx, cy = at or self._overlap(upper, lower)
         n = int(HATCH / CELL)
         i0, j0 = int(cx / CELL) - n // 2, int(cy / CELL) - n // 2
         cells = {(i0 + di, j0 + dj) for di in range(n) for dj in range(n)}
@@ -320,9 +383,9 @@ class Builder:
         (i0, j0), (i1, j1) = best[1], best[2]
         return ((i0 + 0.5) * CELL, (j0 + 0.5) * CELL), ((i1 + 0.5) * CELL, (j1 + 0.5) * CELL)
 
-    def _stairs(self, a, b, holes):
+    def _stairs(self, a, b, holes, line=None):
         lo, hi = (a, b) if a["floor"] < b["floor"] else (b, a)
-        line = self._stair_line(lo, hi)
+        line = (tuple(line[0]), tuple(line[1])) if line else self._stair_line(lo, hi)
         if line:
             return self._stairs_on(lo, hi, line, holes)
         cl = self._cells_of(lo["id"])

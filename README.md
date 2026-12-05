@@ -111,7 +111,7 @@ gelernten Plan gegen die ungelernte Standardwahl mit gleichen Seeds. Der Lernsta
 
 ## Nächste Schritte
 
-1. Weitere Maps als Layout-Graph ergänzen. `maps/chalet_approx.json` ist ein **ungefährer** Chalet-Graph nur fürs private Training (nicht ins Produkt). `tools/blender_blockout.py` baut aus jeder Map-JSON einen Graubox-Blockout in Blender (zerstörbare Wände in eigener Collection).
+1. Weitere Maps als Layout-Graph ergänzen. `maps/chalet_approx.json` ist ein Chalet-Nachbau nur fürs private Training (nicht ins Produkt): Wände, Türen, Fenster, weiche Wände, Luken und Treppen sind einzeln von Grundriss-Bildern abgelesen (`tools/chalet_from_plans.py`, 0,05 m/px, Raster 0,5 m); geschätzt sind noch einige Raumnamen und die Zuordnung der Spawns. Genaue Maps nutzen `"exact": true` mit Raumumriss (`poly`), festen Positionen (`at`), mehreren Verbindungen pro Raumpaar (`tag`) und offenen Übergängen (`open`), siehe `r6sim/blockout.py`. `tools/blender_blockout.py` baut aus jeder Map-JSON einen Graubox-Blockout in Blender (zerstörbare Wände in eigener Collection).
 2. Replay-Import aus eigenen Matches (siehe `docs/DATEN.md`).
 3. Imitation Learning: Rotations- und Positionsentscheidungen aus Replays lernen.
 4. Menschlichkeits-Test: Klassifikator soll Bot- und Menschen-Runden nicht unterscheiden können.
