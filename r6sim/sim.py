@@ -747,6 +747,12 @@ class Round:
                 a.x, a.y = self.G.nearest_cell(nxt, (a.x, a.y))
             a.route_key = None
             a.busy_until = self.t + CROSS_COST.get(link.kind, 0.3) * 0.6
+            if self.L.rappel(link):
+                # Abseilen: dauert und ist zu hören (Seil, Fenster)
+                a.busy_until += 3.5
+                for e in self.enemies(a):
+                    if e.room in self.L.hops(nxt, 1):
+                        e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
             if a.team == "attack" and link.key in self.wires:
                 # Stacheldraht: bremst und macht Lärm
                 a.busy_until += 1.5
