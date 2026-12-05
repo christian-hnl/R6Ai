@@ -162,6 +162,8 @@ class Layout:
                 continue
             for link in self.adj[room]:
                 nxt = self.other(link, room)
+                if link.oneway and room != link.a:
+                    continue   # Einbahn (Luke von oben, Abseilen): auch mit Sprengladung nicht rückwärts
                 if not self.passable(link, room, destroyed, team):
                     breachable = (can_breach and link.kind in BREAKABLE
                                   and link.key not in reinforced)

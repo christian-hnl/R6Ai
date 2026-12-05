@@ -50,12 +50,53 @@ class MapGeometry:
         for floor, g in b.grid.items():
             for (i, j), rid in g.items():
                 self.cells.setdefault(rid, []).append(((i + 0.5) * CELL, (j + 0.5) * CELL))
+        self._outdoor_cells(b)
         self._inner: dict[str, list] = {}
         for rid, cs in self.cells.items():
             s = set(cs)
             inner = [c for c in cs if all((c[0] + dx, c[1] + dy) in s
                                           for dx, dy in ((CELL, 0), (-CELL, 0), (0, CELL), (0, -CELL)))]
             self._inner[rid] = inner or cs
+
+    def _outdoor_cells(self, b):
+        """Außenbereiche haben keine Zellen im Grundriss. Ohne Zellen liefen Bots draußen geradeaus
+        zum nächsten Punkt, also auch quer durchs Haus. Darum: begehbar ist das Rechteck des
+        Außenbereichs ohne die Zellen der Innenräume derselben Etage; die Außenwände zählen als
+        Wände des Außenbereichs (Laufwege und Sicht)."""
+        outs = [r for r in self.rooms.values() if r.get("outside")]
+        if not outs:
+            return
+        segs_by_floor: dict[int, list] = {}
+        for floor, segs in b.segs.items():
+            segs_by_floor[floor] = [sg for sg in segs if "aussen" in sg[6].split("|")]
+        for r in outs:
+            fl = r["floor"]
+            taken = b.grid.get(fl, {})
+            i0, i1 = math.floor((r["x"] - r["w"] / 2) / CELL), math.ceil((r["x"] + r["w"] / 2) / CELL)
+            j0, j1 = math.floor((r["y"] - r["d"] / 2) / CELL), math.ceil((r["y"] + r["d"] / 2) / CELL)
+            cells = {(i, j) for i in range(i0, i1) for j in range(j0, j1) if (i, j) not in taken}
+            # Durchgänge nach außen müssen erreichbar sein, auch wenn das Rechteck knapp davor endet
+            for key, p in self.portals.items():
+                if r["id"] not in key[:2] or p.get("floor") != fl or p["kind"] not in ("door", "window", "soft_wall", "open"):
+                    continue
+                pi, pj = math.floor(p["x"] / CELL), math.floor(p["y"] / CELL)
+                for di in (-1, 0):
+                    for dj in (-1, 0):
+                        c = (pi + di if p["orient"] == "v" else pi, pj + dj if p["orient"] == "h" else pj)
+                        if c not in taken:
+                            # Streifen vom Durchgang bis ins Rechteck
+                            ci, cj = c
+                            while (ci, cj) not in cells and i0 - 40 < ci < i1 + 40 and j0 - 40 < cj < j1 + 40:
+                                if (ci, cj) in taken:
+                                    break
+                                cells.add((ci, cj))
+                                ci += (1 if ci < i0 else -1 if ci >= i1 else 0)
+                                cj += (1 if cj < j0 else -1 if cj >= j1 else 0)
+                                if i0 <= ci < i1 and j0 <= cj < j1:
+                                    break
+            if cells:
+                self.cells[r["id"]] = [((i + 0.5) * CELL, (j + 0.5) * CELL) for i, j in sorted(cells)]
+            self.room_segs[r["id"]] = list(segs_by_floor.get(fl, []))
 
     @classmethod
     def for_layout(cls, layout) -> "MapGeometry":
