@@ -641,7 +641,7 @@ class Viewer {
     if (this.logKey !== key) { this.log = this.buildLog(R, this.sel); this.logKey = key; }
     const ag = fr.agents.find(a => a[0] === this.sel); if (!ag) return;
     const ti = ag[1] === 'attack' ? tA : 1 - tA, P = (R.personalities || {})[this.sel];
-    const MV = {sprint: 'Sprint', run: 'Rennen', walk: 'Gehen', careful: 'Vorsichtig', sneak: 'Schleichen', hold: 'Steht'};
+    const MV = {sprint: 'Sprint', run: 'Rennen', walk: 'Gehen', careful: 'Vorsichtig', sneak: 'Schleichen', hold: 'Hält Position'};
     const tags = ag[7] ? [MV[ag[13]] || ag[13], {stand: 'Stehend', crouch: 'Hockend', prone: 'Liegend'}[ag[11]] || ag[11],
       ag[12] ? 'Lehnt ' + (ag[12] < 0 || ag[12] === 'left' ? 'links' : 'rechts') : '', ag[14] ? 'Hält ' + ag[14] : '', ag[10] ? 'Deckung' : '', ag[6] + ' HP',
       (fr.aim && fr.aim[this.sel] != null) ? 'Zielt auf ' + R.names[fr.aim[this.sel]] : ''].filter(Boolean) : ['Ausgeschaltet'];

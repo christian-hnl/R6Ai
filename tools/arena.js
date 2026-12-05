@@ -161,12 +161,11 @@ const VM = (() => {
   const box = (w, h, d, m, x, y, z) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); return o; };
   const gun = new THREE.Group();
   gun.add(box(0.07, 0.09, 0.42, metal, 0, 0, 0));                 // Gehäuse
-  gun.add(box(0.06, 0.07, 0.26, dark, 0, -0.005, -0.33));          // Handschutz
   const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.22, 10), metal);
   barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.01, -0.56); gun.add(barrel);
-  gun.add(box(0.05, 0.13, 0.06, dark, 0, -0.1, -0.08));           // Magazin
+  const stock = box(0.06, 0.08, 0.2, dark, 0, -0.01, 0.3), mag = box(0.05, 0.13, 0.06, dark, 0, -0.1, -0.08), guard = box(0.06, 0.07, 0.26, dark, 0, -0.005, -0.33);
+  gun.add(guard, mag, stock);                                      // Handschutz, Magazin, Schaft
   gun.add(box(0.045, 0.11, 0.05, dark, 0, -0.08, 0.1));           // Griff
-  gun.add(box(0.06, 0.08, 0.2, dark, 0, -0.01, 0.3));             // Schaft
   gun.add(box(0.04, 0.05, 0.1, dark, 0, 0.07, -0.02));            // Visier
   const lens = box(0.03, 0.03, 0.005, new THREE.MeshBasicMaterial({ color: 0xff3b4f }), 0, 0.075, -0.07); gun.add(lens);
   const flash = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.9 }));
@@ -179,7 +178,7 @@ const VM = (() => {
   // Gadget in der Hand (Drohne, Granate, Ladung ...)
   const gadget = box(0.12, 0.08, 0.12, new THREE.MeshStandardMaterial({ color: 0x4a5260, roughness: 0.6 }), -0.05, -0.02, -0.3);
   const root = new THREE.Group(); root.add(g, gadget); root.scale.setScalar(0.85); root.rotation.y = 0.04; vmScene.add(root);
-  return { root, g, flash, sleeve, gadget, base: new THREE.Vector3(0.2, -0.2, -0.62), sway: new THREE.Vector2(), kick: 0, lower: 0, bob: 0 };
+  return { root, g, flash, sleeve, gadget, barrel, stock, mag, guard, weapon: '', base: new THREE.Vector3(0.2, -0.2, -0.62), sway: new THREE.Vector2(), kick: 0, lower: 0, bob: 0 };
 })();
 
 function roomPos(id) {
@@ -854,6 +853,16 @@ function render(st) {
         VM.gadget.visible = !!s.gadget && VM.lower > 0.5;
         VM.gadget.position.set(-0.05, -0.02 + VM.lower * 0.22, -0.3);
         VM.sleeve.color.set(TEAM_COL[ud.teamIdx]);
+        const wp = ((F.replay.loadouts || {})[sel] || {}).weapon || 'assault_rifle';
+        if (wp !== VM.weapon) {   // Form je Waffe: Sturmgewehr, MP (kurz, langes Magazin), Schrotflinte (langer Lauf, kein Magazin)
+          VM.weapon = wp;
+          const W = { assault_rifle: [1, 1, 1, 1], smg: [0.6, 0.55, 1.5, 0.7], shotgun: [1.35, 1.1, 0.01, 1.3] }[wp] || [1, 1, 1, 1];
+          VM.barrel.scale.y = W[0]; VM.barrel.position.z = -0.45 - 0.11 * W[0];
+          VM.stock.scale.z = W[1]; VM.mag.scale.y = W[2]; VM.mag.visible = W[2] > 0.1;
+          VM.guard.scale.z = W[3]; VM.guard.position.z = -0.2 - 0.13 * W[3];
+          VM.barrel.scale.x = VM.barrel.scale.z = wp === 'shotgun' ? 1.6 : 1;
+          VM.flash.position.z = VM.barrel.position.z - 0.11 * W[0] - 0.03;
+        }
         vmCam.aspect = camera.aspect; vmCam.updateProjectionMatrix();
         renderer.autoClear = false; renderer.clearDepth(); renderer.render(vmScene, vmCam); renderer.autoClear = true;
       }
