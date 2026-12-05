@@ -84,10 +84,11 @@ def hatch(upper, lower, at):
 # ====================================================================== Außen
 # Welche Seite welcher Spawn ist, ist geschätzt: Einfahrt mit Autos im Westen (Front Yard),
 # Feuerstellen mit Bänken im Osten (Campfire), Schneemobil-Tor im Süden (Lakeside).
-room("front_yard", "Front Yard", 0, (300, 60, 790, 455), True, "attack", guess=True)
+# endet vor der Garageneinfahrt: die Rampe zum Garagentor (Kellerhöhe) liegt frei, nicht unter dem Boden
+room("front_yard", "Front Yard", 0, (300, 60, 720, 455), True, "attack", guess=True)
 room("cliffside", "Cliffside", 0, (250, 470, 540, 870), True, "attack", guess=True)
 room("lakeside", "Lakeside", -1, (550, 870, 1130, 960), True, "attack", guess=True)
-room("campfire", "Campfire", 0, (1210, 100, 1500, 860), True, "attack", guess=True)
+room("campfire", "Campfire", 0, (1200, 100, 1500, 860), True, "attack", guess=True)
 room("patio", "Terrasse", 0, (1000, 540, 1130, 860), True)
 room("ext_stairs", "Außentreppe zum Keller", -1, (1120, 310, 1200, 470), True)
 room("office_balcony", "Office Balcony", 1, (1000, 540, 1075, 615), True, guess=True)
@@ -170,7 +171,7 @@ link("b_garage", "b_hall", "door", at=(948, 280), w=1.6)
 link("b_hall", "b_east_hall", "open", at=(990, 435))
 link("b_east_hall", "ext_stairs", "door", at=(1110, 435), w=1.2)
 # Außentreppe: vom Garten hinunter zur Kellertür (im Bild als Holztreppe zu sehen)
-link("ext_stairs", "campfire", "stairs", line=[pt((1150, 450)), pt((1215, 330))])
+link("ext_stairs", "campfire", "stairs", line=[pt((1150, 450)), pt((1190, 330))])
 link("b_hall", "wine_cellar", "soft_wall", at=(955, 460), w=3.0)
 link("b_east_hall", "wine_cellar", "door", at=(1026, 460), w=1.3)
 link("b_east_hall", "wine_cellar", "soft_wall", at=(1060, 573), w=3.0, tag="2")
