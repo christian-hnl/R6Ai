@@ -628,7 +628,7 @@ class Brain:
         # Eigene Ideen: Spawnpeek oder ein ungewöhnlicher Winkel
         # Spawnpeek / Off-Angle sind Ausnahmen, nicht Standard: ~1 Spieler pro Team alle paar Runden
         if self.rng.random() < self.pers.creativity * 0.18 * (0.3 + self.skill):
-            peek = [n for n in self.spawn_near if not self.L.rooms[n].outside]
+            peek = [n for n in sorted(self.spawn_near) if not self.L.rooms[n].outside]
             if peek and self.rng.random() < 0.5:
                 self.idea = "Spawnpeek"
                 self.idea_goal = min(peek, key=lambda r: self.L.dist(r, self.home))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import zlib
 import random
 from dataclasses import dataclass, field
 
@@ -78,6 +79,10 @@ class Agent:
     next_micro: float = 0.0
     kills: int = 0
     hs_kills: int = 0
+    look_pt: tuple | None = None     # Umschauen beim Laufen: Punkt, den man gerade checkt
+    look_until: float = -1.0
+    next_look: float = 0.0
+    look_room: str | None = None
     yaw: float = 0.0            # Blickrichtung (Radiant, atan2(dy, dx) im Grundriss)
 
 
@@ -192,7 +197,9 @@ class Round:
     def _probes(self, room: str):
         cache = self.__dict__.setdefault("_probe_cache", {})
         if room not in cache:
-            prng = random.Random(hash(room) & 0xFFFF)
+            # fester Seed aus dem Namen (hash() ist pro Python-Prozess zufällig: sonst wäre eine
+            # Runde mit gleichem Seed in einem anderen Prozess, z. B. im Dashboard, eine andere)
+            prng = random.Random(zlib.crc32(room.encode()) & 0xFFFF)
             cache[room] = [self.G.spot(room, prng) for _ in range(4)]
         return cache[room]
 
@@ -286,7 +293,7 @@ class Round:
                 self._hole("murder", key, by)
         for key in sorted(self.L.drone_holes):
             self._hole("drone", key)
-        prep = ({"t": 0, "type": "prep", "wires": [list(k) for k in self.wires],
+        prep = ({"t": 0, "type": "prep", "wires": [list(k) for k in sorted(self.wires)],
                             "barricades": [list(k) for k in self.barricades],
                             "holes": [list(k) for k in destroy],
                             "shields": {d.id: d.shield_room for d in defs if d.shield_room}})
@@ -305,7 +312,7 @@ class Round:
             a.arrive_at = a.busy_until = self.rng.uniform(6, 12)
         self.rng.choice(atks).has_defuser = True
         self.events.append({"t": 0, "type": "setup", "site": self.site["name"],
-                            "intel": [i.id for i in intel], "reinforced": [list(k) for k in self.reinforced]})
+                            "intel": [i.id for i in intel], "reinforced": [list(k) for k in sorted(self.reinforced)]})
         self.events.append(prep)
         self.events.sort(key=lambda e: e["type"] == "hole")   # setup und prep bleiben vorn
 
@@ -496,6 +503,9 @@ class Round:
             # Blick in Laufrichtung, aber nur bei echtem Laufen: das Zappeln beim Stehen (_jitter)
             # ließ den Blick sonst ständig in zufällige Richtungen drehen
             tx, ty = a.x + (a.x - px), a.y + (a.y - py)
+            look = self._look_around(a, math.atan2(a.y - py, a.x - px))
+            if look:
+                tx, ty = look
         if tx is not None and (abs(tx - a.x) > 1e-6 or abs(ty - a.y) > 1e-6):
             want = math.atan2(ty - a.y, tx - a.x)
             diff = (want - a.yaw + math.pi) % (2 * math.pi) - math.pi
@@ -713,7 +723,7 @@ class Round:
                 a.wp_switch = 3
                 a.stair = ((pts[0][0], pts[0][1], a.floor), (pts[1][0], pts[1][1], self.L.rooms[nxt].floor))
             else:
-                a.wp = pts + [self.G.spot(nxt, self.rng)]
+                a.wp = self._approach(a, nxt, link, pts[0]) + pts + [self._entry_spot(a, nxt, pts[0])]
                 a.wp_switch = 2
                 a.stair = None
             a.wp_room = nxt
@@ -767,6 +777,85 @@ class Round:
             a.stair = None
         if not a.wp:
             a.wp_room = None
+
+    def _look_around(self, a: Agent, heading: float):
+        """Umschauen beim Laufen: Türen, Fenster und Treppen des Raums kurz checken, besonders
+        direkt nach dem Betreten (Ecken clearen). Gute Spieler öfter und gezielter, nur aus der
+        Geometrie, nie aus dem Wissen, wo ein Gegner wirklich ist."""
+        skill = getattr(a.brain, "skill", 0.5)
+        if a.look_pt is not None and self.t < a.look_until:
+            return a.look_pt
+        a.look_pt = None
+        entered = a.look_room != a.room
+        if not entered and self.t < a.next_look:
+            return None
+        a.look_room = a.room
+        a.next_look = self.t + self.rng.uniform(1.0, 3.0) * (1.3 - 0.6 * skill)
+        if self.rng.random() >= (0.55 + 0.4 * skill if entered else 0.25 + 0.5 * skill):
+            return None
+        heading_to = a.wp[0] if a.wp else None
+        cands = []
+        for n in self.L.neighbors(a.room):
+            link = self.L.link(a.room, n)
+            if not link or link.kind not in ("door", "window", "stairs", "open", "overlook"):
+                continue
+            q = self.G.waypoints(a.room, n)[0]
+            d = math.hypot(q[0] - a.x, q[1] - a.y)
+            if d < 1.0 or d > 15.0 or (heading_to and math.dist(q, heading_to) < 1.0):
+                continue
+            off = abs((math.atan2(q[1] - a.y, q[0] - a.x) - heading + math.pi) % (2 * math.pi) - math.pi)
+            if off > 2.2 and self.rng.random() > 0.15:
+                continue            # über die Schulter nach hinten schauen nur selten
+            cands.append(q)
+        if not cands:
+            return None
+        a.look_pt = self.rng.choice(cands)
+        a.look_until = self.t + self.rng.uniform(0.5, 1.1)
+        return a.look_pt
+
+    def _door_normal(self, a: Agent, door) -> tuple | None:
+        """Einheitsvektor von der Tür in den aktuellen Raum hinein (senkrecht zur Wand)."""
+        p = self.G.portals.get(tuple(sorted((a.room, a.wp_room or ""))))
+        orient = p.get("orient") if p else None
+        if orient is None:
+            dx, dy = a.x - door[0], a.y - door[1]
+            n = math.hypot(dx, dy)
+            return (dx / n, dy / n) if n > 1e-6 else None
+        if orient == "v":
+            return (1.0 if a.x > door[0] else -1.0, 0.0)
+        return (0.0, 1.0 if a.y > door[1] else -1.0)
+
+    def _approach(self, a: Agent, nxt: str, link, door) -> list:
+        """Keine starre Bahn: vor einem Durchgang in einen Innenraum einen eigenen Anlaufpunkt
+        wählen. Gute Spieler gehen weit seitlich an die Tür heran und clearen den Winkel Stück für
+        Stück (Slice the Pie), schwache laufen eher gerade drauf zu. Jeder Bot variiert anders."""
+        if link.kind not in ("door", "open", "soft_wall") or self.L.rooms[nxt].outside:
+            return []
+        if math.hypot(a.x - door[0], a.y - door[1]) < 2.2:
+            return []
+        a.wp_room = nxt
+        nrm = self._door_normal(a, door)
+        if nrm is None:
+            return []
+        skill = getattr(a.brain, "skill", 0.5)
+        tx, ty = -nrm[1], nrm[0]
+        # Seite: die, von der man ohnehin kommt (natürlicher Bogen), manchmal die andere
+        side = 1.0 if (a.x - door[0]) * tx + (a.y - door[1]) * ty >= 0 else -1.0
+        if self.rng.random() < 0.25:
+            side = -side
+        depth = self.rng.uniform(1.0, 1.8)
+        lat = side * self.rng.uniform(0.3, 0.7 + 1.0 * skill)
+        for f in (1.0, 0.6, 0.3):
+            px, py = door[0] + nrm[0] * depth + tx * lat * f, door[1] + nrm[1] * depth + ty * lat * f
+            if self.G.inside_inner(a.room, px, py) and self.G._clear_body((px, py), door, a.room, 0.2):
+                return [(px, py)]
+        return []
+
+    def _entry_spot(self, a: Agent, nxt: str, door):
+        """Nach dem Durchgang nicht in der Tür stehen bleiben: ein Stück in den Raum, mit Variation."""
+        cands = [self.G.spot(nxt, self.rng) for _ in range(3)]
+        # meist nicht ans andere Ende des Raums, sondern in den vorderen Teil (wie echte Spieler)
+        return min(cands, key=lambda c: math.dist(c, door) * self.rng.uniform(0.6, 1.4))
 
     def _floor_z(self, a: Agent):
         """Etage für die Darstellung; auf der Treppe anteilig zwischen den Etagen."""

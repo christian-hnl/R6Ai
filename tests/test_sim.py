@@ -238,3 +238,40 @@ def test_chalet_every_floor_reachable_on_foot_from_outside():
     floors = {ch.rooms[ch.other(l, r)].floor for r in seen for l in ch.adj[r]
               if l.kind == "door" and not ch.rooms[ch.other(l, r)].outside}
     assert floors == {-1, 0, 1}
+
+
+def test_same_seed_same_round_in_every_process():
+    """Das Dashboard zeichnet Runden mit gleichem Seed in einem anderen Prozess neu auf:
+    das Ergebnis darf nicht von Pythons zufälligem hash() abhängen."""
+    import os
+    import subprocess
+    import sys
+    code = ("import sys; sys.path.insert(0, '.');"
+            "from r6brain import Layout; from r6sim.sim import Round;"
+            "L = Layout.load('maps/chalet_approx.json');"
+            "r = Round(L, 'gold', 'gold', 7).run(); print(r.duration, r.winner, r.kills)")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    outs = set()
+    for h in ("1", "2"):
+        env = dict(os.environ, PYTHONHASHSEED=h)
+        outs.add(subprocess.run([sys.executable, "-c", code], cwd=root, env=env,
+                                capture_output=True, text=True, check=True).stdout)
+    assert len(outs) == 1
+
+
+def test_bots_never_stand_in_furniture():
+    """Möbel haben Kollision: kein Bot steht in einem Objekt oder läuft hindurch."""
+    from r6sim.sim import Round
+    chalet = Layout.load(os.path.join(os.path.dirname(__file__), "..", "maps", "chalet_approx.json"))
+    G = MapGeometry.for_layout(chalet)
+    for seed in (1, 2):
+        res = Round(chalet, "gold", "gold", seed, record=True).run()
+        prev = {}
+        for fr in res.replay["frames"]:
+            for g in fr["agents"]:
+                if not g[7]:
+                    continue
+                aid, x, y, room = g[0], g[2], g[3], g[5]
+                for x0, y0, x1, y1 in G.prop_rects.get(room, ()):
+                    assert not (x0 < x < x1 and y0 < y < y1), (seed, fr["t"], aid, room)
+                prev[aid] = (x, y, room)

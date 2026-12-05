@@ -51,12 +51,64 @@ class MapGeometry:
             for (i, j), rid in g.items():
                 self.cells.setdefault(rid, []).append(((i + 0.5) * CELL, (j + 0.5) * CELL))
         self._outdoor_cells(b)
+        # Raumfläche (für "steht im Raum") bleibt vollständig; begehbar sind nur Zellen ohne Möbel
+        self.area = {rid: set(cs) for rid, cs in self.cells.items()}
+        self._block_props(data.get("props", []))
         self._inner: dict[str, list] = {}
         for rid, cs in self.cells.items():
             s = set(cs)
             inner = [c for c in cs if all((c[0] + dx, c[1] + dy) in s
                                           for dx, dy in ((CELL, 0), (-CELL, 0), (0, CELL), (0, -CELL)))]
             self._inner[rid] = inner or cs
+
+    BODY_R = 0.3   # halbe Körperbreite: so weit bleibt man von Möbeln weg
+
+    def _block_props(self, props):
+        """Möbel und Deckungsobjekte haben Kollision: Zellen unter dem Objekt (plus Körperbreite)
+        sind nicht begehbar, und gerade Wegstücke dürfen das Objekt nicht schneiden. Zellen direkt
+        an Durchgängen bleiben frei, damit kein Objekt eine Tür ganz versperrt."""
+        self.prop_rects: dict[str, list] = {}
+        for pr in props:
+            room = pr["room"]
+            x0, x1 = pr["x"] - pr["w"] / 2, pr["x"] + pr["w"] / 2
+            y0, y1 = pr["y"] - pr["d"] / 2, pr["y"] + pr["d"] / 2
+            self.prop_rects.setdefault(room, []).append((x0, y0, x1, y1))
+            cs = self.cells.get(room)
+            if not cs:
+                continue
+            r = self.BODY_R
+            portal_pts = [(p["x"], p["y"]) for k, p in self.portals.items()
+                          if room in k[:2] and "x" in p and p["kind"] not in ("hatch", "overlook")]
+            keep = [c for c in cs
+                    if not (x0 - r < c[0] < x1 + r and y0 - r < c[1] < y1 + r)
+                    or any(math.dist(c, q) < 1.0 for q in portal_pts)]
+            if len(keep) >= 4:
+                self.cells[room] = keep
+
+    def _hits_prop(self, p, q, room: str, r: float = 0.0) -> bool:
+        for x0, y0, x1, y1 in self.prop_rects.get(room, ()):
+            x0, y0, x1, y1 = x0 - r, y0 - r, x1 + r, y1 + r
+            # Liang-Barsky: schneidet die Strecke p-q das Rechteck?
+            dx, dy = q[0] - p[0], q[1] - p[1]
+            t0, t1 = 0.0, 1.0
+            ok = True
+            for pp, qq in ((-dx, p[0] - x0), (dx, x1 - p[0]), (-dy, p[1] - y0), (dy, y1 - p[1])):
+                if abs(pp) < 1e-12:
+                    if qq < 0:
+                        ok = False
+                        break
+                    continue
+                t = qq / pp
+                if pp < 0:
+                    t0 = max(t0, t)
+                else:
+                    t1 = min(t1, t)
+                if t0 > t1:
+                    ok = False
+                    break
+            if ok:
+                return True
+        return False
 
     def _outdoor_cells(self, b):
         """Außenbereiche haben keine Zellen im Grundriss. Ohne Zellen liefen Bots draußen geradeaus
@@ -122,7 +174,7 @@ class MapGeometry:
             r = self.rooms[room]
             return abs(x - r["x"]) <= r["w"] / 2 and abs(y - r["y"]) <= r["d"] / 2
         i, j = math.floor(x / CELL), math.floor(y / CELL)
-        return ((i + 0.5) * CELL, (j + 0.5) * CELL) in set(cs)
+        return ((i + 0.5) * CELL, (j + 0.5) * CELL) in self.area.get(room, ())
 
     def waypoints(self, a: str, b: str) -> list[tuple[float, float]]:
         """Punkte, über die man von Raum a nach Raum b kommt (Tür, Treppenenden, Luke)."""
@@ -188,6 +240,8 @@ class MapGeometry:
         if n < 1e-6:
             return True
         ox, oy = -dy / n * r, dx / n * r
+        if self._hits_prop(p, q, room, r * 0.6):
+            return False
         return all(self.clear((p[0] + k * ox, p[1] + k * oy), room, (q[0] + k * ox, q[1] + k * oy), room, set())
                    for k in (0, 1, -1))
 
