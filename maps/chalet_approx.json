@@ -43,9 +43,9 @@
    "id": "campfire",
    "name": "Campfire",
    "floor": 0,
-   "x": 39.0,
+   "x": 40.75,
    "y": 22.5,
-   "w": 18.0,
+   "w": 14.5,
    "d": 38.0,
    "outside": true,
    "spawn": "attack",
@@ -945,7 +945,17 @@
   {
    "a": "ext_stairs",
    "b": "campfire",
-   "kind": "stairs"
+   "kind": "stairs",
+   "line": [
+    [
+     30.5,
+     21.0
+    ],
+    [
+     33.75,
+     15.0
+    ]
+   ]
   },
   {
    "a": "b_hall",
@@ -1424,9 +1434,19 @@
    "kind": "open"
   },
   {
-   "a": "patio",
-   "b": "lakeside",
-   "kind": "open"
+   "a": "lakeside",
+   "b": "patio",
+   "kind": "stairs",
+   "line": [
+    [
+     26.0,
+     46.0
+    ],
+    [
+     26.0,
+     41.6
+    ]
+   ]
   },
   {
    "a": "f2_north",
@@ -1609,9 +1629,19 @@
    "w": 1.6
   },
   {
-   "a": "office_balcony",
-   "b": "patio",
-   "kind": "ladder"
+   "a": "patio",
+   "b": "office_balcony",
+   "kind": "ladder",
+   "line": [
+    [
+     25.0,
+     31.5
+    ],
+    [
+     25.0,
+     29.1
+    ]
+   ]
   },
   {
    "a": "office",
@@ -1811,11 +1841,11 @@
    "line": [
     [
      4.6,
-     27.75
+     27.55
     ],
     [
      1.5,
-     27.75
+     27.55
     ]
    ]
   },
@@ -1826,11 +1856,11 @@
    "line": [
     [
      1.75,
-     26.0
+     25.9
     ],
     [
      5.25,
-     26.0
+     25.9
     ]
    ]
   },

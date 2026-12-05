@@ -193,3 +193,48 @@ def test_chalet_exact_map_matches_plan():
     # Maßstab: Gebäude rund 29 m x 41 m
     xs = [r["x"] for r in data["rooms"] if not r.get("outside")]
     assert max(xs) - min(xs) < 30
+
+
+def test_chalet_stairs_and_ramps_do_not_cross_walls():
+    """Keine Treppe und kein Weg läuft durch eine Wand oder einen Boden (mit Kopffreiheit)."""
+    import math
+    from r6sim.blockout import Builder
+    path = os.path.join(os.path.dirname(__file__), "..", "maps", "chalet_approx.json")
+    with open(path, encoding="utf-8") as f:
+        boxes = Builder(json.load(f)).build()
+    solids = [x for x in boxes if x["kind"] in ("wall", "soft_wall", "floor")]
+    ramps = [x for x in boxes if x["kind"] in ("stairs", "path") and not x["props"].get("rope")]
+    assert len(ramps) >= 12
+    for s in ramps:
+        L, W = s["size"][0], s["size"][1]
+        cx, cy, cz = s["loc"]
+        run, rise = L * math.cos(s["tilt"]), -L * math.sin(s["tilt"])
+        for k in range(41):
+            t = k / 40 - 0.5
+            for lat in (-W / 2 + 0.1, 0, W / 2 - 0.1):
+                x = cx + math.cos(s["rot"]) * run * t - math.sin(s["rot"]) * lat
+                y = cy + math.sin(s["rot"]) * run * t + math.cos(s["rot"]) * lat
+                z = cz + rise * t
+                for o in solids:
+                    (ox, oy, oz), (sx, sy, sz) = o["loc"], o["size"]
+                    if abs(x - ox) < sx / 2 and abs(y - oy) < sy / 2:
+                        foot = 0.45 if o["kind"] == "floor" else 0.25
+                        assert not (oz - sz / 2 < z + 1.7 and oz + sz / 2 > z + foot), (s["name"], o["name"])
+
+
+def test_chalet_every_floor_reachable_on_foot_from_outside():
+    """Jedes Stockwerk hat einen Eingang, den man von einem Spawn aus zu Fuß erreicht
+    (Tür, Treppe oder Leiter), ohne Sprengen und ohne Abseilen."""
+    ch = Layout.load(os.path.join(os.path.dirname(__file__), "..", "maps", "chalet_approx.json"))
+    walk = {"door", "open", "stairs", "ladder"}
+    seen, todo = set(ch.spawns()), list(ch.spawns())
+    while todo:
+        r = todo.pop()
+        for l in ch.adj[r]:
+            n = ch.other(l, r)
+            if l.kind in walk and ch.rooms[n].outside and n not in seen:
+                seen.add(n)
+                todo.append(n)
+    floors = {ch.rooms[ch.other(l, r)].floor for r in seen for l in ch.adj[r]
+              if l.kind == "door" and not ch.rooms[ch.other(l, r)].outside}
+    assert floors == {-1, 0, 1}

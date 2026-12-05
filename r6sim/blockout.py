@@ -162,8 +162,8 @@ class Builder:
             a, b = self.rooms[l["a"]], self.rooms[l["b"]]
             if l["kind"] == "hatch":
                 self._hatch(a, b, holes, l.get("at"))
-            elif l["kind"] in ("stairs", "ladder") and not a.get("outside") and not b.get("outside") \
-                    and a["floor"] != b["floor"]:
+            elif l["kind"] in ("stairs", "ladder") and a["floor"] != b["floor"] \
+                    and (l.get("line") or not (a.get("outside") or b.get("outside"))):
                 self._stairs(a, b, holes, l.get("line"))
             elif l["kind"] == "overlook":
                 self._overlook(a, b, holes)
@@ -257,7 +257,7 @@ class Builder:
                     sign = -1 if g.get((key[1], math.floor(c / CELL))) == ins["id"] else 1
                 else:
                     sign = -1 if g.get((math.floor(c / CELL), key[1])) == ins["id"] else 1
-                self._path(ins, out, px, py, key[0], sign)
+                self._path(ins, out, px, py, key[0], sign, kind, w)
         for key, rs in runs.items():
             orient, line, ra, rb = key
             if rb is not None and (ra, rb) in open_pairs:
@@ -314,18 +314,37 @@ class Builder:
             cur = b
         seg(cur, hi, z0, top)
 
-    def _path(self, ins, out, px, py, orient, sign):
-        """Weg vom Außenbereich zur Öffnung; bei Höhenunterschied eine Rampe."""
+    def _path(self, ins, out, px, py, orient, sign, kind="door", width=DOOR_W):
+        """Weg vom Außenbereich zur Öffnung. Türen und Tore bekommen einen Weg (bei Höhenunterschied
+        eine Rampe), der vor der Wand beginnt und nicht breiter als die Öffnung ist. Fenster über
+        dem Boden bekommen ein Seil zum Abseilen statt einer Rampe, damit nichts durch Wände läuft."""
         dz = self.z(out["id"]) - self.z(ins["id"])
+        off = WALL_T / 2 + 0.05
+        if kind == "window":
+            if abs(dz) < 0.1:
+                return
+            # Seil 0,4 m vor der Wand, vom Fenster bis zum Boden oder bis zum Dach darunter
+            x, y = (px + sign * 0.4, py) if orient == "v" else (px, py + sign * 0.4)
+            bottom = self.z(out["id"])
+            c = (math.floor(x / CELL), math.floor(y / CELL))
+            for f in range(ins["floor"] - 1, out["floor"] - 1, -1):
+                if c in self.grid.get(f, {}):
+                    bottom = f * FLOOR_H + WALL_H
+                    break
+            top = self.z(ins["id"]) + WIN_TOP
+            self.box(f"rope_{ins['id']}_{out['id']}_{len(self.boxes)}", "Außen", "path", x, y, bottom, top,
+                     0.12, 0.12, link=f"{ins['id']}|{out['id']}", rope=True)
+            return
         length = max(3.0, abs(dz) * 1.8)
         if orient == "v":
-            cx, cy, rot = px + sign * length / 2, py, 0.0
+            cx, cy, rot = px + sign * (off + length / 2), py, 0.0
         else:
-            cx, cy, rot = px, py + sign * length / 2, math.pi / 2
+            cx, cy, rot = px, py + sign * (off + length / 2), math.pi / 2
         z = self.z(ins["id"]) + dz / 2
         tilt = -math.atan2(dz, length) * sign
         self.box(f"path_{ins['id']}_{out['id']}_{len(self.boxes)}", "Außen", "path", cx, cy, z - 0.1, z + 0.1,
-                 math.hypot(length, dz), 1.8, rot=rot, tilt=tilt, link=f"{ins['id']}|{out['id']}")
+                 math.hypot(length, dz), min(1.8, max(0.8, width - 0.1)), rot=rot, tilt=tilt,
+                 link=f"{ins['id']}|{out['id']}")
 
     def _cells_of(self, rid):
         f = self.rooms[rid]["floor"]
@@ -423,7 +442,7 @@ class Builder:
     def _stairs_on(self, lo, hi, line, holes):
         (ax, ay), (bx, by) = line
         dz = self.z(hi["id"]) - self.z(lo["id"])
-        coll = FLOOR_NAMES.get(lo["floor"], "x")
+        coll = "Außen" if lo.get("outside") else FLOOR_NAMES.get(lo["floor"], "x")
         run = math.hypot(bx - ax, by - ay)
         rot = math.atan2(by - ay, bx - ax)
         self.box(f"stairs_{lo['id']}_{hi['id']}", coll, "stairs", (ax + bx) / 2, (ay + by) / 2,
