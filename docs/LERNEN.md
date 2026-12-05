@@ -73,7 +73,21 @@ In eigenem Code: `Round(..., policies={"attack": False})` schaltet das Gelernte 
   Teams nehmen früher Map Control), und geplantet wird in zu wenigen Runden, weil die meisten Runden
   vorher durch Eliminierung enden.
 
-## Messwerte (4. Dezember 2026)
+## Messwerte (5. Dezember 2026, nach Geometrie- und Setup-Fixes)
+
+Mitgelieferte Gewichte: 8.000 Self-Play-Runden auf beiden Maps (Chalet v3 und neues Lagerhaus), neu
+trainiert, weil sich Laufwege, Sicht draußen, Abseilen und Setup geändert haben.
+
+- **Gelernt gegen reine Regeln** (je 120 Runden): im Mittel etwa ±1 Prozentpunkt, also im Rauschen
+  (Messfehler je Rang rund ±6). Ein messbarer Lerneffekt ist mit diesem kleinen linearen Modell derzeit
+  nicht nachweisbar; mehr Runden (z. B. über Nacht `--resume`) oder ein reicheres Modell wären nötig.
+- **Scorecard** (`python -m r6sim.bench`, 120 Runden je Rang und Map): Lagerhaus 37 von 47, Chalet 29 von 47.
+  Die Angriffs-Siegquote liegt jetzt in 12 von 16 Rang/Map-Kombinationen im Zielband (vorher 7).
+  Schlechter geworden: Auf Chalet sind Runden der unteren Ränge etwas zu kurz und der Headshot-Anteil zu
+  hoch (Außenwände blockieren jetzt Sicht und Wege, Gefechte finden näher statt). Plant-Versuche bei
+  Bronze bis Gold bleiben zu häufig.
+
+## Messwerte (4. Dezember 2026, ältere Geometrie)
 
 Mitgelieferte Gewichte: rund 15.000 Self-Play-Runden, 1,1 Mio. Entscheidungen, beide Maps, alle Ränge.
 

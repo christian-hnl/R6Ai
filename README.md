@@ -74,9 +74,15 @@ Rundenlänge, Plant-Versuche, Headshot-Anteil, erster Kill, K/D gegen den Rang d
 - **Zerstörung:** weiche Wände aufsprengen (Sprengladung, Hard Breach gegen verstärkte Wände) oder
   einschlagen, Rotationslöcher der Verteidiger (Impact), Schusslöcher (Sicht ohne Durchgang),
   Barrikaden, Luken (zu Rundenbeginn geschlossen, verstärkbar, zum Aufsprengen).
+- **Setup der Verteidiger:** Das Team teilt 10 Verstärkungen auf (2 pro Spieler): zuerst Site-Wände nach
+  außen, dann Luken über der Site, dann Wände der Ankerräume; Wände zwischen zwei Site-Räumen bleiben offen.
+  Anker öffnen Rotationslöcher per Impact oder Nahkampf. Schwache Teams lassen Verstärkungen liegen.
+- **Breacher:** Angreifer mit Sprengladung oder Hard Breach planen einen eigenen Eingang durch eine Site-Wand
+  (Hard Breach für verstärkte Wände). Gute Teams öffnen die Site fast immer, schwache laufen durch die Tür.
+- **Abseilen:** Fenster im Obergeschoss sind von außen nur per Abseilen erreichbar (kostet Zeit, ist hörbar).
 - **Drohnen:** fahren wirklich vom Spieler Raum für Raum zum Ziel, passen unter Tür-Barrikaden und
   durch Drohnenlöcher, melden gesehene Gegner ans Team und können abgeschossen werden.
-- **Replay:** Blickrichtung (`yaw`), Drohnen, Wahrnehmung pro Bot (`perc`) und Loch-Ereignisse mit
+- **Replay:** Waffe und Gadgets pro Spieler (`loadouts`), Lehnen pro Frame, Blickrichtung (`yaw`), Drohnen, Wahrnehmung pro Bot (`perc`) und Loch-Ereignisse mit
   Koordinaten, damit das Dashboard alles zeigen kann.
 - Drohnenlöcher stehen in der Map-Datei unter `drone_holes`; fehlt der Eintrag, sitzt an etwa jeder
   zweiten Wand eines (fest pro Map).

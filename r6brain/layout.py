@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 # Zeitkosten (Sekunden) zusätzlich zur Laufstrecke
 CROSS_COST = {"door": 0.3, "window": 1.5, "stairs": 1.5, "ladder": 3.0, "hatch": 2.5,
               "overlook": 1.0, "soft_wall": 3.0, "hard_wall": 0.0, "open": 0.0}
+RAPPEL_COST = 5.0   # Abseilen hoch zum Fenster, Fenster einschlagen, reinschwingen
 # Durch welche Verbindungen man sehen kann (soft_wall erst nach Zerstörung)
 LOS_KINDS = {"door", "window", "stairs", "overlook", "open"}
 # Müssen erst geöffnet werden (Sprengladung, Schüsse); Luken sind zu Rundenbeginn geschlossen
@@ -119,6 +120,16 @@ class Layout:
         return [r.id for r in self.rooms.values() if r.spawn == "attack"]
 
     # --- Durchgängigkeit & Sicht ----------------------------------------
+    def rappel(self, link: Link) -> bool:
+        """Fenster eine Etage über dem Außenbereich: nur per Abseilen erreichbar (dauert, ist laut)."""
+        if link.kind != "window":
+            return False
+        ra, rb = self.rooms[link.a], self.rooms[link.b]
+        if ra.outside == rb.outside:
+            return False
+        out, ins = (ra, rb) if ra.outside else (rb, ra)
+        return ins.floor > out.floor
+
     def passable(self, link: Link, frm: str, destroyed: set, team: str) -> bool:
         if link.oneway and frm != link.a:
             return False
@@ -162,12 +173,16 @@ class Layout:
                 continue
             for link in self.adj[room]:
                 nxt = self.other(link, room)
+                if link.oneway and room != link.a:
+                    continue   # Einbahn (Luke von oben, Abseilen): auch mit Sprengladung nicht rückwärts
                 if not self.passable(link, room, destroyed, team):
                     breachable = (can_breach and link.kind in BREAKABLE
                                   and link.key not in reinforced)
                     if not breachable:
                         continue
                 step = self.dist(room, nxt) / speed + CROSS_COST.get(link.kind, 0.5)
+                if self.rappel(link):
+                    step += RAPPEL_COST
                 if danger:
                     step += danger.get(nxt, 0.0)
                 if noise > 0:

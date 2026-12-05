@@ -159,6 +159,7 @@ class Round:
                 off = (self.rng.uniform(-3, 3), self.rng.uniform(-3, 3))
                 ag = Agent(aid, team, slot, brain, "", 0, 0, 0, off)
                 ag.gadgets = self._loadout(team, slot, pers)
+                ag.weapon = self._weapon(team, slot, pers)
                 self.agents.append(ag)
         self._setup()
 
@@ -175,6 +176,18 @@ class Round:
                 g["hard_breach"] = 1
             return g
         return {pers.fav_defend: 1 if pers.fav_defend == "shield" else 2}
+
+    @staticmethod
+    def _weapon(team: str, slot: int, pers: Personality) -> str:
+        """Generische Hauptwaffe, nur für die Anzeige (Ego-Sicht im Dashboard); die Treffer-Mechanik
+        hängt am Rang, nicht an der Waffe. Feste Wahl aus Persönlichkeit und Rolle, ohne Zufall."""
+        if team == "attack":
+            if slot in (0, 3) and pers.aggression > 0.55:
+                return "smg"
+            return "assault_rifle"
+        if pers.role == "roamer" or pers.aggression > 0.6:
+            return "smg"
+        return "shotgun" if slot % 3 == 1 else "smg"
 
     def _probes(self, room: str):
         cache = self.__dict__.setdefault("_probe_cache", {})
@@ -254,10 +267,11 @@ class Round:
             elif g.get("type") == "shield" and d.gadgets.get("shield"):
                 d.shield_room = g["room"]
                 d.gadgets["shield"] -= 1
-            for key in act.destroy:
+            for key in act.destroy[:1]:
+                # mit Impact-Granate oder per Nahkampf/Schrotflinte (dauert in der Vorbereitung nur länger)
                 if d.gadgets.get("impact"):
-                    destroy.append(tuple(key))
                     d.gadgets["impact"] -= 1
+                destroy.append(tuple(key))
             peeks += [(tuple(k), d.id) for k in act.peek]
         self.rng.shuffle(reinf)
         self.reinforced = set(reinf[:10])
@@ -280,9 +294,11 @@ class Round:
         intel_q = sum(a.brain.p.intel for a in atks) / len(atks)
         intel = [EnemyInfo(d.id, d.room, 0.0, "intel") for d in defs if self.rng.random() < intel_q * 0.75]
         # gutes Droning findet die Site schon in der Vorbereitung
-        self.site_found = self.rng.random() < intel_q * 0.7
+        # (Vorbereitungsphase: 45 s Drohnen; ab Silber findet man das Objective fast immer, Copper oft nicht) [S]
+        self.site_found = self.rng.random() < min(0.95, 0.35 + 0.75 * intel_q)
+        found = list(self.site["rooms"]) if self.site_found else None
         for a in atks:
-            act = a.brain.setup(intel=list(intel))
+            act = a.brain.setup(intel=list(intel), site_rooms=found)
             self._place(a, act.spawn)
             # Der echte Spawn liegt weiter weg als unser Außenbereich: Anmarsch 6-12 s,
             # in der Zeit ist der Angreifer noch nicht am Gebäude (Drohnen fahren schon)
@@ -476,14 +492,22 @@ class Round:
             tx, ty = e.x, e.y
         elif a.holding and a.watch:
             tx, ty = self.G.waypoints(a.room, a.watch)[0]
-        elif math.hypot(a.x - px, a.y - py) > 0.02:
+        elif a.moving and math.hypot(a.x - px, a.y - py) > 0.15:
+            # Blick in Laufrichtung, aber nur bei echtem Laufen: das Zappeln beim Stehen (_jitter)
+            # ließ den Blick sonst ständig in zufällige Richtungen drehen
             tx, ty = a.x + (a.x - px), a.y + (a.y - py)
         if tx is not None and (abs(tx - a.x) > 1e-6 or abs(ty - a.y) > 1e-6):
             want = math.atan2(ty - a.y, tx - a.x)
-            # Menschen drehen sich nicht schlagartig: höchstens ~270 Grad pro Sekunde außerhalb des Duells
             diff = (want - a.yaw + math.pi) % (2 * math.pi) - math.pi
-            lim = 9.0 * DT if act.engage is not None else 4.7 * DT
-            a.yaw = (a.yaw + max(-lim, min(lim, diff)) + math.pi) % (2 * math.pi) - math.pi
+            if act.engage is not None:
+                # Flick aufs Ziel: schnell, gute Spieler fast ohne Nachkorrektur
+                lim = 9.0 * DT
+                step = diff
+            else:
+                # sonst weich: höchstens ~270 Grad pro Sekunde und zum Ende hin langsamer (kein Ruck)
+                lim = 4.7 * DT
+                step = diff * 0.6 if abs(diff) > 0.05 else diff
+            a.yaw = (a.yaw + max(-lim, min(lim, step)) + math.pi) % (2 * math.pi) - math.pi
 
     def step(self):
         alive = [a for a in self.agents if a.alive]
@@ -723,6 +747,12 @@ class Round:
                 a.x, a.y = self.G.nearest_cell(nxt, (a.x, a.y))
             a.route_key = None
             a.busy_until = self.t + CROSS_COST.get(link.kind, 0.3) * 0.6
+            if self.L.rappel(link):
+                # Abseilen: dauert und ist zu hören (Seil, Fenster)
+                a.busy_until += 3.5
+                for e in self.enemies(a):
+                    if e.room in self.L.hops(nxt, 1):
+                        e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
             if a.team == "attack" and link.key in self.wires:
                 # Stacheldraht: bremst und macht Lärm
                 a.busy_until += 1.5
@@ -741,7 +771,9 @@ class Round:
     def _floor_z(self, a: Agent):
         """Etage für die Darstellung; auf der Treppe anteilig zwischen den Etagen."""
         st = a.stair
-        if not st or not a.alive:
+        # nur auf dem Lauf selbst (zwischen unterem und oberem Ende), nicht schon auf dem Weg dorthin:
+        # sonst schwebte ein Bot, der hinter dem Treppenende steht, eine Etage zu hoch
+        if not st or not a.alive or not (a.wp_switch == 3 and len(a.wp) in (2, 3)):
             return a.floor
         (x0, y0, f0), (x1, y1, f1) = st
         L2 = (x1 - x0) ** 2 + (y1 - y0) ** 2 or 1.0
@@ -1049,6 +1081,11 @@ class Round:
                       "links": [{"a": l.a, "b": l.b, "kind": l.kind} for l in self.L.links.values()],
                       "personalities": {a.id: dict(a.brain.pers.to_dict(), idea=a.brain.idea)
                                         for a in self.agents},
+                      # Hauptwaffe und Gadgets je Spieler (Ego-Sicht im Dashboard); Lehnen steht pro Frame
+                      # in agents[i][12] (-1 links, 0, 1 rechts), Gadget in der Hand in agents[i][14]
+                      "loadouts": {a.id: {"weapon": getattr(a, "weapon", "assault_rifle"),
+                                          "gadgets": dict(self._loadout(a.team, a.slot, a.brain.pers))}
+                                   for a in self.agents},
                       "strats": {t: next(a.brain.strat for a in self.agents if a.team == t)
                                  for t in ("attack", "defend")},
                       "props": [vars(p) for p in self.L.props.values()],
