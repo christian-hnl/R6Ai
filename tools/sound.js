@@ -13,8 +13,11 @@ const WEAPON = {   // Schussfolge, Feuerstoß, Klangfarbe
   shotgun:       { gap: 0.9,   burst: [1, 1], pause: 0.9,  body: 700,  thump: 60, len: 0.32, gain: 1.25 },
 };
 const STEP = {   // Schrittlänge in m, Lautstärke, Helligkeit
-  sprint: [1.25, 0.55, 1.0], run: [1.05, 0.42, 0.9], walk: [0.8, 0.2, 0.7], careful: [0.7, 0.07, 0.55], sneak: [0.65, 0.035, 0.5],
+  sprint: [1.25, 0.55, 1.0], run: [1.05, 0.42, 0.9], walk: [0.8, 0.2, 0.7], careful: [0.7, 0.08, 0.55], sneak: [0.65, 0.05, 0.45],
+  hold: [0.5, 0.04, 0.4],      // kleine Korrekturschritte beim Halten
 };
+const CRAWL = [0.45, 0.06];    // Liegen/Kriechen: Strecke pro Geräusch, Lautstärke
+// Stillstehen (agents[13] = "still") macht bewusst kein Geräusch.
 const FLASH_DELAY = 1.0, FRAG_DELAY = 1.6;
 
 export function createSound() {
@@ -102,6 +105,34 @@ export function createSound() {
       if (outside) burst(d, t, 0.09, { f: 2400 * bright, q: 0.6, peak: 0.9 });              // Kies/Schnee
       else { burst(d, t, 0.05, { f: 140 + 60 * bright, q: 1.5, type: 'lowpass', peak: 1.4 });  // Holzboden: Schlag + Knarzen
              burst(d, t + 0.01, 0.04, { f: 1800 * bright, q: 2, peak: 0.35 }); }
+    },
+    sneak(pos, outside, at = 0) {   // Schleichen: weiches Abrollen + Stoff, kaum Aufprall
+      const d = out(pos, { gain: STEP.sneak[1], len: 0.4, ref: 1.6, roll: 1.8 }); if (!d) return;
+      const t = ctx.currentTime + at;
+      burst(d, t, 0.12, { f: outside ? 1500 : 260, q: 0.9, type: outside ? 'bandpass' : 'lowpass', peak: 0.7, a: 0.03 });   // Abrollen
+      burst(d, t + 0.05, 0.22, { f: 3200, q: 0.6, peak: 0.18, a: 0.06 });                                                      // Kleidung
+    },
+    crawl(pos, outside, at = 0) {   // Kriechen im Liegen: Schleifen über den Boden, Ellbogen, Ausrüstung
+      const d = out(pos, { gain: CRAWL[1], len: 0.7, ref: 1.6, roll: 1.8 }); if (!d) return;
+      const t = ctx.currentTime + at;
+      burst(d, t, 0.45, { f: outside ? 2200 : 900, q: 0.5, peak: 0.6, a: 0.12, f2: outside ? 1200 : 500 });   // Schleifen
+      burst(d, t + 0.18, 0.04, { f: 180, type: 'lowpass', peak: 0.8 });                                     // Ellbogen
+      if (Math.random() < 0.4) tone(d, t + 0.3, 0.05, { f: 1900 + Math.random() * 600, type: 'triangle', peak: 0.05 });   // Ausrüstung klappert leise
+    },
+    stance(pos, from, to) {   // Hinhocken, Hinlegen, Aufstehen
+      const big = to === 'prone' || from === 'prone';
+      const d = out(pos, { gain: big ? 0.14 : 0.06, len: 0.8, ref: 2, roll: 1.6 }); if (!d) return;
+      const t = ctx.currentTime;
+      burst(d, t, big ? 0.35 : 0.2, { f: 2600, q: 0.6, peak: 0.5, a: 0.04, f2: 1400 });                     // Stoff
+      if (to === 'prone') { burst(d, t + 0.3, 0.07, { f: 120, type: 'lowpass', peak: 1.3 });                // Körper auf dem Boden
+                            burst(d, t + 0.34, 0.05, { f: 1400, q: 3, peak: 0.25 }); }                      // Waffe/Ausrüstung
+      else if (from === 'prone') tone(d, t + 0.2, 0.06, { f: 1700, type: 'triangle', peak: 0.05 });
+    },
+    plaster(pos, n = 3, at = 0) {   // Einschüsse in Gips/Holz: kurze Splitter, Staub rieselt
+      const d = out(pos, { gain: 0.35, len: 0.6 + n * 0.08, ref: 3 }); if (!d) return;
+      const t = ctx.currentTime + at;
+      for (let i = 0; i < n; i++) burst(d, t + i * 0.08, 0.03, { f: 2500 + Math.random() * 1500, q: 2, peak: 0.6 });
+      burst(d, t + 0.05, 0.5, { f: 5000, q: 0.5, peak: 0.08, a: 0.05 });
     },
     shot(pos, w, at, hs) {
       const W = WEAPON[w] || WEAPON.assault_rifle;
@@ -246,11 +277,20 @@ export function createSound() {
       if (e.type === 'kill') S.hit(at(e.victim) || p, e.hs);
       else if (e.type === 'wallbang') S.shot(p, W(e.by), 0);
       else if (e.type === 'barricade') S.wood(p, 3);
+      else if (e.type === 'breach' && e.how === 'melee') S.wood(p, 5);
       else if (e.type === 'breach') {
         const charged = R.events.some(g => g.type === 'gadget' && g.by === e.by && (g.gadget === 'breach' || g.gadget === 'hard_breach') && e.t - g.t < 5 && e.t >= g.t);
         if (charged) S.boom(p, 1); else S.wood(p, 5);
       }
-      else if (e.type === 'hole' && e.t > 0) { if (e.kind === 'hatch') S.boom(e.x != null ? [e.x, -e.y, e.z0 ?? 0] : p, 0.8); else if (e.kind !== 'full') S.wood(e.x != null ? [e.x, -e.y, (e.z0 ?? 0) + 1] : p, 4); }
+      else if (e.type === 'hole' && e.t > 0) {
+        const hp = e.x != null ? [e.x, -e.y, (e.z0 ?? 0) + (e.orient === 'f' ? 0 : 1)] : p;
+        if (e.kind === 'hatch') S.boom(hp, 0.8);
+        else if (e.kind === 'bullet' || (e.kind === 'floor' && e.cause === 'bullet')) S.plaster(hp, 2);
+        else if (e.kind === 'melee' || (e.kind === 'floor' && e.cause === 'melee')) S.wood(hp, 2);
+        else if (e.kind === 'blast' || e.kind === 'full' || e.kind === 'floor') { /* Knall kommt von Granate/Ladung */ }
+        else S.wood(hp, 4);
+      }
+      else if (e.type === 'open_wall' && e.how === 'shoot') { const sp = at(e.by) || p; for (let i = 0; i < 6; i++) S.shot(sp, W(e.by), i * 0.11); }
       else if (e.type === 'drone_destroyed') S.zap(roomAt(e.room) || p);
       else if (e.type === 'plant') { S.place(p); st.beepNext = e.t + 1; st.plantPos = p; }
       else if (e.type === 'defuse') { S.defuse(p); st.plantPos = null; }
@@ -276,15 +316,26 @@ export function createSound() {
     if (st.plantPos && t >= st.beepNext) { S.beep(st.plantPos); st.beepNext = t + 1; }
     if (!R.events.some(e => e.type === 'plant' && e.t <= t)) st.plantPos = null;
 
-    // Schritte: zurückgelegte Strecke je Spieler, Tempo aus agents[13]
+    // Schritte: zurückgelegte Strecke je Spieler, Tempo aus agents[13], Haltung aus agents[11]
+    // (Liegen = Kriechen, Schleichen = weiches Abrollen, "still" = bewusst lautlos)
     for (const a of u.frame.agents) {
       const id = a[0], q = P[id]; if (!q || !a[7]) continue;
-      const w = st.walk[id] || (st.walk[id] = { x: q.x, y: q.y, d: 0 });
+      const w = st.walk[id] || (st.walk[id] = { x: q.x, y: q.y, d: 0, stance: a[11] });
       const step = Math.hypot(q.x - w.x, q.y - w.y); w.x = q.x; w.y = q.y;
-      const kind = a[13]; if (!STEP[kind] || step > 3) continue;
+      const r = R.roomById[a[5]], outside = r && r.outside, fp = [q.x, q.y, q.z + 0.05];
+      if (a[11] && w.stance && a[11] !== w.stance && !fast) S.stance(fp, w.stance, a[11]);
+      w.stance = a[11];
+      const kind = a[13]; if (kind === 'still' || step > 3) continue;
+      const prone = a[11] === 'prone';
+      if (!prone && !STEP[kind]) continue;
       w.d += step;
-      const len = STEP[kind][0] * (fast ? 2.5 : 1);
-      if (w.d >= len) { w.d = 0; const r = R.roomById[a[5]]; S.step([q.x, q.y, q.z + 0.05], kind, r && r.outside); }
+      const len = (prone ? CRAWL[0] : STEP[kind][0]) * (fast ? 2.5 : 1);
+      if (w.d >= len) {
+        w.d = 0;
+        if (prone) S.crawl(fp, outside);
+        else if (kind === 'sneak' || kind === 'careful') S.sneak(fp, outside);
+        else S.step(fp, kind, outside);
+      }
     }
     // Schüsse: Feuerstöße, solange ein Bot auf ein Ziel hält (frames[].aim)
     const aim = u.frame.aim || {};

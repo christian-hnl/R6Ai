@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 
-from .blockout import CELL, Builder
+from .blockout import CELL, FLOOR_H, Builder
 
 
 def _cross(ax, ay, bx, by, cx, cy):
@@ -322,13 +322,22 @@ class MapGeometry:
             return (p["x"], p["y"] - h, p["x"], p["y"] + h)
         return (p["x"] - h, p["y"], p["x"] + h, p["y"])
 
-    def clear(self, p1, r1: str, p2, r2: str, destroyed: set, blockers=()) -> bool:
-        """Freie Linie zwischen zwei Positionen (gleiche Etage). Intakte Wände blockieren,
-        zerstörte weiche Wände nicht. Fenster- und Türöffnungen sind Lücken in den Segmenten."""
+    def clear(self, p1, r1: str, p2, r2: str, destroyed: set, blockers=(), dest=None,
+              h1: float = 1.6, h2: float = 1.6) -> bool:
+        """Freie Linie zwischen zwei Positionen (gleiche Etage). Intakte Wände blockieren.
+        Fenster- und Türöffnungen sind Lücken in den Segmenten. Weiche Wände: mit `dest`
+        (r6sim.destruction) nur durch ein echtes Loch auf der Linie (Augenhöhen h1, h2),
+        ohne `dest` ist eine Wand in `destroyed` ganz offen."""
         segs = self.room_segs.get(r1, []) + (self.room_segs.get(r2, []) if r2 != r1 else [])
         for x0, y0, x1, y1, kind, lk, _ in segs:
             if kind == "soft_wall" and lk in destroyed:
-                continue
+                if dest is None or lk not in dest.walls:
+                    continue
+                if not segments_intersect(p1, p2, (x0, y0), (x1, y1)):
+                    continue
+                if dest.see_through(lk, p1, p2, h1, h2):
+                    continue
+                return False
             if segments_intersect(p1, p2, (x0, y0), (x1, y1)):
                 return False
         for x0, y0, x1, y1 in blockers:
@@ -336,7 +345,19 @@ class MapGeometry:
                 return False
         return True
 
-    def los(self, p1, r1: str, f1: int, p2, r2: str, f2: int, destroyed: set, blockers=()) -> bool:
+    def los(self, p1, r1: str, f1: int, p2, r2: str, f2: int, destroyed: set, blockers=(), dest=None,
+            h1: float = 1.6, h2: float = 1.6) -> bool:
+        if f1 != f2 and dest is not None and abs(f1 - f2) == 1 and dest.floor_holes:
+            # Vertikalspiel: durch ein Loch im Boden des oberen Raums
+            (pu, ru, hu, pl, rl, hl, fu) = ((p1, r1, h1, p2, r2, h2, f1) if f1 > f2 else
+                                            (p2, r2, h2, p1, r1, h1, f2))
+            if (ru, rl) in dest.vert:
+                zl = hl - FLOOR_H
+                if dest.see_floor(pu, hu, ru, pl, zl, fu):
+                    c = dest.floor_cross(pu, hu, pl, zl)
+                    if self.clear(pu, ru, c, ru, destroyed, (), dest, hu, 0.0) and \
+                            self.clear(c, rl, pl, rl, destroyed, (), dest, FLOOR_H, hl):
+                        return True
         if f1 != f2:
             # zwischen Etagen nur über den direkten Durchgang und nur nahe daran
             # (Treppe, Luke, Galerie); nie durch Decken oder Böden
@@ -349,7 +370,7 @@ class MapGeometry:
                 return math.dist(p1, e1) < 6.0 and math.dist(p2, e2) < 6.0
             if p["kind"] in ("door", "window"):
                 # Gelände mit Höhenversatz (z. B. Tür zum Hang): wie auf einer Ebene
-                return self.clear(p1, r1, p2, r2, destroyed, blockers)
+                return self.clear(p1, r1, p2, r2, destroyed, blockers, dest, h1, h2)
             c = (p["x"], p["y"])
             return math.dist(p1, c) < 6.0 and math.dist(p2, c) < 6.0
-        return self.clear(p1, r1, p2, r2, destroyed, blockers)
+        return self.clear(p1, r1, p2, r2, destroyed, blockers, dest, h1, h2)

@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 const FLOOR_H = 3.5, EYE = 1.62;
 const TEAM_COL = [0xff8a2a, 0x2fc6ff];
 const DRONE_TIME = 3.0, SMOKE_TIME = 12.0, FLASH_DELAY = 1.0, FRAG_DELAY = 1.6;
-const MOVE_COL = { sprint: 0xff5a5a, run: 0xff5a5a, walk: 0xf2f4f7, sneak: 0x7f9cff, careful: 0x7f9cff, hold: 0x6b7584 };
+const MOVE_COL = { sprint: 0xff5a5a, run: 0xff5a5a, walk: 0xf2f4f7, sneak: 0x7f9cff, careful: 0x7f9cff, hold: 0x6b7584, still: 0x4a5160, open: 0xffb347 };
 const pairKey = (a, b) => [a, b].sort().join('|');
 const hash = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) / 4294967296; };
 const KIND_COL = {
@@ -257,9 +257,12 @@ function buildState() {
     }
     return true;
   };
+  // Neuere Replays melden jedes Loch mit Lage und Größe (Simulator r6sim/destruction.py): dann bleibt
+  // die Wand stehen und nur das Loch wird gezeigt. Ältere Replays: ganze Wand weg wie bisher.
+  const geoHole = new Set(ev.filter(e => e.type === 'hole' && e.x != null && e.link).map(e => pairKey(...e.link)));
   for (const e of ev) {
-    if (e.type === 'breach' && e.wall) wallGone(pairKey(...e.wall), e.t);
-    if (e.type === 'gadget' && e.gadget === 'breach' && Array.isArray(e.target) && !S.reinforced.has(pairKey(...e.target))) wallGone(pairKey(...e.target), e.t + 0.5);
+    if (e.type === 'breach' && e.wall && !geoHole.has(pairKey(...e.wall))) wallGone(pairKey(...e.wall), e.t);
+    if (e.type === 'gadget' && e.gadget === 'breach' && Array.isArray(e.target) && !S.reinforced.has(pairKey(...e.target)) && !geoHole.has(pairKey(...e.target))) wallGone(pairKey(...e.target), e.t + 0.5);
   }
   // Barrikaden an Türen (bis sie eingeschlagen oder gesprengt werden)
   const barrEnd = {};
@@ -299,11 +302,11 @@ function buildState() {
   }
   // Löcher (Rotation, Murder, Drohne, Vault, Luke, Boden), falls der Simulator sie meldet
   // Löcher, die Verteidiger in der Vorbereitung mit Impacts machen (prep.holes): Rotationsloch bzw. offene Luke
-  const prepHoles = (prep.holes || []).map(k => ({ t: 0, type: 'hole', link: k, kind: idx.hatch[pairKey(...k)] ? 'hatch' : 'rotation', prep: true }));
+  const prepHoles = (prep.holes || []).filter(k => !geoHole.has(pairKey(...k))).map(k => ({ t: 0, type: 'hole', link: k, kind: idx.hatch[pairKey(...k)] ? 'hatch' : 'rotation', prep: true }));
   for (let e of ev.concat(prepHoles)) if (e.type === 'hole') {
     const key = e.link ? pairKey(...e.link) : null;
     if ((e.kind === 'hatch' || e.kind === 'floor') && key && idx.hatch[key]) { S.hatchOff.push({ key, t: e.t }); }
-    if (e.kind === 'full' && key) { wallGone(key, e.t); continue; }
+    if (e.kind === 'full' && key && e.x == null) { wallGone(key, e.t); continue; }
     let o;
     if (e.x != null) {
       let along;
@@ -327,12 +330,29 @@ function buildState() {
     if (e.kind === 'hatch' || e.kind === 'floor') {
       const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, e.d ?? o.w, 0.34), MAT.hole); m.position.set(o.x, -o.y, (e.z0 ?? o.z) + 0.02);
       add(m, e.t, Infinity, 'hole');
+      if (e.kind === 'floor' && e.t > 0) {   // Splitter auf dem Boden darunter
+        for (let i = 0; i < 3; i++) {
+          const rb = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 0.05), MAT.holeEdge);
+          rb.position.set(o.x + (hash(e.hid + 'a' + i) - 0.5) * 1.2, -(o.y + (hash(e.hid + 'b' + i) - 0.5) * 1.2), (e.z0 ?? 0) - 3.5 + 0.05);
+          add(rb, e.t, Infinity, 'rubble');
+        }
+      }
     } else {
       const m = panel(o, 0.36, MAT.hole); add(m, e.t, Infinity, 'hole');
       const rim = panel({ ...o, w: o.w + 0.08 }, 0.38, MAT.holeRim, o.h + 0.08, o.z - 0.04); rim.renderOrder = -1;
       add(rim, e.t, e.t + 2.5, 'rim');
       const edge = panel({ ...o, w: o.w + 0.12 }, 0.33, MAT.holeEdge, o.h + 0.12, o.z - 0.06); edge.renderOrder = -2;
       add(edge, e.t, Infinity, 'hole');
+      if (e.x != null && (e.kind === 'full' || e.kind === 'blast' || e.kind === 'melee') && e.t > 0) {   // Trümmer am Fuß der Wand
+        const n = e.kind === 'full' ? 6 : 3;
+        for (let i = 0; i < n; i++) {
+          const r = hash(e.hid + 'r' + i), r2 = hash(i + 'q' + e.hid), side = r2 < 0.5 ? -1 : 1;
+          const rb = new THREE.Mesh(new THREE.BoxGeometry(0.15 + r * 0.3, 0.15 + r2 * 0.3, 0.08 + r * 0.15), MAT.rubble);
+          const dx = o.along === 'x' ? (r - 0.5) * o.w : side * (0.3 + r * 0.6), dy = o.along === 'y' ? (r - 0.5) * o.w : side * (0.3 + r2 * 0.6);
+          rb.position.set(o.x + dx, -(o.y + dy), (e.z0 ?? 0) - (e.kind === 'full' ? 0 : 0.2) + 0.06);
+          rb.rotation.z = r * 3; add(rb, e.t, Infinity, 'rubble');
+        }
+      }
     }
   }
   // Rauch, Flash, Frag

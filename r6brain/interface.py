@@ -64,6 +64,8 @@ class Observation:
     primary_ammo: int = 30                         # Schuss im Magazin der Hauptwaffe
     reloading: bool = False
     cameras: int = 0                               # Verteidiger: so viele eigene Kameras laufen noch
+    opened: set = field(default_factory=set)       # Wände mit Loch (Link-Keys) und ("floor", Raum) für Bodenlöcher
+    my_drones: list = field(default_factory=list)  # Räume, in denen eigene Drohnen gerade stehen/fahren
 
 
 @dataclass
@@ -92,4 +94,8 @@ class Action:
     watch: str | None = None         # beim Halten: Nachbarraum, auf dessen Durchgang vorgezielt wird
     at_spawn: bool = False           # Angreifer drohnt noch am Spawn (abseits, von drinnen nicht zu sehen)
     look: float | None = None        # beim Laufen: Blick so viele Grad neben der Laufrichtung (Umschauen)
+    still: bool = False              # beim Halten: bewusst stillstehen (keine Korrekturschritte, lautlos)
+    open_wall: dict | None = None    # Loch machen: {"link": [a, b], "how": "shoot"|"melee"} oder
+                                     # {"floor": Raum darunter, "how": "shoot"} (Vertikalspiel)
+    drone_to: str | None = None      # eigene geparkte Drohne weiter in diesen Raum fahren
     note: str = ""                   # Debug: was denkt der Bot gerade
