@@ -88,6 +88,10 @@ Rundenlänge, Plant-Versuche, Headshot-Anteil, erster Kill, K/D gegen den Rang d
   nach Rolle einen leichten, mittleren oder schweren Körperbau (100/110/125 Lebenspunkte, Tempo).
 - **Am Boden:** ein tödlicher Körpertreffer wirft einen Spieler einmal pro Runde nur zu Boden; er
   kriecht, verblutet ohne Hilfe und kann von einem Mitspieler wiederbelebt werden.
+- **Kameras:** feste Kameras der Verteidiger (`cameras` in der Map-Datei oder feste Auswahl). Wer lebt,
+  schaut beim Halten zwischendurch drauf und ist dabei verwundbar; Tote schauen weiter zu und sagen an
+  (Angreifer über geparkte Drohnen). Angreifer schießen Kameras ab.
+- **Match:** `r6sim/match.py` spielt ein ganzes Match mit Seitenwechsel, Sieg bei 4 und Verlängerung.
 - Die ganze Liste, was vom Vorbild schon abgebildet ist und was noch fehlt: `docs/MECHANIKEN.md`.
 - **Abseilen:** Fenster im Obergeschoss sind von außen nur per Abseilen erreichbar (kostet Zeit, ist hörbar).
 - **Drohnen:** fahren wirklich vom Spieler Raum für Raum zum Ziel, passen unter Tür-Barrikaden und

@@ -92,6 +92,20 @@ class Layout:
                                 if l.kind in ("soft_wall", "hard_wall")
                                 and self.rooms[l.a].floor == self.rooms[l.b].floor
                                 and zlib.crc32("|".join(l.key).encode()) % 2 == 0}
+        # Feste Kameras der Verteidiger: aus der Map-Datei ("cameras": [Raum, ...]) oder, wenn dort
+        # nichts steht, fest gewählt: zwei Außenbereiche und vier Innenräume mit den meisten Durchgängen
+        # (Flure, Treppenhäuser). Positionen sind eigene Annahmen, nicht aus dem Vorbild übernommen.
+        if "cameras" in data:
+            self.cameras = [r for r in data["cameras"] if r in self.rooms]
+        else:
+            def score(rid):
+                n = sum(1 for l in self.adj[rid] if l.kind in ("door", "open", "stairs"))
+                return (-n, zlib.crc32(rid.encode()))
+            site_rooms = {r for s in self.sites for r in s["rooms"]}
+            outside = sorted((r for r in self.rooms if self.rooms[r].outside), key=score)[:2]
+            inside = sorted((r for r in self.rooms if not self.rooms[r].outside and r not in site_rooms),
+                            key=score)[:4]
+            self.cameras = outside + inside
         self.props: dict[str, Prop] = {}
         self.room_props: dict[str, list[Prop]] = {rid: [] for rid in self.rooms}
         for p in data.get("props", []):

@@ -33,6 +33,8 @@ DOWN_HP = 20            # so viel bleibt am Boden und nach dem Wiederbeleben [P]
 BLEED_TIME = 25.0       # am Boden bis zum Verbluten [S]
 REVIVE_TIME = 3.0       # Wiederbeleben dauert so lange, der Helfer ist dabei wehrlos [S]
 DOWN_SPEED = 0.5        # Kriechen am Boden [S]
+CAM_SWITCH = 3.0        # so lange bleibt ein Beobachter auf einer Kamera [S]
+CAM_AWAY = 0.5          # vom Kamerabild zurück zur Waffe: so viel später schussbereit [S]
 DOWN_OVERKILL = 30      # so viel Schaden über null hinaus: sofort tot statt am Boden [S]
 
 
@@ -107,6 +109,7 @@ class Agent:
     bleed_until: float = 0.0
     revive_t: float = 0.0
     reviving: int | None = None
+    observing: bool = False     # schaut gerade auf die Kameras
 
     def gun(self):
         return WEAPONS[self.weapon if self.hand == "primary" else "pistol"]
@@ -159,6 +162,7 @@ class Round:
         self.barricades: dict = {}      # Link-Key -> Segment (Holzbarrikade an Tür/Fenster)
         self.peek: set = set()          # Schusslöcher: Sicht ja, Durchgang nein
         self.drones: list[Drone] = []
+        self.cams: list[dict] = []      # feste Kameras der Verteidiger
         self.planted = False
         self.plant_room: str | None = None
         self.plant_t = 0.0
@@ -319,6 +323,11 @@ class Round:
                 self._hole("murder", key, by)
         for key in sorted(self.L.drone_holes):
             self._hole("drone", key)
+        for i, room in enumerate(self.L.cameras):
+            r = self.L.rooms[room]
+            x, y = self.G.nearest_cell(room, (r.x, r.y))
+            self.cams.append({"id": i, "room": room, "x": round(x, 2), "y": round(y, 2), "floor": r.floor,
+                              "alive": True, "seen": {}})
         prep = ({"t": 0, "type": "prep", "wires": [list(k) for k in sorted(self.wires)],
                             "barricades": [list(k) for k in self.barricades],
                             "holes": [list(k) for k in destroy],
@@ -497,14 +506,25 @@ class Round:
                             d.floor = self.L.rooms[d.room].floor
                     elif d.scan_until == -1.0:
                         d.scan_until = None
-            # Sehen: Gegner im selben Raum werden nach kurzer Zeit erkannt und ans Team gemeldet
-            if not d.parked:
-                p_see = 1 - (1 - (0.45 + 0.5 * d.owner.brain.p.intel)) ** (DT / 1.5)
+            # Sehen: Gegner im selben Raum werden nach kurzer Zeit erkannt und ans Team gemeldet.
+            # Geparkte Drohnen sind Kameras für tote Mitspieler (jeder schaut auf eine, sagt je nach Rang an).
+            watcher = None
+            if d.parked:
+                dead = [m for m in self.agents if m.team == d.owner.team and not m.alive]
+                parked = [x for x in self.drones if x.alive and x.parked]
+                slot = int(self.t // CAM_SWITCH)
+                watcher = next((m for m in dead if parked[(slot + m.id) % len(parked)] is d), None)
+            if not d.parked or watcher is not None:
+                src = watcher or d.owner
+                p_see = 1 - (1 - (0.45 + 0.5 * src.brain.p.intel)) ** (DT / 1.5)
+                if watcher is not None:
+                    p_see *= watcher.brain.p.callout_rate
                 for e in self.enemies(d.owner):
                     if e.room == d.room and self.t - d.seen.get(e.id, -9) > 4 and self.rng.random() < p_see:
                         d.seen[e.id] = self.t
                         info = EnemyInfo(e.id, d.room, self.t, "intel")
-                        d.owner.heard.append(info)
+                        if d.owner.alive:
+                            d.owner.heard.append(info)
                         for m in self.mates(d.owner):
                             if m.alive:
                                 m.inbox.append(info)
@@ -517,6 +537,52 @@ class Round:
                     d.alive = False
                     self.events.append({"t": round(self.t, 2), "type": "drone_destroyed", "by": g.id,
                                         "drone": d.id, "owner": d.owner.id, "room": d.room})
+                    for o in self.enemies(g):
+                        if o.room in self.L.hops(g.room, 1):
+                            o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard"))
+                    break
+
+    # ---------------------------------------------------------------- Kameras
+    def _cams_step(self):
+        """Feste Kameras der Verteidiger. Es schaut, wer tot ist (gibt Calls durch) oder wer lebt und
+        gerade bewusst aufs Kamerabild schaut. Jeder sieht nur eine Kamera gleichzeitig. Wer einen
+        Gegner markiert, zeigt ihn dem ganzen Team. Angreifer schießen Kameras ab, wenn sie sie bemerken."""
+        live = [c for c in self.cams if c["alive"]]
+        if not live:
+            return
+        defs = [a for a in self.agents if a.team == "defend"]
+        atks = [a for a in self.agents if a.team == "attack" and a.alive and self.t >= a.arrive_at
+                and not a.at_spawn]
+        slot = int(self.t // CAM_SWITCH)
+        for o in defs:
+            if o.down or (o.alive and not o.observing):
+                continue
+            cam = live[(slot + o.id) % len(live)]
+            p = o.brain.p
+            p_see = 1 - math.exp(-(0.8 + 1.2 * p.spot) * DT)
+            for e in atks:
+                if e.room != cam["room"] or self.t - cam["seen"].get(e.id, -9) < 4 or e.room in self.smoke \
+                        or self.rng.random() >= p_see:
+                    continue
+                cam["seen"][e.id] = self.t
+                # Tote müssen es ansagen (je nach Rang), Lebende markieren direkt
+                if not o.alive and self.rng.random() >= p.callout_rate:
+                    continue
+                info = EnemyInfo(e.id, e.room, self.t, "intel")
+                for m in defs:
+                    if m.alive and not m.down:
+                        (m.heard if m is o else m.inbox).append(info)
+                self.events.append({"t": round(self.t, 2), "type": "cam_spot", "cam": cam["id"], "by": o.id,
+                                    "enemy": e.id, "room": e.room})
+        for c in live:
+            for g in atks:
+                if g.room == c["room"] and not g.contacts and not g.down and self.t >= g.blinded_until \
+                        and g.reload_until is None and g.ammo[g.hand] > 0 \
+                        and self.rng.random() < 0.22 * g.brain.p.spot * DT:
+                    c["alive"] = False
+                    g.ammo[g.hand] -= 1
+                    self.events.append({"t": round(self.t, 2), "type": "camera_destroyed", "by": g.id,
+                                        "cam": c["id"], "room": c["room"]})
                     for o in self.enemies(g):
                         if o.room in self.L.hops(g.room, 1):
                             o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard"))
@@ -559,6 +625,7 @@ class Round:
         alive = [a for a in self.agents if a.alive]
         self._effects()
         self._drones_step()
+        self._cams_step()
         self._bleed()
         perc = {}
         pos0 = {a.id: (a.x, a.y) for a in alive}
@@ -596,13 +663,15 @@ class Round:
                         far = min(1.0, max(0.2, 1.3 - dist / 20.0))
                         if self.L.rooms[a.room].outside != self.L.rooms[e.room].outside:
                             far *= 0.5   # Hell/Dunkel-Kontrast und kleine Fensteröffnung [S]
+                        if a.observing:
+                            far *= 0.3   # Blick auf dem Kamerabild
                         if self.rng.random() < far * a.brain.human.spot_chance(
                                 DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
                                 self.t < a.blinded_until, e.room in self.smoke):
                             # Peeker's Advantage: wer in den Winkel schwingt, ist einen Moment früher dran
                             peek = PEEK_ADV if e.moving and not a.moving else 0.0
                             a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected) + peek
-                                                + self._ads(a),
+                                                + self._ads(a) + (CAM_AWAY if a.observing else 0.0),
                                                 "shots": 0, "expected": expected}
                 else:
                     a.contacts.pop(e.id, None)
@@ -633,7 +702,8 @@ class Round:
                 defuse_heard=self.defusing_room if a.team == "attack" else None,
                 mate_planting=self.planting_room if a.team == "attack" else None,
                 weapon=a.hand, weapon_class=a.gun().klass, ammo=a.ammo[a.hand], mag=a.gun().mag,
-                primary_ammo=a.ammo["primary"], reloading=a.reload_until is not None)
+                primary_ammo=a.ammo["primary"], reloading=a.reload_until is not None,
+                cameras=sum(c["alive"] for c in self.cams) if a.team == "defend" else 0)
             if self.record and (a.contacts or a.heard):
                 perc[a.id] = {"seen": list(a.contacts), "heard": sorted({i.id for i in a.heard})}
             a.heard, a.inbox, a.damaged_by = [], [], None
@@ -689,6 +759,7 @@ class Round:
                 "drones": [[d.id, d.owner.id, round(d.x, 2), round(d.y, 2), d.floor, int(d.alive)]
                            for d in self.drones],
                 "down": [g.id for g in self.agents if g.alive and g.down],
+                "observing": [g.id for g in self.agents if g.alive and g.observing],
                 "ammo": {g.id: [g.hand, g.ammo[g.hand], int(g.reload_until is not None)]
                          for g in self.agents if g.alive},
                 "perc": perc})
@@ -801,6 +872,7 @@ class Round:
             act.gadget = act.revive = act.cover = None
             act.stance, act.lean, act.speed = "prone", 0, "careful"
         a.holding = act.hold
+        a.observing = bool(act.observe and act.hold and a.team == "defend" and act.engage is None)
         a.watch = act.watch if act.hold else None
         a.at_spawn = act.at_spawn and self.L.rooms[a.room].outside
         a._speed = act.speed
@@ -1375,6 +1447,7 @@ class Round:
                                  for t in ("attack", "defend")},
                       "props": [vars(p) for p in self.L.props.values()],
                       "drone_holes": [list(k) for k in sorted(self.L.drone_holes)],
+                      "cameras": [{k: c[k] for k in ("id", "room", "x", "y", "floor")} for c in self.cams],
                       "frames": self.frames, "events": self.events}
         return RoundResult(winner, reason, round(self.t, 2), self.site["name"], self.planted, self.kills,
                            [(a.id, a.team, self.ranks[a.team], a.kills, a.alive) for a in self.agents],

@@ -222,6 +222,10 @@ class MapGeometry:
         if room not in self.cells:
             return [q]
         a, b = self.nearest_cell(room, p), self.nearest_cell(room, q)
+        if self.rooms[room].get("outside") and math.dist(b, q) > 1.0:
+            # Ziel liegt außerhalb des eigenen Außenbereichs (z. B. Fenster im Obergeschoss an einer
+            # anderen Hausseite): draußen ums Haus herum, über die Zellen aller Außenbereiche
+            b = min(self._path_cells(room), key=lambda c: (c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2)
         start = [] if self.inside(room, *p) and math.dist(a, p) < 0.3 else [a]
         if self._clear_body(a, q, room) and self._clear_body(a, b, room):
             return start + [q]
@@ -232,7 +236,25 @@ class MapGeometry:
             if len(cache) > 20000:
                 cache.clear()      # vorher leeren: sonst fehlte der gerade berechnete Weg (KeyError in langen Läufen)
             path = cache[key] = self._grid_path(room, a, b)
-        return start + list(path) + [q]
+        last = path[-1] if path else a
+        # das letzte Stück nur gehen, wenn es frei ist: nie geradeaus durch eine Wand zum Ziel
+        if math.dist(last, q) < 1.0 or self._clear_body(last, q, room):
+            return start + list(path) + [q]
+        return start + list(path) if (start or path) else [a]
+
+    def _path_cells(self, room: str) -> set:
+        """Zellen für die Wegsuche: drinnen die des Raums, draußen die aller Außenbereiche der Etage
+        (man läuft ums Haus, auch wenn der eigene Außenbereich dort endet)."""
+        cache = self.__dict__.setdefault("_pathcells", {})
+        if room not in cache:
+            r = self.rooms[room]
+            if r.get("outside"):
+                rnd = lambda c: (round(c[0], 3), round(c[1], 3))
+                cache[room] = {rnd(c) for o in self.rooms.values()
+                               if o.get("outside") and o["floor"] == r["floor"] for c in self.cells.get(o["id"], ())}
+            else:
+                cache[room] = {(round(c[0], 3), round(c[1], 3)) for c in self._cellset(room)}
+        return cache[room]
 
     def _clear_body(self, p, q, room: str, r: float = 0.25) -> bool:
         """Freie Linie mit Körperbreite: auch links und rechts versetzt keine Wand."""
@@ -248,11 +270,10 @@ class MapGeometry:
 
     def _grid_path(self, room: str, a, b) -> list:
         import heapq
-        S = self._cellset(room)
+        S = self._path_cells(room)
         steps = [(CELL, 0, 1.0), (-CELL, 0, 1.0), (0, CELL, 1.0), (0, -CELL, 1.0),
                  (CELL, CELL, 1.414), (CELL, -CELL, 1.414), (-CELL, CELL, 1.414), (-CELL, -CELL, 1.414)]
         rnd = lambda c: (round(c[0], 3), round(c[1], 3))
-        S = {rnd(c) for c in S}
         a, b = rnd(a), rnd(b)
         dist, prev, pq = {a: 0.0}, {}, [(0.0, a)]
         while pq:
@@ -272,7 +293,10 @@ class MapGeometry:
                     dist[n], prev[n] = nd, c
                     heapq.heappush(pq, (nd, n))
         if b not in dist:
-            return [b]
+            # nicht erreichbar: so nah heran wie möglich, statt geradeaus durch die Wand
+            b = min(dist, key=lambda c: (c[0] - b[0]) ** 2 + (c[1] - b[1]) ** 2)
+            if b == a:
+                return []
         path = [b]
         while path[-1] != a:
             path.append(prev[path[-1]])

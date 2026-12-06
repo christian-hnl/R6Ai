@@ -63,6 +63,7 @@ class Observation:
     mag: int = 30                                  # Magazingröße der Waffe in der Hand
     primary_ammo: int = 30                         # Schuss im Magazin der Hauptwaffe
     reloading: bool = False
+    cameras: int = 0                               # Verteidiger: so viele eigene Kameras laufen noch
 
 
 @dataclass
@@ -81,6 +82,7 @@ class Action:
     reload: bool = False             # Waffe in der Hand nachladen
     weapon: str | None = None        # auf "primary" oder "secondary" wechseln (None = behalten)
     revive: int | None = None        # diesen Mitspieler (am Boden) wiederbeleben
+    observe: bool = False            # Verteidiger, nur beim Halten: auf die Kameras schauen (dabei fast blind)
     callouts: list[EnemyInfo] = field(default_factory=list)
     # nur in setup()
     reinforce: list[tuple] = field(default_factory=list)

@@ -118,3 +118,43 @@ def test_rounds_use_new_mechanics_and_stay_deterministic():
         assert all("down" in f and "ammo" in f for f in res.replay["frames"])
         assert all(lo["build"] in BUILDS for lo in res.replay["loadouts"].values())
     assert {"down", "reload"} <= seen
+
+
+def test_cameras_report_and_can_be_destroyed():
+    assert 3 <= len(L.cameras) <= 6
+    seen = set()
+    for seed in range(8):
+        x = Round(L, "platinum", "platinum", seed, record=True)
+        res = x.run()
+        seen |= {e["type"] for e in x.events}
+        assert len(res.replay["cameras"]) == len(L.cameras)
+    assert {"cam_spot", "camera_destroyed"} <= seen
+    # ein toter Verteidiger sagt an, was er auf der Kamera sieht
+    r = Round(L, "champion", "champion", 1)
+    a, d = _pair(r)
+    d.alive = False
+    cam = r.cams[0]
+    for c in r.cams[1:]:
+        c["alive"] = False
+    a.room, a.arrive_at, a.at_spawn = cam["room"], 0.0, False
+    mate = next(x for x in r.agents if x.team == "defend" and x.alive)
+    for _ in range(200):
+        r._cams_step()
+        r.t += DT
+        if not cam["alive"] or any(i.id == a.id for i in mate.inbox):
+            break
+    assert any(i.id == a.id and i.source == "intel" for i in mate.inbox) or not cam["alive"]
+
+
+def test_match_format_swaps_sides_and_ends():
+    from r6sim.match import SWAP_AFTER, WIN_ROUNDS, play_match
+    m = play_match(L, "gold", "gold", seed=3)
+    assert m.winner in ("A", "B")
+    assert max(m.score.values()) >= WIN_ROUNDS and 4 <= len(m.rounds) <= 9
+    assert all(r["attack"] == "A" for r in m.rounds[:SWAP_AFTER])
+    if not m.overtime and len(m.rounds) > SWAP_AFTER:
+        assert all(r["attack"] == "B" for r in m.rounds[SWAP_AFTER:])
+    # klar besseres Team gewinnt fast immer, egal auf welcher Seite es anfängt
+    wins = sum(play_match(L, "diamond", "silver", seed=s).winner == "A" for s in range(4))
+    wins += sum(play_match(L, "silver", "diamond", seed=s).winner == "B" for s in range(4))
+    assert wins >= 7
