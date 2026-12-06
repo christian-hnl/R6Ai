@@ -45,7 +45,8 @@ def to_rows(res, layout_path: str) -> list:
 
 def _job(args):
     use_motion, path, seeds = args
-    brain_mod.USE_MOTION = use_motion
+    brain_mod.USE_MOTION = bool(use_motion)
+    brain_mod.USE_MOTION_LOOK = use_motion == "look"
     L = Layout.load(path)
     rows = []
     for s in seeds:
@@ -94,7 +95,8 @@ def main():
     ap = argparse.ArgumentParser(description="Bewegung der Bots gegen echte Runden messen")
     ap.add_argument("--rounds", type=int, default=80)
     ap.add_argument("--human", help="Ordner mit echten Runden (sonst Referenz aus motion_human.json)")
-    ap.add_argument("--compare", action="store_true", help="auch ohne Bewegungsnetz (alte Markov-Kette) messen")
+    ap.add_argument("--compare", action="store_true", help="auch ohne Bewegungsnetz (alte Markov-Kette) und mit "
+                                                          "Blick aus dem Netz messen")
     args = ap.parse_args()
     if args.human:
         rows = [r for v in load_dir(Path(args.human)).values() for r in v]
@@ -107,7 +109,8 @@ def main():
     with Pool(os.cpu_count()) as pool:
         if args.compare:
             report("Bots ohne Netz", measure(False, args.rounds, pool), ref_t, ref_l, ref_mean)
-        report("Bots mit Netz", measure(True, args.rounds, pool), ref_t, ref_l, ref_mean)
+            report("Netz: Tempo + Blick", measure("look", args.rounds, pool), ref_t, ref_l, ref_mean)
+        report("Netz: Tempo (Standard)", measure(True, args.rounds, pool), ref_t, ref_l, ref_mean)
 
 
 if __name__ == "__main__":

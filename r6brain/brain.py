@@ -23,6 +23,9 @@ from .policy import N_BASE, DecisionPolicy, default_policy
 from .tactic import default_tactic
 
 USE_MOTION = True    # Bewegungsnetz aus echten Runden nutzen (für Vergleiche abschaltbar)
+# Blick aus dem Netz: gemessen (r6sim.humanlike) schauen die Bots damit weiter von der Laufrichtung weg als
+# Menschen (Mittel 78 statt 55 Grad); das regelbasierte Umschauen der Engine liegt näher (57 Grad). Daher aus.
+USE_MOTION_LOOK = False
 ROUTE_AVOID = 25.0   # Zusatzkosten je Raum, um eine andere Route als die kürzeste zu erzwingen
 
 # Team-Taktiken. Gewichte: (Copper-Team, Champion-Team); dazwischen wird interpoliert.
@@ -301,7 +304,7 @@ class Brain:
             state = self._motion_step(obs, since)
         else:
             state = self.tempo.step(self.team, obs.t, since)
-        if self.motion_state[1] is not None and not a.hold:
+        if USE_MOTION_LOOK and self.motion_state[1] is not None and not a.hold:
             a.look = self.motion_state[1]
         if (state is None or a.hold or a.plant or a.defuse or not a.path or obs.planted or obs.time_left < 35
                 or a.note.startswith(self.URGENT)):

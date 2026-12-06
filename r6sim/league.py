@@ -145,7 +145,7 @@ def evaluate(net: TacticNet, pool: Pool, rounds: int = 160, ranks=("copper", "si
 
 def train(minutes: float, out: str = str(FILE), resume: bool = False, procs: int | None = None,
           rounds_per_iter: int = 160, explore: float = 0.05, seed: int = 1, eval_rounds: int = 160,
-          snapshot_every: int = 10, max_iters: int | None = None, log=print) -> TacticNet:
+          snapshot_every: int = 10, max_iters: int | None = None, lr: float = 1e-3, log=print) -> TacticNet:
     procs = procs or os.cpu_count() or 1
     net = (TacticNet.load(out) if resume and os.path.exists(out) else None) or TacticNet(seed=seed)
     rounds0 = net.meta.get("rounds", 0)
@@ -171,7 +171,7 @@ def train(minutes: float, out: str = str(FILE), resume: bool = False, procs: int
                     c[0] += a
                     c[1] += b
             rounds += n
-            st = ppo_update(net, samples, seed=it) if samples else {}
+            st = ppo_update(net, samples, lr=lr, seed=it) if samples else {}
             it += 1
             hist.append((wins / max(1, n), by_opp))
             if it % snapshot_every == 0:
@@ -203,6 +203,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds-per-iter", type=int, default=160)
     ap.add_argument("--eval-rounds", type=int, default=160)
+    ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--eval-only", action="store_true")
     args = ap.parse_args()
     if args.eval_only:
@@ -211,7 +212,7 @@ def main():
             print(json.dumps(evaluate(net, pool, args.eval_rounds), indent=1))
         return
     train(args.minutes, args.out, args.resume, args.procs, args.rounds_per_iter, seed=args.seed,
-          eval_rounds=args.eval_rounds)
+          eval_rounds=args.eval_rounds, lr=args.lr)
 
 
 if __name__ == "__main__":

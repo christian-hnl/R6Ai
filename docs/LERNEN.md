@@ -61,9 +61,8 @@ In eigenem Code: `Round(..., policies={"attack": False})` schaltet das Gelernte 
 
 ## Grenzen (ehrlich)
 
-- **Kein tiefes Reinforcement Learning.** Es ist ein kleines lineares Modell über Entscheidungen,
-  die die Regeln vorgeben. Die Bots erfinden keine neuen Taktiken; sie lernen, vorhandene Optionen
-  zur richtigen Zeit zu wählen.
+- **Optionen bleiben vorgegeben.** Auch das Taktik-Netz (PPO) wählt zwischen Optionen, die die Regeln anbieten
+  (jetzt inklusive alternativer Routen); es erfindet keine neuen Taktiken. Siehe Abschnitt "Neu (6. Dezember 2026)".
 - **Self-Play optimiert Siege im Simulator, nicht Menschlichkeit.** Menschlich bleibt es durch den
   Prior und die Grenzen. Ob es menschlich *aussieht*, zeigen die Scorecard und das Zuschauen im
   Dashboard, nicht die Siegquote.
@@ -72,6 +71,105 @@ In eigenem Code: `Round(..., policies={"attack": False})` schaltet das Gelernte 
 - Bekannte Abweichungen: Hohe Ränge warten lange am Spawn, bevor sie ins Gebäude gehen (echte
   Teams nehmen früher Map Control), und geplantet wird in zu wenigen Runden, weil die meisten Runden
   vorher durch Eliminierung enden.
+
+## Neu (6. Dezember 2026): größere Modelle, echte Daten, Self-Play-Liga
+
+### Woher die Daten kommen (ehrlich)
+
+- **Echte Siege-Replays fremder Spieler oder Profi-Matches gibt es nicht öffentlich** in nutzbarer Form;
+  Ubisoft gibt keine Positionsdaten heraus, und Tracker-Seiten zu scrapen verbietet sich (siehe `DATEN.md`).
+- **Genutzt werden deine eigenen Replays** (`python -m r6data`, 35 Runden aus 7 Matches, 5 Bilder/s,
+  Position und Blickrichtung aller 10 Spieler, Kills). Das sind rund 20.000 Beispiele "Lage -> was tat der
+  Mensch in der nächsten Sekunde". Ohne Rang, ohne Lehnen und ohne Schüsse.
+- Für Taktik gibt es keine echten Daten. Dort lernen die Bots aus **Self-Play**, gestartet von den
+  Regel-Experten (Rang-Gewohnheiten aus der Recherche).
+
+### Bewegungsnetz aus echten Runden (`r6brain/motion.py`, Imitation Learning)
+
+Neuronales Netz (17 Eingaben, 2×64, rund 6.000 Gewichte) sagt pro Sekunde Tempo (stehen bis sprinten) und
+Blickabweichung von der Laufrichtung voraus, aus Seite, Zeit, Zeit seit dem letzten Kill, eigenem Tempo,
+lebenden Spielern und Abstand zu Mitspielern. Ersetzt die Markov-Kette aus `tempo.py`.
+
+    python -m r6data.train_motion replays/human
+
+Kreuzvalidierung über ganze Matches (Fehler auf ungesehenen Matches, kleiner ist besser):
+
+| | Netz | Markov-Kette | reine Häufigkeit |
+|---|---|---|---|
+| Tempo | **1,320** | 1,353 | 1,564 |
+| Blick | **1,578** | 1,633 | 1,719 |
+
+Messung im Simulator (`python -m r6sim.humanlike --compare`, 80 Runden, Abstand der Verteilungen zu den
+echten Runden, Jensen-Shannon, 0 = gleich):
+
+| | Tempo | Blick | Blick im Mittel |
+|---|---|---|---|
+| Mensch | – | – | 55° |
+| Bots mit Markov-Kette (vorher) | 0,059 | 0,037 | 57° |
+| Bots mit Netz für Tempo (jetzt Standard) | 0,065 | 0,038 | 56° |
+| Bots mit Netz für Tempo und Blick | 0,066 | 0,039 | 78° |
+
+Ehrlich: Das Netz sagt echte Menschen besser voraus, im Simulator wird die Bewegung dadurch aber **nicht
+messbar menschlicher**. Der Grund ist strukturell: Bots rennen in 3 % der Sekunden, Menschen in 20 %, weil
+die Regeln (Laufwege, Türen, Vorsicht) das Tempo meist selbst festlegen und das Netz nur unterwegs mitredet.
+Den gelernten Blick haben wir abgeschaltet (`USE_MOTION_LOOK`), weil die Bots damit weiter wegschauen als
+Menschen; Schnittstelle (`Action.look`) und Engine-Umsetzung bleiben für später.
+
+### Taktik-Netz mit PPO in einer Self-Play-Liga (`r6brain/tactic.py`, `r6sim/league.py`)
+
+- Ein gemeinsames Netz für alle Entscheidungen (rund 33.000 Gewichte statt rund 1.000 im linearen Modell):
+  Lage (32 Merkmale), welche Entscheidung, welche Option, Merkmale der Option.
+- Neue Entscheidung **Route**: bis zu drei verschiedene Wege zum Ziel (kürzester, zwei Umwege), mit Umweg,
+  Anteil draußen und bekannter Gefahr als Merkmale. Gewohnheit: schwache Spieler nehmen fast immer den
+  kürzesten Weg, gute variieren.
+- Gewählt wird weiter menschlich: `Logit = log(Prior) + Rationalität × 2 × tanh(Netz)`. Ein untrainiertes
+  Netz spielt exakt wie die Regeln.
+- Training: PPO (Policy-Gradient mit Wert-Netz als Vergleich), Gegner aus einer Liga: das Netz selbst,
+  frühere Stände, reine Regeln, das alte lineare Modell.
+
+      python -m r6sim.league --minutes 90          # trainieren
+      python -m r6sim.league --eval-only           # messen
+
+Ergebnis nach rund 38.000 Runden (je Rang 120 Testrunden, beide Seiten, gleiche Seeds):
+
+| Rang | Netz gegen Regeln | lineares Modell gegen Regeln | Netz gegen lineares Modell |
+|---|---|---|---|
+| Copper | +0,4 pp | −0,4 pp | 49,6 % |
+| Silver | +1,7 pp | −0,8 pp | 53,3 % |
+| Gold | −1,2 pp | +1,2 pp | 50,4 % |
+| Diamond | +0,4 pp | −3,8 pp | 47,9 % |
+| Champion | −0,4 pp | −4,2 pp | 47,1 % |
+| Mittel | **+0,2 pp** | −1,6 pp | 49,7 % |
+
+Ehrlich: **kein messbarer Gewinn** (Messfehler im Mittel rund ±2 pp, je Rang rund ±4,5). Das Netz hat sich
+kaum von den Gewohnheiten entfernt (KL-Abstand zum Prior rund 0,01). Wahrscheinliche Gründe: Der Ausgang
+einer Runde hängt im Simulator vor allem an Gefechten und Mechanik, nicht an diesen Entscheidungen; das
+Lernsignal (nur Sieg/Niederlage pro Runde) ist sehr verrauscht; und der Deckel hält die Bots absichtlich
+nahe an menschlichen Gewohnheiten.
+
+### Scorecard
+
+`python -m r6sim.bench --per-map --rounds 120` (gleiche Seeds wie vorher):
+
+| | Lagerhaus | Chalet | Summe |
+|---|---|---|---|
+| vorher (main, 6. Dezember) | 39 von 47 | 31 von 47 | **70 von 94** |
+| jetzt (Bewegungsnetz Tempo, Routenwahl, Taktik-Netz) | 42 von 47 | 36 von 47 | **78 von 94** |
+
+Besser: Rundenlänge liegt jetzt in allen 16 Rang/Map-Kombinationen im Zielband (vorher 13), weil Bots über
+Umwege und mit menschlicherem Tempo laufen; Plant-Versuche hoher Ränge passen öfter. Schlechter: Auf Chalet
+gewinnt der Angriff in Copper, Gold, Platin und Emerald zu selten (31–43 % statt ab 40/45 %). Ein Teil der +8
+ist Rauschen (bei 120 Runden je Rang schwanken einzelne Werte um ±4,5 pp); ein erster Lauf mit
+eingeschaltetem Blick-Netz ergab 75 von 94.
+
+### Was es bräuchte, damit "extrem menschlich" wirklich messbar wird
+
+1. **Viel mehr echte Runden**, idealerweise mit Rang: 35 Runden reichen für Tempo, nicht für Wege und Taktik.
+   Jede weitere eigene Session hilft (`python -m r6data`, dann `train_motion`).
+2. **Die Bewegung direkter ans Netz geben** (Tempo nicht nur unterwegs, sondern auch Wege und Halten), dann
+   kann das Gelernte auch im Simulator durchschlagen.
+3. **Dichteres Lernsignal** für Taktik (z. B. Zwischenbelohnungen für Info, Trades, Plant), deutlich mehr
+   Runden (über Nacht) oder Imitation aus echten Rundenverläufen, sobald genug Daten da sind.
 
 ## Messwerte (5. Dezember 2026, nach Geometrie- und Setup-Fixes)
 
