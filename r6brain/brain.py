@@ -118,6 +118,8 @@ class Brain:
         self.planting = False
         self.plant_through: bool | None = None
         self.back_until = -1.0
+        self.empty_swap: bool | None = None        # leeres Magazin im Duell: zur Pistole greifen?
+        self.revive_pick: dict[int, bool] = {}     # je Mitspieler am Boden: helfe ich ihm auf?
 
     # ------------------------------------------------------- Gelernte Entscheidungen
     def _feats(self, obs: Observation | None, extra=()) -> list[float]:
@@ -205,6 +207,21 @@ class Brain:
                 a.note = "plantet weiter"
                 return a
         self.planting = False
+        if obs.me.downed:
+            # am Boden: aus der Schusslinie kriechen, Richtung Mitspieler, und auf Hilfe hoffen
+            a.stance = "prone"
+            mates = [m for m in obs.teammates if m.alive and not m.downed]
+            goal = self.prev_room
+            if mates:
+                hops = self.L.hops(room, 6)
+                goal = min(mates, key=lambda m: hops.get(m.room, 9)).room
+            if goal and goal != room and not any(e.room == goal for e in self.known.values()):
+                self._go(obs, a, goal, "careful")
+            else:
+                a.hold = True
+            a.note = "am Boden"
+            return a
+        self._weapon_choice(obs, a)
         if obs.visible_enemies or obs.damaged_by is not None:
             fight = self._fight(obs, a)
             if fight:
@@ -212,6 +229,8 @@ class Brain:
                     fight.cover = self._cover(obs)
                 self._posture(obs, fight, fighting=True)
                 return fight
+        if self._revive(obs, a):
+            return a
 
         dead = {m.id: m.room for m in obs.teammates if not m.alive}
         new_dead = [r for i, r in dead.items() if i not in self.dead_seen]
@@ -252,6 +271,67 @@ class Brain:
                                    obs.me.room, newest)
             a.watch = w
         return a
+
+    def _weapon_choice(self, obs: Observation, a: Action):
+        """Nachladen und Waffenwechsel. Gute Spieler laden in Deckung nach und greifen im Duell
+        mit leerem Magazin zur Pistole; schwache laden nach jedem Gefecht sofort nach, auch wenn
+        nebenan noch jemand ist. Schrotflinte auf Distanz: Pistole."""
+        tgt = min(obs.visible_enemies, key=lambda e: e.dist if e.dist is not None else 0.0, default=None)
+        if tgt is not None:
+            far = tgt.dist is not None and tgt.dist > 9.0
+            if obs.weapon == "primary":
+                if obs.ammo <= 0 and not obs.reloading:
+                    if self.empty_swap is None:
+                        self.empty_swap = self.rng.random() < 0.15 + 0.75 * self.skill
+                    if self.empty_swap:
+                        a.weapon = "secondary"
+                elif obs.weapon_class == "shotgun" and far and self.rng.random() < 0.5 + 0.5 * self.skill:
+                    a.weapon = "secondary"
+            elif obs.ammo <= 0 and obs.primary_ammo > 0:
+                a.weapon = "primary"
+            return
+        self.empty_swap = None
+        if obs.weapon == "secondary":
+            a.weapon = "primary"
+            return
+        if obs.reloading or obs.ammo >= obs.mag:
+            return
+        near = self.L.neighbors(obs.me.room)
+        threat = any((e.room in near or e.room == obs.me.room) and obs.t - e.t < 4 for e in self.known.values())
+        if obs.ammo <= 0:
+            a.reload = True
+        elif threat:
+            # mit Gegner nebenan nachladen ist ein typischer Anfängerfehler
+            a.reload = obs.ammo < obs.mag * 0.5 and self.rng.random() < 0.5 * (1 - self.skill)
+        else:
+            a.reload = obs.ammo < obs.mag * (0.9 - 0.3 * self.skill)
+
+    def _revive(self, obs: Observation, a: Action) -> bool:
+        """Mitspieler am Boden aufheben, wenn es die Lage erlaubt (Teamplay, keine Gegner im Blick)."""
+        downed = [m for m in obs.teammates if m.alive and m.downed]
+        if not downed:
+            self.revive_pick.clear()
+            return False
+        if (obs.me.has_defuser and obs.time_left < 25) or (obs.planted and self.team == "defend"
+                                                             and obs.time_left < 12):
+            return False
+        hops = self.L.hops(obs.me.room, 2)
+        for m in sorted(downed, key=lambda m: hops.get(m.room, 9)):
+            if m.room not in hops:
+                continue
+            if m.id not in self.revive_pick:
+                d = hops[m.room]
+                danger = any(e.room == m.room and obs.t - e.t < 4 for e in self.known.values())
+                p = (0.15 + 0.8 * self.p.teamplay) * (1.0 if d == 0 else 0.7 if d == 1 else 0.4)
+                self.revive_pick[m.id] = self.rng.random() < p * (0.35 if danger else 1.0)
+            if not self.revive_pick[m.id]:
+                continue
+            a.revive = m.id
+            if m.room != obs.me.room:
+                self._go(obs, a, m.room, "run")
+            a.note = f"hilft {m.id} auf"
+            return True
+        return False
 
     def _watch(self, obs: Observation) -> str | None:
         """Pre-Aim: auf welchen Durchgang zielt man beim Halten vor? Nur aus eigenem Wissen:
@@ -602,7 +682,8 @@ class Brain:
                     a.note = "zieht sich zurück"
                     return a
             return None
-        tgt = min(targets, key=lambda e: 0 if e.room == obs.me.room else 1)
+        # erst die, die noch schießen können; wer am Boden liegt, kommt danach dran
+        tgt = min(targets, key=lambda e: (e.downed, 0 if e.room == obs.me.room else 1))
         a.engage = tgt.id
         if tgt.id not in self.contact:
             # Pro Kontakt einmal entscheiden: stehen und schießen oder weiterlaufen/chasen

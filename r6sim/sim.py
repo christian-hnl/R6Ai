@@ -11,6 +11,8 @@ from r6brain.personality import Personality, sample_personality
 from r6brain.layout import CROSS_COST
 from r6sim.geometry import MapGeometry
 from r6sim.blockout import FLOOR_H
+from r6sim.weapons import (BUILDS, HS_CAL, LIMB_FACTOR, LIMB_SHARE, RESERVE_MAGS, SPRINT_OUT, SWAP_TIME, WEAPONS,
+                           build_for, primary_for)
 
 DT = 0.25
 ROUND_TIME = 180.0
@@ -27,8 +29,11 @@ DRONE_TIME = 3.0
 DRONE_SPEED = 5.0
 PEEK_ADV = 0.08
 DRONE_SCAN = 2.0
-BODY_DMG = 34
-RPS = 9.0
+DOWN_HP = 20            # so viel bleibt am Boden und nach dem Wiederbeleben [P]
+BLEED_TIME = 25.0       # am Boden bis zum Verbluten [S]
+REVIVE_TIME = 3.0       # Wiederbeleben dauert so lange, der Helfer ist dabei wehrlos [S]
+DOWN_SPEED = 0.5        # Kriechen am Boden [S]
+DOWN_OVERKILL = 30      # so viel Schaden über null hinaus: sofort tot statt am Boden [S]
 
 
 @dataclass
@@ -84,6 +89,27 @@ class Agent:
     next_look: float = 0.0
     look_room: str | None = None
     yaw: float = 0.0            # Blickrichtung (Radiant, atan2(dy, dx) im Grundriss)
+    # Waffen: Hauptwaffe und Pistole, je eigenes Magazin (r6sim/weapons.py)
+    weapon: str = "assault_rifle"
+    build: str = "medium"
+    max_hp: int = 100
+    hand: str = "primary"
+    ammo: dict = field(default_factory=dict)       # primary/secondary -> Schuss im Magazin
+    reserve: int = 0                               # Ersatzmagazine der Hauptwaffe
+    fire_ready: float = 0.0                        # Waffenwechsel läuft bis
+    reload_until: float | None = None
+    shots_total: int = 0
+    # Am Boden (DBNO): einmal pro Runde, verblutet ohne Hilfe
+    down: bool = False
+    was_down: bool = False
+    downed_by: int | None = None
+    downed_at: float = -1.0
+    bleed_until: float = 0.0
+    revive_t: float = 0.0
+    reviving: int | None = None
+
+    def gun(self):
+        return WEAPONS[self.weapon if self.hand == "primary" else "pistol"]
 
 
 @dataclass
@@ -116,6 +142,7 @@ class RoundResult:
     replay: dict | None = None
     plant_possible: bool = False   # Defuser-Träger stand ohne Gegner im Blick in der Site
     plant_tried: bool = False      # und hat zum Planten angesetzt
+    first_contact: float | None = None   # erstes entschiedenes Gefecht: erster Spieler am Boden oder tot
 
 
 class Round:
@@ -138,6 +165,7 @@ class Round:
         self.defuser_room: str | None = None
         self.site_found = False   # Angreifer haben die echte Site gefunden
         self.kills: list = []
+        self.first_contact: float | None = None
         self.events: list = []
         self.frames: list = []
         self.record = record
@@ -165,6 +193,10 @@ class Round:
                 ag = Agent(aid, team, slot, brain, "", 0, 0, 0, off)
                 ag.gadgets = self._loadout(team, slot, pers)
                 ag.weapon = self._weapon(team, slot, pers)
+                b = build_for(pers.role)
+                ag.build, ag.hp, ag.max_hp = b.id, b.hp, b.hp
+                ag.ammo = {"primary": WEAPONS[ag.weapon].mag, "secondary": WEAPONS["pistol"].mag}
+                ag.reserve = RESERVE_MAGS
                 self.agents.append(ag)
         self._setup()
 
@@ -184,15 +216,9 @@ class Round:
 
     @staticmethod
     def _weapon(team: str, slot: int, pers: Personality) -> str:
-        """Generische Hauptwaffe, nur für die Anzeige (Ego-Sicht im Dashboard); die Treffer-Mechanik
-        hängt am Rang, nicht an der Waffe. Feste Wahl aus Persönlichkeit und Rolle, ohne Zufall."""
-        if team == "attack":
-            if slot in (0, 3) and pers.aggression > 0.55:
-                return "smg"
-            return "assault_rifle"
-        if pers.role == "roamer" or pers.aggression > 0.6:
-            return "smg"
-        return "shotgun" if slot % 3 == 1 else "smg"
+        """Hauptwaffe (eigene, generische Waffen aus r6sim/weapons.py). Feste Wahl aus
+        Persönlichkeit und Rolle, ohne Zufall."""
+        return primary_for(team, slot, pers.role, pers.aggression, pers.patience)
 
     def _probes(self, room: str):
         cache = self.__dict__.setdefault("_probe_cache", {})
@@ -324,7 +350,11 @@ class Round:
         return [o for o in self.agents if o.team == ag.team and o.id != ag.id]
 
     def view(self, ag: Agent) -> AgentView:
-        return AgentView(ag.id, ag.room, ag.hp, ag.alive, ag.moving, ag.has_defuser, (ag.x, ag.y))
+        return AgentView(ag.id, ag.room, ag.hp, ag.alive, ag.moving, ag.has_defuser, (ag.x, ag.y),
+                         ag.down, ag.max_hp)
+
+    def standing(self, team: str):
+        return [a for a in self.agents if a.team == team and a.alive and not a.down]
 
     def _near_rooms(self, room: str) -> set:
         """Räume, aus denen man Schritte hört: direkt verbunden (auch durch Wände/Böden)
@@ -482,7 +512,7 @@ class Round:
                     self.site_found = True
             # Abschießen: Verteidiger im Raum bemerken die Drohne (gute schneller) und zerstören sie
             for g in self.enemies(d.owner):
-                if g.room == d.room and not g.contacts and self.t >= g.blinded_until \
+                if g.room == d.room and not g.contacts and not g.down and self.t >= g.blinded_until \
                         and self.rng.random() < (0.08 if d.parked else 0.28) * g.brain.p.spot * DT:
                     d.alive = False
                     self.events.append({"t": round(self.t, 2), "type": "drone_destroyed", "by": g.id,
@@ -529,12 +559,16 @@ class Round:
         alive = [a for a in self.agents if a.alive]
         self._effects()
         self._drones_step()
+        self._bleed()
         perc = {}
         pos0 = {a.id: (a.x, a.y) for a in alive}
         alive = [a for a in alive if a.alive]
         # 1) Wahrnehmung
         for a in alive:
             if self.t < a.arrive_at:
+                continue
+            if a.down:
+                a.contacts.clear()
                 continue
             for e in self.enemies(a):
                 if self.t < e.arrive_at:
@@ -567,7 +601,8 @@ class Round:
                                 self.t < a.blinded_until, e.room in self.smoke):
                             # Peeker's Advantage: wer in den Winkel schwingt, ist einen Moment früher dran
                             peek = PEEK_ADV if e.moving and not a.moving else 0.0
-                            a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected) + peek,
+                            a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected) + peek
+                                                + self._ads(a),
                                                 "shots": 0, "expected": expected}
                 else:
                     a.contacts.pop(e.id, None)
@@ -582,7 +617,9 @@ class Round:
             obs = Observation(
                 t=self.t, time_left=tl, team=a.team, slot=a.slot, me=self.view(a),
                 teammates=[self.view(m) for m in self.mates(a)],
-                visible_enemies=[EnemyInfo(cid, self.agents[cid].room, self.t, "seen") for cid in a.contacts],
+                visible_enemies=[EnemyInfo(cid, self.agents[cid].room, self.t, "seen", self.agents[cid].down,
+                                           round(math.dist((a.x, a.y), (self.agents[cid].x, self.agents[cid].y)), 1))
+                                 for cid in a.contacts],
                 heard=a.heard, callouts=a.inbox, damaged_by=a.damaged_by,
                 destroyed=self.destroyed, reinforced=self.reinforced, planted=self.planted,
                 plant_room=self.plant_room,
@@ -594,7 +631,9 @@ class Round:
                 plant_heard=self.planting_room if a.team == "defend" and self.planting_room
                 and a.room in self.L.hops(self.planting_room, 3) else None,
                 defuse_heard=self.defusing_room if a.team == "attack" else None,
-                mate_planting=self.planting_room if a.team == "attack" else None)
+                mate_planting=self.planting_room if a.team == "attack" else None,
+                weapon=a.hand, weapon_class=a.gun().klass, ammo=a.ammo[a.hand], mag=a.gun().mag,
+                primary_ammo=a.ammo["primary"], reloading=a.reload_until is not None)
             if self.record and (a.contacts or a.heard):
                 perc[a.id] = {"seen": list(a.contacts), "heard": sorted({i.id for i in a.heard})}
             a.heard, a.inbox, a.damaged_by = [], [], None
@@ -616,6 +655,7 @@ class Round:
         # 3) Bewegung, Plant, Defuse
         self.planting_room = self.defusing_room = None
         for a in alive:
+            self._hands(a, actions[a.id])
             self._move(a, actions[a.id])
         if not self.planted:
             if self.planting_room:
@@ -630,11 +670,12 @@ class Round:
                 for e in self.enemies(a):
                     if e.room in self._near_rooms(a.room) and e.id not in [c for c in e.contacts]:
                         if self.rng.random() < e.brain.human.hear_chance(DT, LOUD.get(getattr(a, "_speed", "walk"), 0.7)
-                                                                         * (0.3 if a.stance == "prone" else 1.0)):
+                                                                         * (0.3 if a.stance == "prone" else BUILDS[a.build].loud)):
                             e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
         for a in alive:
             if a.alive:
                 self._aim_yaw(a, actions[a.id], *pos0[a.id])
+        self._bleed()
         if self.record:
             # jeder Tick: zwischen zwei Frames läuft der Viewer gerade, also müssen die Ecken
             # (Türen, Treppen) als eigene Frames drin sein, sonst schneidet die Linie durch die Wand
@@ -647,6 +688,9 @@ class Round:
                 "yaw": {g.id: round(g.yaw, 2) for g in self.agents if g.alive},
                 "drones": [[d.id, d.owner.id, round(d.x, 2), round(d.y, 2), d.floor, int(d.alive)]
                            for d in self.drones],
+                "down": [g.id for g in self.agents if g.alive and g.down],
+                "ammo": {g.id: [g.hand, g.ammo[g.hand], int(g.reload_until is not None)]
+                         for g in self.agents if g.alive},
                 "perc": perc})
         self.t += DT
 
@@ -669,8 +713,93 @@ class Round:
         self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": typ, "room": room,
                             "target": room})
 
+    def _ads(self, a: Agent) -> float:
+        """Zeit bis die Waffe im Anschlag ist: wer hält oder langsam geht, hat sie schon oben;
+        aus dem Laufen muss man anlegen, aus dem Sprint dauert es noch länger."""
+        if a.holding or not a.moving:
+            return 0.0
+        sp = getattr(a, "_speed", "walk")
+        if sp == "run":
+            return a.gun().ads_s
+        if sp == "sprint":
+            return a.gun().ads_s + SPRINT_OUT
+        return 0.0
+
+    def _hands(self, a: Agent, act: Action):
+        """Waffe wechseln und nachladen."""
+        if a.down:
+            a.reload_until = None
+            return
+        if act.weapon in ("primary", "secondary") and act.weapon != a.hand:
+            a.hand = act.weapon
+            a.reload_until = None            # Wechsel bricht das Nachladen ab
+            a.fire_ready = self.t + SWAP_TIME
+        if a.reload_until is not None:
+            if self.t >= a.reload_until:
+                a.reload_until = None
+                a.ammo[a.hand] = a.gun().mag
+                if a.hand == "primary":
+                    a.reserve -= 1
+            return
+        if act.reload and a.ammo[a.hand] < a.gun().mag:
+            self._reload(a)
+
+    def _reload(self, a: Agent):
+        if a.reload_until is not None or (a.hand == "primary" and a.reserve <= 0):
+            return
+        a.reload_until = max(self.t, a.fire_ready) + a.gun().reload_s
+        self.events.append({"t": self.t, "type": "reload", "by": a.id, "weapon": a.gun().klass})
+
+    def _bleed(self):
+        """Am Boden: verblutet ohne Hilfe. Steht im Team keiner mehr, sind auch die am Boden raus."""
+        for a in self.agents:
+            if a.alive and a.down and (self.t >= a.bleed_until or not self.standing(a.team)):
+                by = self.agents[a.downed_by] if a.downed_by is not None else a
+                self._kill(by, a, False, weapon="bleed")
+
+    def _down(self, by: Agent, e: Agent):
+        e.down, e.was_down, e.downed_by, e.downed_at = True, True, by.id, self.t
+        if self.first_contact is None:
+            self.first_contact = round(self.t, 2)
+        e.hp = DOWN_HP
+        e.bleed_until = self.t + BLEED_TIME
+        e.contacts.clear()
+        e.reload_until = None
+        e.breaching = None
+        e.channel = 0.0
+        e.stance, e.lean = "prone", 0
+        self.events.append({"t": self.t, "type": "down", "by": by.id, "victim": e.id, "room": e.room})
+        if e.has_defuser:
+            # der Defuser bleibt liegen, damit ihn ein Mitspieler aufnehmen kann [S]
+            e.has_defuser = False
+            self.defuser_room = e.room
+
+    def _revive(self, a: Agent, m: Agent) -> bool:
+        """Mitspieler am Boden aufheben: hingehen, dann REVIVE_TIME daneben knien. True = beschäftigt."""
+        if not (m.alive and m.down and m.team == a.team and m.room == a.room):
+            return False
+        a.stance, a.lean = "crouch", 0
+        if math.hypot(m.x - a.x, m.y - a.y) > 1.2:
+            a.revive_t = 0.0
+            self._walk(a, m.x, m.y, SPEED["run"] * BUILDS[a.build].speed * DT)
+            return True
+        a.reviving = m.id
+        a.revive_t += DT
+        a.move = "hold"
+        if a.revive_t >= REVIVE_TIME:
+            m.down, m.hp, m.downed_by = False, DOWN_HP, None
+            m.stance = "crouch"
+            a.revive_t, a.reviving = 0.0, None
+            self.events.append({"t": self.t, "type": "revive", "by": a.id, "target": m.id, "room": a.room})
+        return True
+
     def _move(self, a: Agent, act: Action):
         a.moving = False
+        if a.down:
+            # am Boden: nur kriechen, sonst nichts
+            act.hold = act.plant = act.defuse = False
+            act.gadget = act.revive = act.cover = None
+            act.stance, act.lean, act.speed = "prone", 0, "careful"
         a.holding = act.hold
         a.watch = act.watch if act.hold else None
         a.at_spawn = act.at_spawn and self.L.rooms[a.room].outside
@@ -693,6 +822,10 @@ class Round:
             return
         if self.t < a.busy_until:
             return
+        a.reviving = None
+        if act.revive is not None and act.engage is None and self._revive(a, self.agents[act.revive]):
+            return
+        a.revive_t = 0.0
         # Plant / Defuse
         if act.plant and a.has_defuser and a.room in self.site["rooms"] and not self.planted:
             a.channel += DT
@@ -733,7 +866,8 @@ class Round:
                 a.wp_switch = 2
                 a.stair = None
             a.wp_room = nxt
-        speed = (PRONE_SPEED if act.stance == "prone" else SPEED.get(act.speed, 2.8)) * DT
+        speed = (DOWN_SPEED if a.down else PRONE_SPEED if act.stance == "prone"
+                 else SPEED.get(act.speed, 2.8) * BUILDS[a.build].speed) * DT
         # Ziel: nächster Wegpunkt; im Raum über die begehbaren Zellen, um Ecken herum
         tx, ty = a.wp[0]
         # auf der Treppe selbst geradeaus (der Lauf liegt in beiden Räumen)
@@ -775,7 +909,7 @@ class Round:
                 for e in self.enemies(a):
                     if e.room in self.L.hops(nxt, 2) and self.rng.random() < 0.7:
                         e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
-            if a.team == "attack" and self.defuser_room == nxt:
+            if a.team == "attack" and self.defuser_room == nxt and not a.down:
                 a.has_defuser, self.defuser_room = True, None
         a.wp.pop(0)
         a.moving = True
@@ -995,6 +1129,8 @@ class Round:
 
     def _drift(self, a: Agent, cover: str | None = None):
         """Menschen stehen nie ganz still: kleine Bewegungen im Raum. Mit Deckung: hinters Objekt gehen."""
+        if a.down:
+            return
         r = self.L.rooms[a.room]
         prop = self.L.props.get(cover) if cover else None
         if prop and prop.room == a.room:
@@ -1055,40 +1191,66 @@ class Round:
                 self._walk(a, tx, ty, step)
             else:
                 self._jitter(a)
-        if a.team == "attack" and self.defuser_room == a.room and not a.has_defuser:
+        if a.team == "attack" and self.defuser_room == a.room and not a.has_defuser and not a.down:
             a.has_defuser, self.defuser_room = True, None
 
     def _combat(self, alive, actions):
-        dmg: list[tuple] = []
+        dmg: list[tuple] = []     # (Schütze, Ziel, hs|hit, Waffe, Entfernung, Faktor)
         for a in alive:
-            if not a.alive:
+            if not a.alive or a.down:
                 continue
             tid = actions[a.id].engage
             c = a.contacts.get(tid) if tid is not None else None
-            if not c or self.t < c["react"]:
+            if not c or self.t < c["react"] or self.t < a.fire_ready or a.reload_until is not None \
+                    or a.reviving is not None:
+                continue
+            gun = a.gun()
+            if a.ammo[a.hand] <= 0:
+                self._reload(a)       # leer geschossen: lädt von selbst nach (oder die KI wechselt zur Pistole)
                 continue
             e = self.agents[tid]
-            n = int(RPS * DT) + (1 if self.rng.random() < (RPS * DT) % 1 else 0)
+            rate = gun.rpm / 60.0 * DT
+            n = min(int(rate) + (1 if self.rng.random() < rate % 1 else 0), a.ammo[a.hand])
+            a.ammo[a.hand] -= n
+            a.shots_total += n
+            dist = math.dist((a.x, a.y), (e.x, e.y))
             for _ in range(n):
                 res = a.brain.human.shot(a.moving, a.room == e.room,
-                                         a.holding and c["expected"], c["shots"], self._cover_h(e),
+                                         a.holding and c["expected"], c["shots"] * gun.recoil, self._cover_h(e),
                                          a.stance, e.stance, e.lean, self.t < a.blinded_until,
                                          a.moving and a._speed == "sprint")
                 c["shots"] += 1
+                if res == "hs" and self.rng.random() >= HS_CAL:
+                    res = "hit"
+                if gun.pellets > 1:
+                    # Schrot streut: aus der Nähe trifft fast immer etwas, ein sofortiger Kopftreffer
+                    # ist es nur ganz nah
+                    if res == "miss" and self.rng.random() < max(0.0, 0.5 - dist / 20.0):
+                        res = "hit"
+                    elif res == "hs" and dist > 5.0:
+                        res = "hit"
                 if res != "miss":
-                    dmg.append((a, e, res))
+                    dmg.append((a, e, res, gun, dist, 1.0))
             # Schüsse sind laut
             for o in self.enemies(a):
                 if o.room in self.L.hops(a.room, 2) and a.id not in o.contacts:
                     o.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
         self._wallbangs(alive, actions, dmg)
-        for a, e, res in dmg:
+        for a, e, res, gun, dist, factor in dmg:
             if not e.alive and getattr(e, "_died_at", -1) != self.t:
                 continue
+            if e.alive and e.downed_at == self.t:
+                continue              # eben erst zu Boden gegangen: die restliche Salve geht drüber
             if e.alive:
-                e.hp = 0 if res == "hs" else e.hp - BODY_DMG
+                if res == "hs":
+                    hit = e.hp + DOWN_OVERKILL
+                else:
+                    hit = gun.damage * gun.falloff(dist) * factor
+                    if gun.pellets == 1 and self.rng.random() < LIMB_SHARE:
+                        hit *= LIMB_FACTOR
+                e.hp -= int(round(hit))
                 e.damaged_by = a.id
-                if a.id not in e.contacts:
+                if a.id not in e.contacts and not e.down:
                     if self.G.los((e.x, e.y), e.room, e.floor, (a.x, a.y), a.room, a.floor,
                                   self._open(), self.barricades.values()):
                         e.contacts[a.id] = {"react": self.t + e.brain.human.reaction_time() + 0.1,
@@ -1097,13 +1259,20 @@ class Round:
                         # getroffen ohne Sicht (Wallbang): nur Richtung/Raum, wie die Trefferanzeige
                         e.heard.append(EnemyInfo(a.id, a.room, self.t, "hit"))
                 if e.hp <= 0:
-                    self._kill(a, e, res == "hs")
+                    # tödlicher Körpertreffer: beim ersten Mal geht man nur zu Boden (kein Kopfschuss,
+                    # kein massiver Überschaden, eigener Schütze egal)
+                    if res != "hs" and not e.down and not e.was_down and e.hp > -DOWN_OVERKILL \
+                            and len(self.standing(e.team)) > 1:
+                        self._down(a, e)
+                    else:
+                        self._kill(a, e, res == "hs")
 
     def _wallbangs(self, alive, actions, dmg):
         """Durch weiche, intakte, nicht verstärkte Wände schießen, aber nur mit frischer Info
         (Drohne, Callout, Geräusch, höchstens 3 s alt). Nie durch harte oder verstärkte Wände."""
         for a in alive:
-            if not a.alive or actions[a.id].engage is not None or a.contacts:
+            if not a.alive or a.down or actions[a.id].engage is not None or a.contacts \
+                    or a.reload_until is not None or a.ammo[a.hand] <= 0 or self.t < a.fire_ready:
                 continue
             p = a.brain.p
             # selten: nur wenn sich wirklich eine Gelegenheit ergibt (pro Sekunde höchstens ~5 %)
@@ -1129,9 +1298,12 @@ class Round:
                 e = self.agents[info.id]
                 # trifft nur, wenn der Gegner wirklich noch dort ist; wer läuft, ist schwer zu treffen
                 if e.alive and e.room == info.room:
+                    n = min(n, a.ammo[a.hand])
+                    a.ammo[a.hand] -= n
+                    dist = math.dist((a.x, a.y), (e.x, e.y))
                     for _ in range(n):
                         if self.rng.random() < p.accuracy * 0.25 * (0.35 if e.moving else 1.0):
-                            dmg.append((a, e, "body"))
+                            dmg.append((a, e, "body", a.gun(), dist, a.gun().wall))
                 for o in self.enemies(a):
                     if o.room in self.L.hops(a.room, 2):
                         o.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
@@ -1141,6 +1313,9 @@ class Round:
         if not victim.alive:
             return
         victim.alive, victim.hp, victim._died_at = False, 0, self.t
+        if self.first_contact is None:
+            self.first_contact = round(self.t, 2)
+        victim.down = False
         victim.moving = False
         teamkill = killer.team == victim.team
         if not teamkill:
@@ -1157,8 +1332,7 @@ class Round:
 
     # ---------------------------------------------------------------- Ende
     def outcome(self):
-        atk = [a for a in self.agents if a.team == "attack" and a.alive]
-        dfn = [a for a in self.agents if a.team == "defend" and a.alive]
+        atk, dfn = self.standing("attack"), self.standing("defend")
         if getattr(self, "defused", False):
             return "defend", "defused"
         if self.planted:
@@ -1193,7 +1367,8 @@ class Round:
                                         for a in self.agents},
                       # Hauptwaffe und Gadgets je Spieler (Ego-Sicht im Dashboard); Lehnen steht pro Frame
                       # in agents[i][12] (-1 links, 0, 1 rechts), Gadget in der Hand in agents[i][14]
-                      "loadouts": {a.id: {"weapon": getattr(a, "weapon", "assault_rifle"),
+                      "loadouts": {a.id: {"weapon": a.weapon, "weapon_name": WEAPONS[a.weapon].name,
+                                          "secondary": "pistol", "build": a.build, "max_hp": a.max_hp,
                                           "gadgets": dict(self._loadout(a.team, a.slot, a.brain.pers))}
                                    for a in self.agents},
                       "strats": {t: next(a.brain.strat for a in self.agents if a.team == t)
@@ -1203,7 +1378,8 @@ class Round:
                       "frames": self.frames, "events": self.events}
         return RoundResult(winner, reason, round(self.t, 2), self.site["name"], self.planted, self.kills,
                            [(a.id, a.team, self.ranks[a.team], a.kills, a.alive) for a in self.agents],
-                           replay, plant_possible=self.plant_possible, plant_tried=self.plant_tried)
+                           replay, plant_possible=self.plant_possible, plant_tried=self.plant_tried,
+                           first_contact=self.first_contact)
 
 
 def simulate_round(layout: Layout, atk_rank: str, def_rank: str, seed: int, record: bool = False,

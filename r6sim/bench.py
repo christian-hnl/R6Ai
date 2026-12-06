@@ -6,7 +6,7 @@
     python -m r6sim.bench --json runs/bench.json
 
 Gemessen wird gleicher Rang gegen gleichen Rang (Angriffs-Winrate, Rundenlänge, Plant-Versuch
-wenn möglich, Headshot-Anteil, erster Kill) und ein Rang gegen den nächsttieferen (K/D). Die Zielbänder
+wenn möglich, Headshot-Anteil, erstes Gefecht = erster Spieler am Boden oder tot) und ein Rang gegen den nächsttieferen (K/D). Die Zielbänder
 stehen in docs/R6_VERHALTEN_RECHERCHE.md (Abschnitte 3 und 8) und sind dort als belegt,
 plausibel oder geschätzt markiert; fast alle sind Schätzungen, weil es pro Rang keine
 öffentlichen Aggregate gibt.
@@ -52,7 +52,7 @@ def _job(args):
     for s in seeds:
         r = simulate_round(L, atk, dfn, s, policies=policies)
         out.append((r.winner, r.reason, r.duration, r.planted,
-                    r.kills[0][0] if r.kills else None,
+                    r.first_contact,   # erstes Gefecht: erster Spieler am Boden oder tot
                     sum(1 for k in r.kills if k[2] == "attack"), sum(1 for k in r.kills if k[2] == "defend"),
                     sum(1 for k in r.kills if k[4]), len(r.kills), r.plant_possible, r.plant_tried))
     return atk, dfn, out
@@ -115,7 +115,7 @@ def run(ranks: list[str], rounds: int, maps: list[str] | None = None, seed: int 
 
 
 LABELS = [("attack_wr", "Angriff gewinnt"), ("round_s", "Runde (Median s)"), ("plant_try", "Plant-Versuch"),
-          ("hs", "Headshot-Anteil"), ("first_kill_s", "Erster Kill s"), ("kd_up", "K/D vs. Rang darunter")]
+          ("hs", "Headshot-Anteil"), ("first_kill_s", "Erstes Gefecht s"), ("kd_up", "K/D vs. Rang darunter")]
 
 
 def table(res: dict) -> str:

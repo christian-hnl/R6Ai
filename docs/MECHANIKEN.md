@@ -1,0 +1,160 @@
+# Spielmechaniken: Vorbild gegen Simulator (Lückenanalyse)
+
+Stand: 2026-12-06. Diese Liste vergleicht die Mechaniken des Vorbilds (taktischer 5-gegen-5-Shooter
+mit Bombe, Zerstörung und Aufklärung) mit dem, was `r6sim` heute abbildet, und legt fest, in welcher
+Reihenfolge der Rest gebaut wird.
+
+**Regeln für den Nachbau**
+
+- Nachgebaut wird die *Mechanik*, nie Inhalte: eigene Namen, eigene Zahlen, keine Operator-Kopien,
+  keine Assets, Sounds oder ausgelesenen Spieldaten.
+- Jede Zahl ist markiert: **[B]** belegt (Quelle in `R6_VERHALTEN_RECHERCHE.md`), **[P]** plausibel
+  (allgemein bekannte Regel, hier nicht Zeile für Zeile nachgeprüft), **[S]** geschätzt (eigener Wert).
+- Die KI (`r6brain`) sieht neue Mechaniken nur über `Observation`/`Action` (`r6brain/interface.py`).
+  Waffen- und Schadenstabellen liegen im Simulator (`r6sim/weapons.py`), nicht im Brain.
+
+Status: ✅ vorhanden · 🟡 vereinfacht vorhanden · ❌ fehlt · ⛔ bewusst nicht (gehört einem anderen Thread
+oder wäre eine Inhaltskopie)
+
+## 1. Runde und Match
+
+| Mechanik | Status | Im Simulator | Lücke |
+|---|---|---|---|
+| Aktionsphase 3:00, Plant 7 s, Defuse 7 s, Zünder 45 s [B] | ✅ | `ROUND_TIME`, `PLANT_TIME`, `DEFUSE_TIME`, `FUSE_TIME` | – |
+| Siegbedingungen (Eliminierung, Zeit, Detonation, Defuse) | ✅ | `Round.outcome` | – |
+| Vorbereitungsphase 45 s [B] | 🟡 | Ergebnis wird gewürfelt (Verstärken, Barrikaden, Drohnen-Intel) | Phase nicht simuliert: Drohnen fahren nicht, Verteidiger bauen nicht in Echtzeit |
+| Site-Wahl, Spawn-Wahl | ✅ | `Brain.setup` | Site darf im Match nach Sieg nicht sofort wieder gewählt werden: fehlt |
+| Match-Format (Seitenwechsel, Punkte bis Sieg, Verlängerung) [P] | ❌ | `Match.play` spielt nur N gleiche Runden | Paket 3 |
+| Operator-Wahl/Bann-Phase | ❌ | – | erst sinnvoll mit Fähigkeiten (Paket 4) |
+| Freundbeschuss | 🟡 | nur Granaten und Sprengladung | Kugeln treffen keine Mitspieler |
+
+## 2. Bewegung
+
+| Mechanik | Status | Im Simulator | Lücke |
+|---|---|---|---|
+| Sprint, Laufen, Gehen, Schleichen | ✅ | `SPEED`, `LOUD` | – |
+| Hocken, Liegen, Lehnen | ✅ | `Action.stance`, `Action.lean`, wirkt auf Treffer und Entdecken | Lehnen verschiebt die Sichtlinie nicht geometrisch |
+| Körperbau: schnell und dünn bis langsam und zäh [P] | ✅ neu | `weapons.BUILDS` (100/110/125 HP [P], Tempo- und Lärmfaktor [S]) | – |
+| Abseilen (Rappel) | 🟡 | Zeit- und Lärmkosten für Fenster im Obergeschoss | kein Hängen am Fenster, kein Kopfüber-Peek |
+| Über Hindernisse/Fenster springen (Vault) | 🟡 | Kosten pro Durchgang (`CROSS_COST`) | – |
+| Leitern, Luken fallen lassen | ✅ | `oneway`-Links | – |
+| Bewegungsgeräusche, Stillstehen | ⛔ | Thread „Zerstörbare Wände und Bewegungssounds“ | – |
+
+## 3. Waffen und Schaden
+
+| Mechanik | Status | Im Simulator | Lücke |
+|---|---|---|---|
+| Kopftreffer tötet sofort [P] | ✅ | `HumanModel.shot` → `hs` | – |
+| Schaden pro Waffe, Feuerrate | ✅ neu | `weapons.WEAPONS` (6 Klassen, alle Werte [S]) | – |
+| Schadensabfall über Distanz | ✅ neu | `Weapon.falloff` | – |
+| Arm/Bein weniger Schaden | ✅ neu | `LIMB_FACTOR` 0,75 [S] | keine Trefferzonen-Geometrie |
+| Magazin, Nachladen, Ersatzmagazine | ✅ neu | `Agent.ammo`, `Action.reload`, automatisches Nachladen bei leerem Magazin | Nachladen lässt sich nicht mittendrin abbrechen und fortsetzen |
+| Zweitwaffe, Waffenwechsel | ✅ neu | Pistole, `Action.weapon`, `SWAP_TIME` [S] | – |
+| Anlegen (ADS), Sprint-Verzögerung | ✅ neu | `Round._ads`: aus dem Laufen/Sprint später schussbereit | Hüftfeuer als eigene Wahl fehlt |
+| Rückstoß | 🟡 | Trefferchance fällt in langen Salven, je Waffe anders (`Weapon.recoil`) | kein Muster, kein Gegenziehen |
+| Schrot | 🟡 | ein Schuss, Schaden und Trefferchance stark distanzabhängig | keine einzelnen Kugeln |
+| Durchschuss durch weiche Wände/Barrikaden | 🟡 | `_wallbangs`, jetzt mit Schadensfaktor je Waffe [S] | nur Raum-zu-Raum mit frischer Info; kein Durchschuss durch Körper oder Möbel |
+| Schalldämpfer, Visiere, Aufsätze | ❌ | – | Paket 5 (Schalldämpfer wirkt auf Hören, das ist trainingsrelevant) |
+| Nahkampf | 🟡 | nur zum Löcher schlagen in der Vorbereitung | kein Nahkampf-Kill |
+
+## 4. Gesundheit
+
+| Mechanik | Status | Im Simulator | Lücke |
+|---|---|---|---|
+| Am Boden (DBNO), einmal pro Runde [P] | ✅ neu | `Round._down`: 20 HP [P], verblutet nach 25 s [S], kriecht | Wunde zuhalten (langsamer verbluten) fehlt |
+| Wiederbeleben [P] | ✅ neu | `Action.revive`, 3 s [S], danach 20 HP [P] | – |
+| Letzter Spieler geht nicht zu Boden; liegt das ganze Team, ist die Runde vorbei [P] | ✅ neu | `Round._bleed`, `outcome` | – |
+| Heilen über Fähigkeiten, Zusatz-HP | ❌ | – | Paket 4 |
+
+## 5. Zerstörung
+
+| Mechanik | Status | Im Simulator | Lücke |
+|---|---|---|---|
+| Weiche Wände sprengen, Luken, Verstärken (10 pro Team) | ✅ | `destroyed`, `reinforced`, `_try_breach` | – |
+| Barrikaden an Türen/Fenstern | ✅ | `barricades` | Barrikaden wieder aufbauen fehlt |
+| Rotations- und Schusslöcher | ✅ | `Action.destroy`, `Action.peek` | – |
+| Harte Durchbrüche und deren Abwehr (Strom, Störer) | 🟡 | `hard_breach` ohne Gegenmittel | Paket 4 |
+| Feinere Wandzerstörung (Löcher schießen, Teilflächen) | ⛔ | Thread „Zerstörbare Wände und Bewegungssounds“ | – |
+| Böden/Decken von oben oder unten öffnen (vertikales Spiel) | ❌ | nur Luken | Paket 6 |
+
+## 6. Aufklärung
+
+| Mechanik | Status | Im Simulator | Lücke |
+|---|---|---|---|
+| Angreifer-Drohnen (2 pro Spieler), abschießbar, Drohnenlöcher | ✅ | `Drone`, `_drones_step` | Drohne wird nach dem Scan geparkt, aber nicht später als Kamera genutzt |
+| Verteidiger-Kameras (fest), abschießbar | ❌ | – | **Paket 2** |
+| Kugelsichere Kamera, werfbare Kameras | ❌ | – | Paket 2 (als Gadget-Kategorie „Kamera“) |
+| Markieren/Scannen auf Kamera (Gegner wird fürs Team sichtbar) | 🟡 | Drohne meldet Raum ans Team | Paket 2 |
+| Ping, Callouts | ✅ | `Action.callouts` mit Rang-Verzögerung | gelber Ping auf einen Punkt (ohne Gegner) fehlt |
+| Geräusche als Info (Schritte, Schüsse, Breach, Plant, Defuse) | ✅ | `heard`, `plant_heard`, `defuse_heard` | Richtung nur als Raum |
+| Tote geben Info (Zuschauen über Kameras) | ❌ | – | Paket 2 |
+
+## 7. Bombe
+
+| Mechanik | Status | Im Simulator | Lücke |
+|---|---|---|---|
+| Defuser tragen, fallen lassen, aufnehmen | ✅ | `has_defuser`, `defuser_room` | – |
+| Plant nur in der Site, abbrechbar, hörbar | ✅ | `Action.plant`, `planting_room` | – |
+| Defuse am gelegten Defuser, abbrechbar, hörbar | ✅ | `Action.defuse` | Defuser zerstören statt entschärfen (Animation gleich): identisch |
+| Zwei Bombenräume pro Site | ✅ | `site["rooms"]` | – |
+
+## 8. Gadgets und Fähigkeiten (als Kategorien, keine Operator-Kopien)
+
+| Kategorie | Status | Im Simulator | Lücke |
+|---|---|---|---|
+| Blendgranate, Splittergranate, Rauch | ✅ | `_effects` | Rauch füllt ganze Räume statt einer Wolke |
+| Sprengladung, harter Durchbruch | ✅ | `breach`, `hard_breach` | – |
+| Stacheldraht, tragbarer Schild, Impact-Granate | ✅ | `wires`, `shield_room`, `impact` | – |
+| Sprengsatz zum Werfen (Verteidiger), Richtmine (Angreifer) | ❌ | – | Paket 4 |
+| Fallen an Durchgängen (Schaden, Verlangsamen, Betäuben) | ❌ | – | Paket 4 |
+| Gadget-Abwehr (fängt Granaten ab), Störsender, Strom auf Wänden | ❌ | – | Paket 4 |
+| Gadgets zerstören (Schuss, EMP, Spezialmunition) | ❌ | – | Paket 4 |
+| Aufklärungs-Fähigkeiten (Puls, Schritte lesen, Wand-Scan) | ❌ | – | Paket 4 |
+| Heilen/Aufputschen | ❌ | – | Paket 4 |
+| Ballistischer Schild in der Hand | ❌ | – | Paket 5 |
+
+## Reihenfolge (nach Wirkung auf realistisches Training)
+
+1. **Paket 1 (dieser Stand): Waffenmodell, Körperbau, am Boden und Wiederbeleben.** Jedes Gefecht
+   läuft darüber; ohne Magazin, Distanz und DBNO lernen die Bots falsche Duelle.
+2. **Paket 2: Verteidiger-Kameras und Info-Spiel.** Verteidiger wissen im Vorbild viel früher, wo
+   gepusht wird; das fehlt und macht Roamer/Rotationen unrealistisch.
+3. **Paket 3: Match-Format** (Seitenwechsel, Punkte, Verlängerung) und simulierte Vorbereitungsphase.
+4. **Paket 4: Gadget-Kategorien** (Fallen, Abwehr, Sprengsatz, Aufklärung, Heilen) mit eigenen Namen.
+5. **Paket 5: Aufsätze und Schild** (Schalldämpfer, Visier-Zoom, Schild in der Hand).
+6. **Paket 6: Vertikales Spiel** (Böden/Decken), abgestimmt mit dem Zerstörungs-Thread.
+
+## Kalibrierung nach Paket 1
+
+Mit mehr Lebenspunkten, Schadensabfall und Am-Boden-Liegen verschieben sich die Kennzahlen der
+Scorecard (`python -m r6sim.bench --per-map`). Nachgestellt wurde nur im Simulator, die
+Rang-Profile im Brain sind unverändert:
+
+- `weapons.HS_CAL`: nur ein Teil der Kopftreffer des Zielmodells trifft wirklich den Kopf. Ohne
+  diesen Faktor lag der Headshot-Anteil der Kills 15 Punkte über dem Zielband.
+- Schrotflinte nur noch bei höchstens einem Verteidiger; sie verlor sonst fast jedes Duell auf
+  Distanz (K/D 0,49). Die KI greift mit ihr auf Distanz zur Pistole.
+- „Erstes Gefecht“ in der Scorecard ist jetzt der erste Spieler am Boden oder tot (vorher: erster
+  Kill), weil ein Gefecht mit DBNO oft erst Sekunden später mit einem Kill endet.
+
+Die gelernten Gewichte (`policy_weights.json`, `tactic_weights.json`) wurden nicht neu trainiert.
+
+## Schnittstelle (neu in Paket 1)
+
+`Observation`: `weapon`, `weapon_class`, `ammo`, `mag`, `primary_ammo`, `reloading`;
+`AgentView.downed`, `AgentView.max_hp`; `EnemyInfo.downed`, `EnemyInfo.dist` (nur bei Sichtkontakt).
+`Action`: `reload`, `weapon` (`primary`/`secondary`), `revive` (ID eines Mitspielers am Boden).
+
+Replay: Ereignisse `down`, `revive`, `reload`; `kill.weapon` kann `bleed` sein; pro Frame `down`
+(IDs am Boden) und `ammo` (`{id: [hand, schuss, lädt_nach]}`); `loadouts[id]` zusätzlich
+`weapon_name`, `secondary`, `build`, `max_hp`. Alte Viewer überspringen unbekannte Felder.
+
+## Quellen zum Nachprüfen der [P]-Regeln
+
+- Lebenspunkte je Rüstungsklasse, DBNO: https://rainbowsix.fandom.com/wiki/Down_But_Not_Out,
+  https://tomclancy.wiki.gg/wiki/Rainbow_Six:Armor_and_Speed
+- Schaden an Gliedmaßen und Durchschuss: https://rainbowsix.fandom.com/wiki/Bullet_Penetration,
+  Ubisoft-Entwicklerblog „Limb Penetration System“
+- Ranglisten-Format: https://rainbowsix.fandom.com/wiki/Ranked
+
+Diese Seiten wurden als Fundstellen notiert, die Zahlen im Simulator stammen nicht daraus.
