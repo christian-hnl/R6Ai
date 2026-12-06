@@ -324,7 +324,7 @@ class Round:
         return [o for o in self.agents if o.team == ag.team and o.id != ag.id]
 
     def view(self, ag: Agent) -> AgentView:
-        return AgentView(ag.id, ag.room, ag.hp, ag.alive, ag.moving, ag.has_defuser)
+        return AgentView(ag.id, ag.room, ag.hp, ag.alive, ag.moving, ag.has_defuser, (ag.x, ag.y))
 
     def _near_rooms(self, room: str) -> set:
         """Räume, aus denen man Schritte hört: direkt verbunden (auch durch Wände/Böden)
@@ -503,9 +503,15 @@ class Round:
             # Blick in Laufrichtung, aber nur bei echtem Laufen: das Zappeln beim Stehen (_jitter)
             # ließ den Blick sonst ständig in zufällige Richtungen drehen
             tx, ty = a.x + (a.x - px), a.y + (a.y - py)
-            look = self._look_around(a, math.atan2(a.y - py, a.x - px))
-            if look:
-                tx, ty = look
+            heading = math.atan2(a.y - py, a.x - px)
+            if act.look is not None:
+                # gelernter Blick (aus echten Runden): so weit neben der Laufrichtung; liegt ein Durchgang
+                # in der Nähe dieses Winkels, wird genau der gecheckt
+                tx, ty = self._look_dir(a, heading + math.radians(act.look))
+            else:
+                look = self._look_around(a, heading)
+                if look:
+                    tx, ty = look
         if tx is not None and (abs(tx - a.x) > 1e-6 or abs(ty - a.y) > 1e-6):
             want = math.atan2(ty - a.y, tx - a.x)
             diff = (want - a.yaw + math.pi) % (2 * math.pi) - math.pi
@@ -812,6 +818,21 @@ class Round:
         a.look_pt = self.rng.choice(cands)
         a.look_until = self.t + self.rng.uniform(0.5, 1.1)
         return a.look_pt
+
+    def _look_dir(self, a: Agent, want: float) -> tuple:
+        best, off = None, math.radians(25)
+        for n in self.L.neighbors(a.room):
+            link = self.L.link(a.room, n)
+            if not link or link.kind not in ("door", "window", "stairs", "open", "overlook"):
+                continue
+            q = self.G.waypoints(a.room, n)[0]
+            d = math.hypot(q[0] - a.x, q[1] - a.y)
+            if d < 1.0 or d > 15.0:
+                continue
+            o = abs((math.atan2(q[1] - a.y, q[0] - a.x) - want + math.pi) % (2 * math.pi) - math.pi)
+            if o < off:
+                best, off = q, o
+        return best or (a.x + math.cos(want), a.y + math.sin(want))
 
     def _door_normal(self, a: Agent, door) -> tuple | None:
         """Einheitsvektor von der Tür in den aktuellen Raum hinein (senkrecht zur Wand)."""

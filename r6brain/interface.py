@@ -16,6 +16,7 @@ class AgentView:
     alive: bool = True
     moving: bool = False
     has_defuser: bool = False
+    pos: tuple | None = None         # (x, y) in Metern, falls die Engine sie liefert (eigene/Mitspieler)
 
 
 @dataclass
@@ -75,4 +76,5 @@ class Action:
     peek: list[tuple] = field(default_factory=list)      # nur setup(): kleine Schusslöcher (Sicht, kein Durchgang)
     watch: str | None = None         # beim Halten: Nachbarraum, auf dessen Durchgang vorgezielt wird
     at_spawn: bool = False           # Angreifer drohnt noch am Spawn (abseits, von drinnen nicht zu sehen)
+    look: float | None = None        # beim Laufen: Blick so viele Grad neben der Laufrichtung (Umschauen)
     note: str = ""                   # Debug: was denkt der Bot gerade

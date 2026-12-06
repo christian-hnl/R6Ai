@@ -150,8 +150,26 @@ def main():
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--rules", action="store_true", help="ohne gelernte Entscheidungen")
     ap.add_argument("--json", help="Ergebnis zusätzlich als JSON speichern")
+    ap.add_argument("--per-map", action="store_true", help="jede Map einzeln werten (Summe über beide Maps)")
     args = ap.parse_args()
     pol = {"attack": False, "defend": False} if args.rules else None
+    if args.per_map:
+        total = [0, 0]
+        out = {}
+        for m in MAPS:
+            res = run(args.ranks, args.rounds, maps=[m], seed=args.seed, policies=pol)
+            print(os.path.basename(m))
+            print(table(res))
+            h, n = score(res)
+            total[0] += h
+            total[1] += n
+            out[os.path.basename(m)] = res
+        print(f"Summe beider Maps im Zielband: {total[0]} von {total[1]}")
+        if args.json:
+            os.makedirs(os.path.dirname(args.json) or ".", exist_ok=True)
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(out, f, indent=1, ensure_ascii=False)
+        return
     res = run(args.ranks, args.rounds, seed=args.seed, policies=pol)
     print(table(res))
     for rank, m in res.items():
