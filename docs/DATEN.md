@@ -52,3 +52,8 @@ besser voraus als reine Häufigkeiten (Fehler 1,33 statt 1,56). Da die Daten kei
 Rhythmus für alle Ränge gleich. Noch nicht gelernt: Wege, Zielräume und Zeitpunkt des Angriffs.
 
 `python -m r6data.viewer` schreibt die Chalet-Runden als Replays für `tools/viewer.html`.
+
+`python -m r6data.train_motion` lernt daraus zusätzlich ein Bewegungsnetz (Tempo und Blick pro Sekunde,
+`r6brain/motion_human.json`, nur Netzgewichte und zusammengefasste Häufigkeiten). Auf ungesehenen Matches sagt
+es das Tempo besser voraus als die Markov-Kette (1,320 statt 1,353) und den Blick besser als reine Häufigkeiten.
+Details und Messung im Simulator: `docs/LERNEN.md`.

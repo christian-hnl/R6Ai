@@ -18,7 +18,15 @@ from .layout import Layout
 from .profiles import RankProfile
 from .personality import Personality, apply_personality, sample_personality
 from .tempo import Tempo
+from .motion import CLASSES as MOTION_CLASSES, default_motion, features as motion_features
 from .policy import N_BASE, DecisionPolicy, default_policy
+from .tactic import default_tactic
+
+USE_MOTION = True    # Bewegungsnetz aus echten Runden nutzen (für Vergleiche abschaltbar)
+# Blick aus dem Netz: gemessen (r6sim.humanlike) schauen die Bots damit weiter von der Laufrichtung weg als
+# Menschen (Mittel 78 statt 55 Grad); das regelbasierte Umschauen der Engine liegt näher (57 Grad). Daher aus.
+USE_MOTION_LOOK = False
+ROUTE_AVOID = 25.0   # Zusatzkosten je Raum, um eine andere Route als die kürzeste zu erzwingen
 
 # Team-Taktiken. Gewichte: (Copper-Team, Champion-Team); dazwischen wird interpoliert.
 ATTACK_STRATS = {"rush": (0.45, 0.12), "default": (0.40, 0.33), "split": (0.08, 0.22),
@@ -84,14 +92,20 @@ class Brain:
         self.idea_goal: str | None = None
         self.roam_decided: bool | None = None      # kehrt der Roamer überhaupt zurück?
         self.wait_plant: bool | None = None        # wartet der Planter auf Deckung?
-        self.tempo = Tempo(random.Random(seed ^ 0x5EED))   # eigener Zufall: verschiebt die anderen Entscheidungen nicht
+        self.tempo = Tempo(random.Random(seed ^ 0x5EED))
+        self.motion_rng = random.Random(seed ^ 0x40710)   # eigener Zufall: verschiebt die anderen Entscheidungen nicht
         self.alive_seen, self.last_kill = 10, None
+        # Bewegungsnetz aus echten Runden (motion.py); None = Markov-Kette aus tempo.py
+        self.motion = default_motion() if USE_MOTION else None
+        self.motion_state = ("walk", None, -1.0, None, 0.0)   # (Tempo, Blick, nächster Schritt, Position, |Blick|)
         self.droned_rooms: set[str] = set()        # Räume, die vor dem Betreten gedrohnt wurden
         # Gelernte Entscheidungen (policy.py): None = mitgelieferte Policy, False = nur Regeln
-        self.policy: DecisionPolicy | None = default_policy() if policy is None else (policy or None)
+        self.policy = (default_tactic() or default_policy()) if policy is None else (policy or None)
         self.rational = (0.1 + 0.9 * max(0.0, min(1.0, self.skill))) * (1 - 0.4 * self.pers.tilt)
         self.explore, self.log = explore, log
         self.decisions: list[tuple] = []           # (Entscheidung, gewählte Option, Merkmale) fürs Training
+        self.trace: list[tuple] = []               # dasselbe mit Optionen, Prior und Wahrscheinlichkeit (PPO)
+        self.route_avoid: set[str] = set()         # gewählte Routen-Variante: diese Räume meiden
         self.dec_t: dict[str, float] = {}          # nächster Zeitpunkt je Entscheidung
         self.site: list[str] = []
         self.site_known = False
@@ -134,18 +148,25 @@ class Brain:
         return x + [s * v for v in x]
 
     def _decide(self, name: str, options: list[str], priors: list[float], obs: Observation | None = None,
-                extra=(), rng: random.Random | None = None) -> str:
+                extra=(), rng: random.Random | None = None, opt_feats=None) -> str:
         """Eine Entscheidung treffen: Prior aus den Rang-Regeln, verschoben um das Gelernte."""
         rng = rng or self.rng
         if self.policy is None and not self.log:
             return rng.choices(options, priors)[0]
         x = self._feats(obs, extra)
+        p_opt = None
         if self.policy is None:
             opt = rng.choices(options, priors)[0]
+        elif hasattr(self.policy, "choose_ex"):
+            i, p_opt = self.policy.choose_ex(name, options, priors, x, self.rational, rng, self.explore, opt_feats)
+            opt = options[i]
         else:
             opt = self.policy.choose(name, options, priors, x, self.rational, rng, self.explore)
         if self.log:
             self.decisions.append((name, opt, x))
+            if p_opt is not None:
+                self.trace.append((name, list(options), list(priors), x, opt_feats, options.index(opt), p_opt,
+                                   self.rational))
         return opt
 
     def _every(self, key: str, t: float, dt: float) -> bool:
@@ -278,7 +299,13 @@ class Brain:
         if alive < self.alive_seen:
             self.last_kill = obs.t
         self.alive_seen = alive
-        state = self.tempo.step(self.team, obs.t, None if self.last_kill is None else obs.t - self.last_kill)
+        since = None if self.last_kill is None else obs.t - self.last_kill
+        if self.motion is not None:
+            state = self._motion_step(obs, since)
+        else:
+            state = self.tempo.step(self.team, obs.t, since)
+        if USE_MOTION_LOOK and self.motion_state[1] is not None and not a.hold:
+            a.look = self.motion_state[1]
         if (state is None or a.hold or a.plant or a.defuse or not a.path or obs.planted or obs.time_left < 35
                 or a.note.startswith(self.URGENT)):
             return
@@ -288,6 +315,24 @@ class Brain:
         else:
             a.speed = state
             a.stance = "crouch" if state == "sneak" else "stand"
+
+    def _motion_step(self, obs: Observation, since: float | None) -> str:
+        """Einmal pro Sekunde: Tempo und Blick wie ein Mensch in dieser Lage (gelernt aus echten Runden)."""
+        state, look, nxt, pos, look_abs = self.motion_state
+        if obs.t < nxt:
+            return state
+        me = obs.me.pos
+        prev_cls = MOTION_CLASSES.index(state)
+        if me is not None and pos is not None:
+            v = math.dist(me, pos) / max(0.25, obs.t - (nxt - 1.0))
+            prev_cls = sum(v >= x for x in (0.5, 1.45, 2.2, 3.65, 5.05))
+        mates = [m for m in obs.teammates if m.alive]
+        d = [math.dist(me, m.pos) for m in mates if me is not None and m.pos is not None]
+        x = motion_features(self.team == "attack", obs.t, since, prev_cls, look_abs, len(mates),
+                            obs.enemies_alive, min(d) if d else None, sum(v < 8.0 for v in d))
+        c, deg = self.motion.sample(x, self.motion_rng)
+        self.motion_state = (MOTION_CLASSES[c], deg, obs.t + 1.0, me, abs(deg))
+        return MOTION_CLASSES[c]
 
     # ------------------------------------------------------------ Haltung & Bewegung
     def team_strat_weights(self, table: dict) -> tuple[list, list]:
@@ -414,17 +459,56 @@ class Brain:
         replan = (goal != self.goal or obs.t - self.path_t > 4.0 or not self.path
                   or obs.me.room not in self.path)
         if replan:
+            reinforced = set() if obs.gadgets.get("hard_breach") else obs.reinforced
+            danger = self._danger(obs.t)
+            if goal != self.goal:
+                self.route_avoid = self._pick_route(obs, goal, reinforced, danger)
+            for r in self.route_avoid:
+                if r != goal and r != obs.me.room:
+                    danger[r] = danger.get(r, 0) + ROUTE_AVOID
             self.goal = goal
             self.path_t = obs.t
-            reinforced = set() if obs.gadgets.get("hard_breach") else obs.reinforced
             self.path = self.L.path(obs.me.room, goal, self.team, obs.destroyed, reinforced,
                                     can_breach=(self.team == "attack"),
-                                    danger=self._danger(obs.t), noise=self.p.wander, rng=self.rng)
+                                    danger=danger, noise=self.p.wander, rng=self.rng)
         a.move_to = goal
         a.path = self.path
         a.speed = speed or self._speed(obs)
         if obs.me.room == goal:
             a.hold = True
+
+    def _pick_route(self, obs: Observation, goal: str, reinforced: set, danger: dict) -> set:
+        """Flexible Wege: bis zu drei verschiedene Routen zum Ziel, eine davon wählen (gelernt, Entscheidung
+        "route"). Gewohnheit: meist der kürzeste Weg, schwache Spieler fast immer, gute variieren mehr.
+        Merkmale je Route: Umweg, Anteil draußen, bekannte Gefahr auf dem Weg."""
+        room = obs.me.room
+        if room == goal or obs.planted or obs.time_left < 45 or obs.visible_enemies:
+            return set()
+        can = self.team == "attack"
+        base = self.L.path(room, goal, self.team, obs.destroyed, reinforced, can_breach=can, danger=danger)
+        if not base or len(base) < 3:
+            return set()
+        routes, avoids = [base], [set()]
+        for _ in range(2):
+            av = {r for p in routes for r in p[1:-1]}
+            d = dict(danger)
+            for r in av:
+                d[r] = d.get(r, 0) + ROUTE_AVOID
+            p = self.L.path(room, goal, self.team, obs.destroyed, reinforced, can_breach=can, danger=d)
+            if not p or p in routes or len(p) > len(base) + 3:
+                break
+            routes.append(p)
+            avoids.append(av)
+        if len(routes) < 2:
+            return set()
+        feats = [[len(p) / len(base) - 1.0,
+                  sum(self.L.rooms[r].outside for r in p) / len(p),
+                  min(1.0, sum(danger.get(r, 0) for r in p) / 20.0)] for p in routes]
+        first = 0.55 + 0.35 * (1 - self.skill)
+        rest = (1 - first) / (len(routes) - 1)
+        names = ["r0", "r1", "r2"][:len(routes)]
+        pick = self._decide("route", names, [first] + [rest] * (len(routes) - 1), obs, opt_feats=feats)
+        return avoids[names.index(pick)]
 
     def _speed(self, obs: Observation) -> str:
         if obs.time_left < 40:

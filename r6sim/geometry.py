@@ -227,11 +227,12 @@ class MapGeometry:
             return start + [q]
         cache = self.__dict__.setdefault("_routes", {})
         key = (room, a, b)
-        if key not in cache:
-            cache[key] = self._grid_path(room, a, b)
+        path = cache.get(key)
+        if path is None:
             if len(cache) > 20000:
-                cache.clear()
-        return start + list(cache[key]) + [q]
+                cache.clear()      # vorher leeren: sonst fehlte der gerade berechnete Weg (KeyError in langen Läufen)
+            path = cache[key] = self._grid_path(room, a, b)
+        return start + list(path) + [q]
 
     def _clear_body(self, p, q, room: str, r: float = 0.25) -> bool:
         """Freie Linie mit Körperbreite: auch links und rechts versetzt keine Wand."""

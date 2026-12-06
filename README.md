@@ -15,11 +15,14 @@ python -m r6sim --atk platinum --def platinum --replay replay.json
 # dann tools/viewer.html im Browser öffnen und replay.json laden
 python -m r6sim.train                                   # Training + Live-Dashboard auf http://localhost:8765
 python -m r6sim.bench                                   # Scorecard: Bots gegen die Recherche-Zielwerte
-python -m r6sim.selfplay --minutes 20                   # Entscheidungen per Self-Play neu trainieren
+python -m r6sim.selfplay --minutes 20                   # Entscheidungen per Self-Play neu trainieren (lineares Modell)
+python -m r6sim.league --minutes 90                     # Taktik-Netz per PPO-Self-Play-Liga trainieren
+python -m r6data.train_motion replays/human             # Bewegungsnetz aus eigenen Replays lernen
+python -m r6sim.humanlike --compare                     # Bewegung der Bots gegen echte Runden messen
 python -m pytest -q
 ```
 
-Nur Python 3.10+ und die Standardbibliothek (pytest für die Tests).
+Python 3.10+ und NumPy (für die neuronalen Netze in `r6brain/nn.py`; `pip install numpy`), pytest für die Tests.
 
 ## Aufbau
 

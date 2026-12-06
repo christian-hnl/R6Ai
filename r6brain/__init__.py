@@ -4,6 +4,12 @@ Dieses Paket kennt keinen Simulator. Es bekommt nur ein Layout (Raum-Graph),
 Beobachtungen (Observation) und gibt Aktionen (Action) zurück. Eine andere
 Engine kann es nutzen, indem sie Observation befüllt und Action ausführt.
 """
+import os as _os
+
+# Die Netze sind klein: mehrere BLAS-Threads pro Prozess bremsen nur (vor allem mit mehreren Prozessen)
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    _os.environ.setdefault(_v, "1")
+
 from .profiles import RankProfile, RANKS, rank_profile, individual_profile
 from .layout import Layout
 from .interface import Observation, Action, AgentView, EnemyInfo
