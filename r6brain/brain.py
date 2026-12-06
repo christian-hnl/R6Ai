@@ -278,14 +278,14 @@ class Brain:
         nebenan noch jemand ist. Schrotflinte auf Distanz: Pistole."""
         tgt = min(obs.visible_enemies, key=lambda e: e.dist if e.dist is not None else 0.0, default=None)
         if tgt is not None:
-            far = tgt.dist is not None and tgt.dist > 11.0
+            far = tgt.dist is not None and tgt.dist > 9.0
             if obs.weapon == "primary":
                 if obs.ammo <= 0 and not obs.reloading:
                     if self.empty_swap is None:
                         self.empty_swap = self.rng.random() < 0.15 + 0.75 * self.skill
                     if self.empty_swap:
                         a.weapon = "secondary"
-                elif obs.weapon_class == "shotgun" and far and self.rng.random() < 0.2 + 0.7 * self.skill:
+                elif obs.weapon_class == "shotgun" and far and self.rng.random() < 0.5 + 0.5 * self.skill:
                     a.weapon = "secondary"
             elif obs.ammo <= 0 and obs.primary_ammo > 0:
                 a.weapon = "primary"

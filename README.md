@@ -82,6 +82,13 @@ Rundenlänge, Plant-Versuche, Headshot-Anteil, erster Kill, K/D gegen den Rang d
   Anker öffnen Rotationslöcher per Impact oder Nahkampf. Schwache Teams lassen Verstärkungen liegen.
 - **Breacher:** Angreifer mit Sprengladung oder Hard Breach planen einen eigenen Eingang durch eine Site-Wand
   (Hard Breach für verstärkte Wände). Gute Teams öffnen die Site fast immer, schwache laufen durch die Tür.
+- **Waffen:** eigene, generische Waffen (`r6sim/weapons.py`: Sturmgewehr, MP, Schrotflinte, lMG,
+  Schützengewehr, Pistole) mit Schaden, Feuerrate, Magazin, Nachladen, Anlegen aus dem Laufen und
+  Schadensabfall über Distanz. Bots laden nach, greifen bei leerem Magazin zur Pistole und haben je
+  nach Rolle einen leichten, mittleren oder schweren Körperbau (100/110/125 Lebenspunkte, Tempo).
+- **Am Boden:** ein tödlicher Körpertreffer wirft einen Spieler einmal pro Runde nur zu Boden; er
+  kriecht, verblutet ohne Hilfe und kann von einem Mitspieler wiederbelebt werden.
+- Die ganze Liste, was vom Vorbild schon abgebildet ist und was noch fehlt: `docs/MECHANIKEN.md`.
 - **Abseilen:** Fenster im Obergeschoss sind von außen nur per Abseilen erreichbar (kostet Zeit, ist hörbar).
 - **Drohnen:** fahren wirklich vom Spieler Raum für Raum zum Ziel, passen unter Tür-Barrikaden und
   durch Drohnenlöcher, melden gesehene Gegner ans Team und können abgeschossen werden.

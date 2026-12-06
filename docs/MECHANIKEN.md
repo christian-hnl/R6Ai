@@ -124,6 +124,21 @@ oder wäre eine Inhaltskopie)
 5. **Paket 5: Aufsätze und Schild** (Schalldämpfer, Visier-Zoom, Schild in der Hand).
 6. **Paket 6: Vertikales Spiel** (Böden/Decken), abgestimmt mit dem Zerstörungs-Thread.
 
+## Kalibrierung nach Paket 1
+
+Mit mehr Lebenspunkten, Schadensabfall und Am-Boden-Liegen verschieben sich die Kennzahlen der
+Scorecard (`python -m r6sim.bench --per-map`). Nachgestellt wurde nur im Simulator, die
+Rang-Profile im Brain sind unverändert:
+
+- `weapons.HS_CAL`: nur ein Teil der Kopftreffer des Zielmodells trifft wirklich den Kopf. Ohne
+  diesen Faktor lag der Headshot-Anteil der Kills 15 Punkte über dem Zielband.
+- Schrotflinte nur noch bei höchstens einem Verteidiger; sie verlor sonst fast jedes Duell auf
+  Distanz (K/D 0,49). Die KI greift mit ihr auf Distanz zur Pistole.
+- „Erstes Gefecht“ in der Scorecard ist jetzt der erste Spieler am Boden oder tot (vorher: erster
+  Kill), weil ein Gefecht mit DBNO oft erst Sekunden später mit einem Kill endet.
+
+Die gelernten Gewichte (`policy_weights.json`, `tactic_weights.json`) wurden nicht neu trainiert.
+
 ## Schnittstelle (neu in Paket 1)
 
 `Observation`: `weapon`, `weapon_class`, `ammo`, `mag`, `primary_ammo`, `reloading`;

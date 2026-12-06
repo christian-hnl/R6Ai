@@ -11,7 +11,7 @@ from r6brain.personality import Personality, sample_personality
 from r6brain.layout import CROSS_COST
 from r6sim.geometry import MapGeometry
 from r6sim.blockout import FLOOR_H
-from r6sim.weapons import (BUILDS, LIMB_FACTOR, LIMB_SHARE, RESERVE_MAGS, SPRINT_OUT, SWAP_TIME, WEAPONS,
+from r6sim.weapons import (BUILDS, HS_CAL, LIMB_FACTOR, LIMB_SHARE, RESERVE_MAGS, SPRINT_OUT, SWAP_TIME, WEAPONS,
                            build_for, primary_for)
 
 DT = 0.25
@@ -142,6 +142,7 @@ class RoundResult:
     replay: dict | None = None
     plant_possible: bool = False   # Defuser-Träger stand ohne Gegner im Blick in der Site
     plant_tried: bool = False      # und hat zum Planten angesetzt
+    first_contact: float | None = None   # erstes entschiedenes Gefecht: erster Spieler am Boden oder tot
 
 
 class Round:
@@ -164,6 +165,7 @@ class Round:
         self.defuser_room: str | None = None
         self.site_found = False   # Angreifer haben die echte Site gefunden
         self.kills: list = []
+        self.first_contact: float | None = None
         self.events: list = []
         self.frames: list = []
         self.record = record
@@ -757,6 +759,8 @@ class Round:
 
     def _down(self, by: Agent, e: Agent):
         e.down, e.was_down, e.downed_by, e.downed_at = True, True, by.id, self.t
+        if self.first_contact is None:
+            self.first_contact = round(self.t, 2)
         e.hp = DOWN_HP
         e.bleed_until = self.t + BLEED_TIME
         e.contacts.clear()
@@ -1216,6 +1220,8 @@ class Round:
                                          a.stance, e.stance, e.lean, self.t < a.blinded_until,
                                          a.moving and a._speed == "sprint")
                 c["shots"] += 1
+                if res == "hs" and self.rng.random() >= HS_CAL:
+                    res = "hit"
                 if gun.pellets > 1:
                     # Schrot streut: aus der Nähe trifft fast immer etwas, ein sofortiger Kopftreffer
                     # ist es nur ganz nah
@@ -1307,6 +1313,8 @@ class Round:
         if not victim.alive:
             return
         victim.alive, victim.hp, victim._died_at = False, 0, self.t
+        if self.first_contact is None:
+            self.first_contact = round(self.t, 2)
         victim.down = False
         victim.moving = False
         teamkill = killer.team == victim.team
@@ -1370,7 +1378,8 @@ class Round:
                       "frames": self.frames, "events": self.events}
         return RoundResult(winner, reason, round(self.t, 2), self.site["name"], self.planted, self.kills,
                            [(a.id, a.team, self.ranks[a.team], a.kills, a.alive) for a in self.agents],
-                           replay, plant_possible=self.plant_possible, plant_tried=self.plant_tried)
+                           replay, plant_possible=self.plant_possible, plant_tried=self.plant_tried,
+                           first_contact=self.first_contact)
 
 
 def simulate_round(layout: Layout, atk_rank: str, def_rank: str, seed: int, record: bool = False,

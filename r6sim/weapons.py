@@ -39,8 +39,8 @@ class Weapon:
 # alle Werte geschätzt [S]
 WEAPONS = {w.id: w for w in (
     Weapon("assault_rifle", "Sturmgewehr K7", "assault_rifle", 40, 680, 30, 2.6, 0.40, 25, 38, 0.65),
-    Weapon("smg", "MP Wespe", "smg", 29, 800, 30, 2.3, 0.30, 16, 28, 0.55, recoil=0.9),
-    Weapon("shotgun", "Pumpflinte R8", "shotgun", 105, 75, 6, 3.4, 0.35, 4, 12, 0.12, pellets=8,
+    Weapon("smg", "MP Wespe", "smg", 31, 820, 30, 2.3, 0.30, 16, 28, 0.55, recoil=0.9),
+    Weapon("shotgun", "Pumpflinte R8", "shotgun", 110, 75, 6, 3.4, 0.35, 5, 14, 0.15, pellets=8,
            recoil=0.0, wall=0.5),
     Weapon("lmg", "lMG Amboss", "lmg", 42, 640, 80, 5.5, 0.52, 25, 38, 0.65, recoil=1.2),
     Weapon("dmr", "Schützengewehr D5", "dmr", 60, 300, 20, 2.8, 0.45, 40, 60, 0.8, recoil=0.5, wall=0.8),
@@ -51,6 +51,9 @@ SWAP_TIME = 0.55          # Waffenwechsel [S]
 SPRINT_OUT = 0.25         # aus dem Sprint zusätzlich bis zum ersten Schuss [S]
 LIMB_SHARE = 0.3          # Anteil der Körpertreffer, die nur Arm oder Bein treffen [S]
 LIMB_FACTOR = 0.75        # Schaden an Arm/Bein [S]
+HS_CAL = 0.58             # Anteil der Kopftreffer des Zielmodells, die wirklich den Kopf treffen: mit
+                          # mehr Lebenspunkten und Am-Boden-Liegen wäre der Headshot-Anteil der Kills
+                          # sonst weit über dem Zielband der Recherche (kalibriert) [S]
 RESERVE_MAGS = 5          # Ersatzmagazine für die Hauptwaffe [S]
 
 
@@ -86,4 +89,4 @@ def primary_for(team: str, slot: int, role: str, aggression: float, patience: fl
         return "assault_rifle"
     if role == "roamer" or aggression > 0.6:
         return "smg"
-    return "shotgun" if slot % 3 == 1 else "smg"
+    return "shotgun" if slot == 1 else "smg"
