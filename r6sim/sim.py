@@ -13,6 +13,7 @@ from r6sim.geometry import MapGeometry
 from r6sim.blockout import FLOOR_H
 from r6sim.weapons import (BUILDS, HS_CAL, LIMB_FACTOR, LIMB_SHARE, RESERVE_MAGS, SPRINT_OUT, SWAP_TIME, WEAPONS,
                            build_for, primary_for)
+from r6sim.destruction import Destruction
 
 DT = 0.25
 ROUND_TIME = 180.0
@@ -21,7 +22,10 @@ DEFUSE_TIME = 7.0
 FUSE_TIME = 45.0
 SPEED = {"sprint": 5.6, "run": 4.5, "walk": 2.8, "careful": 1.6, "sneak": 1.3}
 LOUD = {"sprint": 3.2, "run": 2.2, "walk": 0.7, "careful": 0.12, "sneak": 0.05}
+PRONE_LOUD = 0.06          # Kriechen im Liegen: leise, aber nicht lautlos
+HOLD_LOUD = 0.12           # kleine Korrekturen beim Halten (langsam, wie careful)
 PRONE_SPEED = 0.7
+EYE = {"stand": 1.6, "crouch": 1.1, "prone": 0.35}   # Augenhöhe über dem Boden (Sichtlinien durch Löcher)
 FLASH_DELAY, FLASH_TIME = 1.0, 2.5
 FRAG_DELAY = 1.6
 SMOKE_TIME = 12.0
@@ -64,6 +68,8 @@ class Agent:
     prev_room: str | None = None
     arrive_at: float = 0.0      # Angreifer: Anmarsch vom (weiter entfernten) Spawn
     breaching: tuple | None = None
+    breach_how: str = ""        # charge | hard | melee
+    still: bool = False         # steht bewusst still (Winkel halten, lauschen): keine Schritte, lautlos
     channel: float = 0.0
     contacts: dict = field(default_factory=dict)   # enemy_id -> {"react": t, "shots": n, "expected": bool}
     damaged_by: int | None = None
@@ -160,7 +166,8 @@ class Round:
         self.destroyed: set = set()
         self.reinforced: set = set()
         self.barricades: dict = {}      # Link-Key -> Segment (Holzbarrikade an Tür/Fenster)
-        self.peek: set = set()          # Schusslöcher: Sicht ja, Durchgang nein
+        self.peek: set = set()          # Wände mit Löchern, durch die man nur sieht (kein Durchgang)
+        self.D = Destruction(layout, self.G)   # echte Löcher in weichen Wänden und Böden
         self.drones: list[Drone] = []
         self.cams: list[dict] = []      # feste Kameras der Verteidiger
         self.planted = False
@@ -258,7 +265,7 @@ class Round:
         for o in avoid:
             of = self.L.rooms[o].floor
             for q in self._probes_from(room, o):
-                if self.G.los(pt, room, floor, q, o, of, self._open(), self.barricades.values()):
+                if self.G.los(pt, room, floor, q, o, of, self._open(), self.barricades.values(), self.D):
                     n += 1
         return n
 
@@ -315,12 +322,20 @@ class Round:
         self._barricade(defs)
         for key in destroy:
             if key not in self.reinforced:
-                self.destroyed.add(key)
-                self._hole("rotation", key)
+                if key in self.D.walls:
+                    # Rotationsloch: ein Durchgang zum Durchkriechen, nicht die ganze Wand
+                    self._wall_hole(self.D.add(key, self._rand_u(key, 1.2), 0.0, 1.9, 1.2, "rotation"))
+                else:
+                    self.destroyed.add(key)
+                    self._hole("rotation", key)
         for key, by in peeks:
             if key not in self.reinforced and key not in self.destroyed:
-                self.peek.add(key)
-                self._hole("murder", key, by)
+                if key in self.D.walls:
+                    # Schussloch auf Kopfhöhe: schmale Sichtlinie
+                    self._wall_hole(self.D.add(key, self._rand_u(key, 0.5), 1.2, 1.7, 0.5, "murder"), by)
+                else:
+                    self.peek.add(key)
+                    self._hole("murder", key, by)
         for key in sorted(self.L.drone_holes):
             self._hole("drone", key)
         for i, room in enumerate(self.L.cameras):
@@ -379,11 +394,51 @@ class Round:
     def _los(self, ra: str, rb: str) -> bool:
         if ra != rb and (ra in self.smoke or rb in self.smoke):
             return False
+        if self.D.vert and ((ra, rb) in self.D.vert or (rb, ra) in self.D.vert):
+            return True
         return self.L.los(ra, rb, self._open())
+
+    def _opened(self) -> set:
+        cache = getattr(self, "_opened_cache", None)
+        n = (len(self.events), self.t)
+        if cache is None or cache[0] != n:
+            out = set(self.D.holes) | {("floor", h.room) for h in self.D.floor_holes}
+            self._opened_cache = cache = (n, out)
+        return cache[1]
 
     def _open(self) -> set:
         """Alles, wodurch man sehen kann: zerstörte Wände, offene Luken und Schusslöcher."""
         return self.destroyed | self.peek if self.peek else self.destroyed
+
+    def _rand_u(self, key, w: float) -> float:
+        L = self.D.length(key)
+        return L / 2 + self.rng.uniform(-1, 1) * max(0.0, (L - w) / 2 - 0.2)
+
+    def _wall_hole(self, h, by=None, t=None):
+        """Loch in einer weichen Wand eintragen: Wege und Sicht aktualisieren, Ereignis für den Viewer."""
+        key = h.key
+        if self.D.passable(key):
+            self.destroyed.add(key)
+            self.peek.discard(key)
+        elif key not in self.destroyed:
+            self.peek.add(key)
+        x, y = self.D.point(key, h.u)
+        z = self.D.walls[key][4] * FLOOR_H
+        self.events.append({"t": round(self.t if t is None else t, 2), "type": "hole", "by": by, "link": list(key),
+                            "kind": h.kind, "hid": h.hid, "x": round(x, 2), "y": round(y, 2),
+                            "z0": round(z + h.z0, 2), "z1": round(z + h.z1, 2), "w": round(h.w, 2),
+                            "orient": self.D.orient(key), "pass": int(key in self.destroyed)})
+
+    def _floor_hole(self, room: str, x: float, y: float, r: float, kind: str = "floor", by=None):
+        h = self.D.floor_hole(room, x, y, r, kind)
+        if h is None:
+            return None
+        z = self.L.rooms[room].floor * FLOOR_H
+        self.events.append({"t": round(self.t, 2), "type": "hole", "by": by, "kind": "floor", "cause": kind,
+                            "hid": h.hid, "room": room, "x": round(h.x, 2), "y": round(h.y, 2),
+                            "z0": round(z, 2), "z1": round(z, 2), "w": round(2 * h.r, 2), "d": round(2 * h.r, 2),
+                            "orient": "f"})
+        return h
 
     def _hole(self, kind: str, key, by=None):
         """Loch-Ereignis mit Weltkoordinaten (Meter) für den Viewer."""
@@ -438,13 +493,102 @@ class Round:
                         g.damaged_by = thrower.id if g.team != thrower.team else None
                         if g.hp <= 0:
                             self._kill(thrower, g, False, weapon="frag")
+                self._blast_room(room, thrower.id)
+
+    def _blast_room(self, room: str, by=None, power: float = 1.0):
+        """Granate im Raum: reißt Löcher in nahe weiche Wände, öffnet Luken im Boden und
+        beschädigt weiche Böden. Verstärkte Wände und Luken halten."""
+        occ = [g for g in self.agents if g.alive and g.room == room]
+        x, y = (occ[0].x, occ[0].y) if occ else self.G.spot(room, self.rng)
+        for l in self.L.adj[room]:
+            if l.key in self.reinforced:
+                continue
+            if l.kind == "soft_wall" and l.key in self.D.walls:
+                d = self.D.dist(l.key, (x, y))
+                if d < 2.5:
+                    self._wall_hole(self.D.blast(l.key, self.D.project(l.key, (x, y)), power * (1 - d / 3.5)), by)
+            elif l.kind == "hatch" and l.key not in self.destroyed:
+                p = self.G.portals.get(l.key)
+                upper = max((l.a, l.b), key=lambda r: self.L.rooms[r].floor)
+                if p and upper == room and math.hypot(p["x"] - x, p["y"] - y) < 2.5:
+                    self.destroyed.add(l.key)
+                    self._hole("hatch", l.key, by)
+        if self.D.rooms_below(room) and self.rng.random() < 0.5 * power:
+            self._floor_hole(room, x + self.rng.uniform(-0.5, 0.5), y + self.rng.uniform(-0.5, 0.5), 0.3, "blast", by)
+
+    def _open_wall(self, a: Agent, spec: dict) -> bool:
+        """Selbst ein Loch machen: in eine weiche Wand (Schüsse oder Nahkampf, für eine Sichtlinie)
+        oder von oben in den Boden (Vertikalspiel). True = der Agent ist damit beschäftigt."""
+        how = spec.get("how", "shoot")
+        if spec.get("floor"):
+            below = spec["floor"]
+            if (a.room, below) in self.D.vert or below not in self.D.rooms_below(a.room):
+                return False
+            cands = [q for q in (self.G.spot(a.room, self.rng) for _ in range(8))
+                     if self.D.room_below_at(a.room, *q) == below and math.dist(q, (a.x, a.y)) < 4.0]
+            if not cands:
+                return False
+            q = min(cands, key=lambda c: math.dist(c, (a.x, a.y)))
+            self._floor_hole(a.room, q[0], q[1], 0.3, "bullet" if how == "shoot" else "melee", a.id)
+            a.busy_until = self.t + 1.5
+            self.events.append({"t": self.t, "type": "open_wall", "by": a.id, "room": a.room, "below": below,
+                                "how": how})
+            for e in self.enemies(a):
+                if e.room in self.L.hops(a.room, 1) or e.room == below:
+                    e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+            return True
+        key = tuple(spec.get("link") or ())
+        link = self.L.links.get(key)
+        if (not link or link.kind != "soft_wall" or key in self.reinforced or key not in self.D.walls
+                or a.room not in (link.a, link.b)):
+            return False
+        if self.D.dist(key, (a.x, a.y)) > 1.6:
+            # erst an die Wand herangehen
+            wx, wy = self.D.point(key, self.D.project(key, (a.x, a.y)))
+            tx, ty = self.G.nearest_cell(a.room, (wx, wy))
+            self._walk(a, tx, ty, SPEED["careful"] * DT)
+            a._speed = "careful"
+            return True
+        u = self.D.project(key, (a.x, a.y))
+        L = self.D.length(key)
+        u = max(0.4, min(L - 0.4, u))
+        if how == "melee":
+            h = self.D.melee(key, u, int(spec.get("hits", 2)))
+            a.busy_until = self.t + 0.55 * int(spec.get("hits", 2))
+            self._wall_hole(h, a.id)
+        else:
+            z = EYE.get(a.stance, 1.6)
+            seen = {}
+            for _ in range(8):
+                h = self.D.bullet(key, u + self.rng.gauss(0, 0.06), z + self.rng.gauss(0, 0.05))
+                seen[h.hid] = h
+            for h in seen.values():
+                self._wall_hole(h, a.id)
+            a.busy_until = self.t + 1.0
+        self.events.append({"t": self.t, "type": "open_wall", "by": a.id, "link": list(key), "how": how})
+        for e in self.enemies(a):
+            if e.room in self.L.hops(a.room, 2):
+                e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+        return True
+
+    def _redrive(self, a: Agent, room: str):
+        """Eigene geparkte Drohne weiterfahren (statt nur am Spawn zu stehen)."""
+        for d in self.drones:
+            if d.alive and d.owner is a and d.parked and d.room != room:
+                route = self._drone_route(d.room, room)
+                if not route:
+                    return
+                d.rooms, d.pts, d.parked, d.scan_until = route[1:], [], False, None
+                self.events.append({"t": self.t, "type": "drone_move", "by": a.id, "drone": d.id, "room": room})
+                return
 
     # ---------------------------------------------------------------- Drohnen
     def _drone_pass(self, link, frm: str) -> bool:
         if link.oneway and frm != link.a:
             return False
         if link.kind in ("soft_wall", "hard_wall", "hatch"):
-            return link.key in self.destroyed or (link.kind != "hatch" and link.key in self.L.drone_holes)
+            return link.key in self.destroyed or (link.kind != "hatch" and (
+                link.key in self.L.drone_holes or self.D.drone_ok(link.key)))
         if link.kind == "window":
             return link.key not in self.barricades      # unter Tür-Barrikaden passt sie durch, Fenster nicht
         return link.kind != "ladder"
@@ -640,8 +784,9 @@ class Round:
             for e in self.enemies(a):
                 if self.t < e.arrive_at:
                     continue
-                if not self._hidden(a, e) and self._los(a.room, e.room) and self.G.los((a.x, a.y), a.room, a.floor, (e.x, e.y), e.room,
-                                                            e.floor, self._open(), self.barricades.values()):
+                if not self._hidden(a, e) and self._los(a.room, e.room) and self.G.los(
+                        (a.x, a.y), a.room, a.floor, (e.x, e.y), e.room, e.floor, self._open(),
+                        self.barricades.values(), self.D, EYE.get(a.stance, 1.6), EYE.get(e.stance, 1.6)):
                     if e.id not in a.contacts:
                         known = a.brain.known.get(e.id)
                         # Pre-Aim: wer den Winkel hält, aus dem der Gegner kommt, ist schneller
@@ -703,7 +848,9 @@ class Round:
                 mate_planting=self.planting_room if a.team == "attack" else None,
                 weapon=a.hand, weapon_class=a.gun().klass, ammo=a.ammo[a.hand], mag=a.gun().mag,
                 primary_ammo=a.ammo["primary"], reloading=a.reload_until is not None,
-                cameras=sum(c["alive"] for c in self.cams) if a.team == "defend" else 0)
+                cameras=sum(c["alive"] for c in self.cams) if a.team == "defend" else 0,
+                opened=self._opened(),
+                my_drones=[d.room for d in self.drones if d.alive and d.owner is a])
             if self.record and (a.contacts or a.heard):
                 perc[a.id] = {"seen": list(a.contacts), "heard": sorted({i.id for i in a.heard})}
             a.heard, a.inbox, a.damaged_by = [], [], None
@@ -739,8 +886,9 @@ class Round:
             if a.alive and a.moving:
                 for e in self.enemies(a):
                     if e.room in self._near_rooms(a.room) and e.id not in [c for c in e.contacts]:
-                        if self.rng.random() < e.brain.human.hear_chance(DT, LOUD.get(getattr(a, "_speed", "walk"), 0.7)
-                                                                         * (0.3 if a.stance == "prone" else BUILDS[a.build].loud)):
+                        loud = (PRONE_LOUD if a.stance == "prone" else (HOLD_LOUD if a.holding and HOLD_LOUD is not None
+                                else LOUD.get(getattr(a, "_speed", "walk"), 0.7)) * BUILDS[a.build].loud)
+                        if self.rng.random() < e.brain.human.hear_chance(DT, loud):
                             e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
         for a in alive:
             if a.alive:
@@ -878,15 +1026,27 @@ class Round:
         a._speed = act.speed
         a.stance, a.lean = act.stance, act.lean
         a.gadget_hand = None
-        a.move = "hold" if act.hold or act.plant or act.defuse else act.speed
+        a.still = bool(act.still and act.hold)
+        a.move = ("still" if a.still else "hold") if act.hold or act.plant or act.defuse else act.speed
         if act.gadget:
             self._use_gadget(a, act.gadget)
+        if act.drone_to:
+            self._redrive(a, act.drone_to)
         if a.breaching:
             if self.t >= a.busy_until:
-                self.destroyed.add(a.breaching)
-                self.peek.discard(a.breaching)
-                self.events.append({"t": self.t, "type": "breach", "by": a.id, "wall": list(a.breaching)})
-                self._hole("hatch" if self.L.links[a.breaching].kind == "hatch" else "full", a.breaching, a.id)
+                key = a.breaching
+                self.events.append({"t": self.t, "type": "breach", "by": a.id, "wall": list(key),
+                                    "how": a.breach_how})
+                if key in self.D.walls:
+                    u = self.D.project(key, (a.x, a.y))
+                    h = self.D.full(key, u) if a.breach_how in ("charge", "hard") else self.D.melee(key, u, 5)
+                    self._wall_hole(h, a.id)
+                    self.destroyed.add(key)
+                    self.peek.discard(key)
+                else:
+                    self.destroyed.add(key)
+                    self.peek.discard(key)
+                    self._hole("hatch" if self.L.links[key].kind == "hatch" else "full", key, a.id)
                 for e in self.enemies(a):
                     if e.room in self.L.hops(a.room, 2):
                         e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
@@ -898,6 +1058,9 @@ class Round:
         if act.revive is not None and act.engage is None and self._revive(a, self.agents[act.revive]):
             return
         a.revive_t = 0.0
+        if act.open_wall and not act.plant and not act.defuse and self._open_wall(a, act.open_wall):
+            a.move = "open"
+            return
         # Plant / Defuse
         if act.plant and a.has_defuser and a.room in self.site["rooms"] and not self.planted:
             a.channel += DT
@@ -927,6 +1090,10 @@ class Round:
             return
         if a.wp_room != nxt:
             pts = self.G.waypoints(a.room, nxt)
+            if link.kind == "soft_wall" and link.key in self.destroyed:
+                hp = self.D.pass_point(link.key)
+                if hp:
+                    pts = [hp]      # genau durch das Loch, nicht durch die Wandmitte
             if len(pts) == 2:
                 # Treppe: Raumwechsel auf halber Höhe, dann weiter bis zum Treppenende
                 mid = ((pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2)
@@ -950,6 +1117,12 @@ class Round:
         # Wegpunkt erreicht
         if len(a.wp) == a.wp_switch and a.room != nxt:
             # am Durchgang: Wand/Treppe/Luke passieren
+            if link.kind == "soft_wall" and link.key in self.destroyed:
+                hp = self.D.pass_point(link.key)
+                if hp and math.hypot(hp[0] - a.x, hp[1] - a.y) > 0.8:
+                    a.wp[0] = hp     # Loch liegt woanders als geplant: dorthin, nicht durch die Wand
+                    a.route_key = None
+                    return
             if not self.L.passable(link, a.room, self.destroyed, a.team):
                 self._try_breach(a, link, nxt)
                 return
@@ -1154,7 +1327,9 @@ class Round:
             return
         if link.key not in self.reinforced:
             a.breaching = link.key
+            a.breach_how = "melee"
             if a.gadgets.get("breach"):
+                a.breach_how = "charge"
                 # Sprengladung: schneller und gefährlich für Gegner direkt dahinter
                 a.gadgets["breach"] -= 1
                 a.gadget_hand = "breach"
@@ -1173,6 +1348,7 @@ class Round:
             a.gadgets["hard_breach"] -= 1
             a.gadget_hand = "hard_breach"
             a.breaching = link.key
+            a.breach_how = "hard"
             a.busy_until = self.t + 3.5
             self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": "hard_breach",
                                 "room": nxt, "target": list(link.key)})
@@ -1217,7 +1393,14 @@ class Round:
                 a.cover = None
             else:
                 a.cover = prop.id
-                self._jitter(a)
+                if not a.still:
+                    self._jitter(a)
+        elif a.still:
+            # bewusst stillstehen: genau hier bleiben, kein Korrekturschritt, kein Wackeln (lautlos)
+            a.cover = None
+            a.hold_spot, a.hold_room = (a.x, a.y), a.room
+            a.next_reposition = max(a.next_reposition, self.t + 2.0)
+            a.next_micro = max(a.next_micro, self.t + 2.0)
         else:
             a.cover = None
             # eigener Platz im Raum; gute Spieler wechseln öfter den Winkel
@@ -1324,7 +1507,8 @@ class Round:
                 e.damaged_by = a.id
                 if a.id not in e.contacts and not e.down:
                     if self.G.los((e.x, e.y), e.room, e.floor, (a.x, a.y), a.room, a.floor,
-                                  self._open(), self.barricades.values()):
+                                  self._open(), self.barricades.values(), self.D,
+                                  EYE.get(e.stance, 1.6), EYE.get(a.stance, 1.6)):
                         e.contacts[a.id] = {"react": self.t + e.brain.human.reaction_time() + 0.1,
                                             "shots": 0, "expected": False}
                     else:
@@ -1367,6 +1551,17 @@ class Round:
                 n = 3 + int(self.rng.random() * 4)
                 self.events.append({"t": self.t, "type": "wallbang", "by": a.id, "target": info.id,
                                     "room": info.room})
+                if soft and link.key in self.D.walls:
+                    # jede Kugel hinterlässt ein Einschussloch (daraus werden Sichtlinien)
+                    c = self.D.cross(link.key, (a.x, a.y), (ri.x, ri.y))
+                    u0 = c[0] if c else self.D.length(link.key) / 2
+                    z = EYE.get(a.stance, 1.6) - 0.2
+                    hit = {}
+                    for _ in range(n):
+                        h = self.D.bullet(link.key, u0 + self.rng.gauss(0, 0.12), z + self.rng.gauss(0, 0.12))
+                        hit[h.hid] = h
+                    for h in hit.values():
+                        self._wall_hole(h, a.id)
                 e = self.agents[info.id]
                 # trifft nur, wenn der Gegner wirklich noch dort ist; wer läuft, ist schwer zu treffen
                 if e.alive and e.room == info.room:

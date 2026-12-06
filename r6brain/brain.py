@@ -49,6 +49,13 @@ def softmax_pick(rng: random.Random, options: list, utils: list[float], temperat
     return options[-1]
 
 
+STILL_BASE = 0.1  # Grundneigung, beim Halten bewusst stillzustehen
+# Verteidiger halten ohnehin die meiste Zeit; stünden sie so oft bewusst still wie Angreifer, wären
+# sie kaum noch zu hören oder zu sehen (Angriff gewinnt dann ~41 % statt ~47-50 %, Scorecard)
+DEF_STILL = 0.5
+PREP_LEAD = 4.0   # so viele Sekunden vor dem Reingehen am Eingang sein (Sichtloch, sammeln)
+
+
 class Brain:
     def __init__(self, layout: Layout, team: str, slot: int, profile: RankProfile,
                  seed: int, team_seed: int, plan: dict | None = None,
@@ -121,6 +128,14 @@ class Brain:
         self.cam_next, self.cam_until = self.rng.uniform(2.0, 8.0), -1.0   # Kameras schauen
         self.empty_swap: bool | None = None        # leeres Magazin im Duell: zur Pistole greifen?
         self.revive_pick: dict[int, bool] = {}     # je Mitspieler am Boden: helfe ich ihm auf?
+        # Zeit nutzen statt warten (Spawn, Execute), Löcher, Stillstehen; eigener Zufall
+        self.util_rng = random.Random(seed ^ 0x0BE1)
+        self.tried_open: set = set()               # Wände/Böden, an denen man schon ein Loch versucht hat
+        self.redrive_t = -1.0
+        self.still_pick = (False, -1.0, None)      # (still?, bis wann, Raum)
+        self.vertical_room: str | None = None      # Raum über der Site (Vertikalspiel von oben)
+        self.vertical_below: str | None = None
+        self.staged = False
 
     # ------------------------------------------------------- Gelernte Entscheidungen
     def _feats(self, obs: Observation | None, extra=()) -> list[float]:
@@ -272,6 +287,8 @@ class Brain:
                 self.watch_pick = (w, obs.t + self.rng.uniform(2.0, 5.0) * (1.4 - 0.6 * self.skill),
                                    obs.me.room, newest)
             a.watch = w
+        if a.hold and not a.plant and not a.defuse:
+            self._stillness(obs, a)
         return a
 
     def _cameras(self, obs: Observation, a: Action):
@@ -354,6 +371,147 @@ class Brain:
             a.note = f"hilft {m.id} auf"
             return True
         return False
+
+    # ------------------------------------------------------------ Zeit nutzen, Löcher, Stillstehen
+    def _stillness(self, obs: Observation, a: Action):
+        """Bewusst stillstehen: beim Halten eines Winkels keine Korrekturschritte (die man hört).
+        Gute und geduldige Spieler stehen öfter still, besonders wenn Gegner in der Nähe sein
+        könnten oder man lauscht; im Duell bewegt man sich (Lehnen, Hocken)."""
+        if a.engage is not None or a.open_wall:
+            return
+        still, until, room = self.still_pick
+        near = self.L.hops(obs.me.room, 2)
+        threat = any(e.room in near and obs.t - e.t < 10 for e in self.known.values())
+        if room != obs.me.room or obs.t >= until or (threat and not still):
+            # schwache Spieler zappeln und korrigieren ständig, gute halten still (Disziplin)
+            p = STILL_BASE + 0.45 * self.skill + 0.2 * self.pers.patience
+            if threat or "lauscht" in a.note or "Sichtloch" in a.note or "von oben" in a.note:
+                p += 0.1 + 0.3 * self.skill
+            if self.team == "defend":
+                p *= DEF_STILL
+            still = self.util_rng.random() < min(0.95, p)
+            self.still_pick = (still, obs.t + self.util_rng.uniform(4.0, 9.0), obs.me.room)
+        if still:
+            a.still = True
+
+    def _next_drone_room(self, obs: Observation) -> str | None:
+        """Nächster Raum für die Drohne: noch nicht gesehene Innenräume rund um das Ziel."""
+        here = obs.my_drones[0]
+        hops = self.L.hops(self.target or here, 3)
+        near = [r for r in self.L.hops(here, 2) if r != here and not self.L.rooms[r].outside and r in hops]
+        cands = [r for r in near if r not in self.droned_rooms] or near   # alles gesehen: Runde neu drehen
+        if not cands:
+            return None
+        if self.util_rng.random() < self.p.intel:
+            cands.sort(key=lambda r: hops.get(r, 9))
+            pick = cands[0]
+        else:
+            pick = self.util_rng.choice(cands)
+        self.droned_rooms.add(pick)
+        return pick
+
+    def _entry(self, obs: Observation):
+        """Außenraum direkt vor dem geplanten Eingang ins Gebäude (dort stellt man sich auf) und die
+        Laufzeit dorthin in Sekunden."""
+        path = self.L.path(obs.me.room, self.target, "attack", obs.destroyed, obs.reinforced, can_breach=True)
+        for i in range(1, len(path)):
+            if not self.L.rooms[path[i]].outside:
+                travel = sum(self.L.dist(path[k], path[k + 1]) for k in range(i - 1)) / 2.8
+                return path[i - 1], path[i], travel
+        return None, None, 0.0
+
+    def _prep_attack(self, obs: Observation, a: Action) -> bool:
+        """Spawn-Phase ohne Leerlauf: Die Zeit bis zum Reingehen ist Drohnenzeit (die Drohne fährt
+        laufend weiter und klärt Raum für Raum auf, statt geparkt zu stehen). So spät wie nötig zum
+        Eingang vorrücken, dort noch Arbeit erledigen (Sichtloch in eine weiche Außenwand) und
+        dann rein, ohne am Eingang herumzustehen."""
+        if self.lone or self.strat == "rush" or obs.planted:
+            return False
+        stage, entry, travel = self._entry(obs)
+        if stage is None or entry is None:
+            return False
+        if obs.t < self.go_time - travel - PREP_LEAD:
+            return False                       # Drohnenphase am Spawn
+        if obs.my_drones and obs.t >= self.redrive_t:
+            self.redrive_t = obs.t + self.util_rng.uniform(5.0, 8.0)
+            a.drone_to = self._next_drone_room(obs)
+        if obs.me.room != stage:
+            self._go(obs, a, stage, "walk")
+            a.hold = False
+            a.note = "rückt zum Eingang vor"
+            return True
+        # am Eingang: Sichtloch in eine weiche Wand ins Gebäude, dann rein
+        if self._open_sightline(obs, a, toward=[entry] + [n for n in self.L.neighbors(stage)
+                                                          if not self.L.rooms[n].outside]):
+            return True
+        # nichts mehr zu tun: direkt rein, nicht am Eingang herumstehen (dort sieht man einen durchs Fenster)
+        self.staged = True
+        self.gone = True
+        return False
+
+    def _open_sightline(self, obs: Observation, a: Action, toward: list | None = None) -> bool:
+        """Weiche Wand zu einem Zielraum aufschießen (Sichtloch), wie gute Spieler es vor dem
+        Execute machen. Nur, wo die Wand nicht verstärkt und noch nicht offen ist."""
+        if self.skill < 0.25 and self.util_rng.random() < 0.7:
+            return False
+        rooms = toward or [r for r in self.site if r != obs.me.room]
+        for l in self.L.adj[obs.me.room]:
+            o = self.L.other(l, obs.me.room)
+            if (l.kind == "soft_wall" and o in rooms and l.key not in obs.reinforced
+                    and l.key not in obs.opened and l.key not in obs.destroyed and l.key not in self.tried_open):
+                if obs.me.room in self.L.spawns() or self.L.rooms[obs.me.room].outside and toward is None:
+                    continue
+                self.tried_open.add(l.key)
+                a.open_wall = {"link": list(l.key), "how": "melee" if self.util_rng.random() < 0.3 else "shoot"}
+                a.hold = True
+                a.watch = o
+                a.note = (a.note + " | öffnet Sichtloch nach " + self.L.rooms[o].name).strip(" |")
+                return True
+        return False
+
+    def _vertical(self, obs: Observation, a: Action, goal: str) -> bool:
+        """Vertikalspiel: über der Site ein Loch in den Boden schießen und von oben halten,
+        bis das Team reingeht. Nur mit Zeit und wenn man ohnehin über der Site steht."""
+        me = obs.me.room
+        if obs.planted or obs.time_left < 50 or goal not in self.site or self.executed:
+            return False
+        below = self._above_site().get(me)
+        if not below:
+            return False
+        key = ("floor", me)
+        if key not in obs.opened and key not in self.tried_open:
+            if self.util_rng.random() > 0.25 + 0.6 * self.skill:
+                self.tried_open.add(key)
+                return False
+            self.tried_open.add(key)
+            a.open_wall = {"floor": below, "how": "shoot"}
+            a.hold = True
+            a.note = "Vertikalspiel: schießt Loch in den Boden"
+            return True
+        if key in obs.opened and obs.time_left > self.exec_left and obs.t - self.dec_t.get("vert_t", obs.t) < 25:
+            self.dec_t.setdefault("vert_t", obs.t)
+            a.hold = True
+            a.watch = below
+            a.stance = "crouch"
+            a.note = "Vertikalspiel: hält von oben"
+            return True
+        return False
+
+    def _above_site(self) -> dict:
+        """Räume eine Etage über einem Site-Raum (Grundflächen überlappen) -> Site-Raum darunter."""
+        key = tuple(self.site)
+        cache = self.__dict__.setdefault("_above_cache", {})
+        if key not in cache:
+            out = {}
+            for sr in self.site:
+                s = self.L.rooms[sr]
+                for r in self.L.rooms.values():
+                    if r.floor != s.floor + 1 or r.outside:
+                        continue
+                    if abs(r.x - s.x) < (r.w + s.w) / 2 - 0.5 and abs(r.y - s.y) < (r.d + s.d) / 2 - 0.5:
+                        out.setdefault(r.id, sr)
+            cache[key] = out
+        return cache[key]
 
     def _watch(self, obs: Observation) -> str | None:
         """Pre-Aim: auf welchen Durchgang zielt man beim Halten vor? Nur aus eigenem Wissen:
@@ -1218,9 +1376,18 @@ class Brain:
             else:
                 self.gone = obs.t >= self.go_time
             if not self.gone:
+                if self._prep_attack(obs, a):
+                    return
                 a.hold = True
                 a.at_spawn = True
                 a.note = "droht draußen"
+                if obs.my_drones and not obs.gadgets.get("drone") and obs.t >= self.redrive_t:
+                    # die Drohne steht: weiterfahren und den nächsten Raum aufklären
+                    self.redrive_t = obs.t + self.util_rng.uniform(5.0, 8.0)
+                    nxt = self._next_drone_room(obs)
+                    if nxt:
+                        a.drone_to = nxt
+                        a.note += " | fährt Drohne nach " + self.L.rooms[nxt].name
                 return
 
         goal = self.target
@@ -1242,6 +1409,8 @@ class Brain:
         if self.clear_target:
             goal = self.clear_target[1]
 
+        if self._vertical(obs, a, goal):
+            return
         # Execute-Timing: gute Teams nehmen erst Map Control und gehen ~1:00 vor Schluss auf die Site,
         # schwache laufen sofort rein (Recherche 3.5 / 4: "spielen, als hätten sie 1 Minute statt 3")
         if (not self.lone and not self.executed and not obs.planted and goal in self.site
@@ -1254,6 +1423,7 @@ class Brain:
             if not self.executed:
                 a.hold = True
                 a.note = "Map Control, wartet auf Execute"
+                self._open_sightline(obs, a)
                 return
 
         # Trade-Abstand: Nicht-Entry-Spieler laufen nicht vor den anderen her
