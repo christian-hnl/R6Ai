@@ -118,6 +118,7 @@ class Brain:
         self.planting = False
         self.plant_through: bool | None = None
         self.back_until = -1.0
+        self.cam_next, self.cam_until = self.rng.uniform(2.0, 8.0), -1.0   # Kameras schauen
         self.empty_swap: bool | None = None        # leeres Magazin im Duell: zur Pistole greifen?
         self.revive_pick: dict[int, bool] = {}     # je Mitspieler am Boden: helfe ich ihm auf?
 
@@ -261,6 +262,7 @@ class Brain:
             self._gadget(obs, a)
         self._posture(obs, a)
         self._human_tempo(obs, a)
+        self._cameras(obs, a)
         if a.hold and a.watch is None:
             # Pre-Aim-Winkel bleibt ein paar Sekunden, außer es kommt neue Info (sonst zuckt der Blick)
             newest = max((e.t for e in self.known.values()), default=-1.0)
@@ -271,6 +273,26 @@ class Brain:
                                    obs.me.room, newest)
             a.watch = w
         return a
+
+    def _cameras(self, obs: Observation, a: Action):
+        """Verteidiger schauen beim Halten zwischendurch auf die Kameras, solange es ruhig ist:
+        Anker und gute Spieler öfter, Roamer selten. Wer schaut, ist dabei fast blind."""
+        if self.team != "defend" or not a.hold or obs.cameras <= 0 or obs.planted or a.defuse:
+            self.cam_until = -1.0
+            return
+        near = self.L.hops(obs.me.room, 1)
+        if any(e.room in near and obs.t - e.t < 6 for e in self.known.values()):
+            self.cam_until = -1.0      # Gegner nebenan: Waffe hoch
+            return
+        if obs.t >= self.cam_next:
+            self.cam_next = obs.t + self.rng.uniform(5.0, 10.0)
+            p = (0.1 + 0.5 * self.p.intel) * (0.4 if self.pers.role == "roamer" else 1.0)
+            if self.rng.random() < p:
+                self.cam_until = obs.t + self.rng.uniform(3.0, 7.0)
+        if obs.t < self.cam_until:
+            a.observe = True
+            a.lean = 0
+            a.note = (a.note + " | schaut Kameras").strip(" |")
 
     def _weapon_choice(self, obs: Observation, a: Action):
         """Nachladen und Waffenwechsel. Gute Spieler laden in Deckung nach und greifen im Duell

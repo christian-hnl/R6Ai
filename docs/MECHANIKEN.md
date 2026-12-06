@@ -23,8 +23,8 @@ oder wäre eine Inhaltskopie)
 | Aktionsphase 3:00, Plant 7 s, Defuse 7 s, Zünder 45 s [B] | ✅ | `ROUND_TIME`, `PLANT_TIME`, `DEFUSE_TIME`, `FUSE_TIME` | – |
 | Siegbedingungen (Eliminierung, Zeit, Detonation, Defuse) | ✅ | `Round.outcome` | – |
 | Vorbereitungsphase 45 s [B] | 🟡 | Ergebnis wird gewürfelt (Verstärken, Barrikaden, Drohnen-Intel) | Phase nicht simuliert: Drohnen fahren nicht, Verteidiger bauen nicht in Echtzeit |
-| Site-Wahl, Spawn-Wahl | ✅ | `Brain.setup` | Site darf im Match nach Sieg nicht sofort wieder gewählt werden: fehlt |
-| Match-Format (Seitenwechsel, Punkte bis Sieg, Verlängerung) [P] | ❌ | `Match.play` spielt nur N gleiche Runden | Paket 3 |
+| Site-Wahl, Spawn-Wahl | ✅ | `Brain.setup`; im Match ist eine eben gewonnene Site für das Team gesperrt [S] | Site wird gewürfelt, nicht vom Team gewählt |
+| Match-Format (Seitenwechsel nach 3, Sieg bei 4, Verlängerung bis 3 Runden) [P] | ✅ neu | `r6sim/match.py: play_match`, dieselben 10 Spieler, Tilt über das Match | Verlängerung vereinfacht [S]; Training und Scorecard nutzen weiter Einzelrunden |
 | Operator-Wahl/Bann-Phase | ❌ | – | erst sinnvoll mit Fähigkeiten (Paket 4) |
 | Freundbeschuss | 🟡 | nur Granaten und Sprengladung | Kugeln treffen keine Mitspieler |
 
@@ -82,12 +82,13 @@ oder wäre eine Inhaltskopie)
 | Mechanik | Status | Im Simulator | Lücke |
 |---|---|---|---|
 | Angreifer-Drohnen (2 pro Spieler), abschießbar, Drohnenlöcher | ✅ | `Drone`, `_drones_step` | Drohne wird nach dem Scan geparkt, aber nicht später als Kamera genutzt |
-| Verteidiger-Kameras (fest), abschießbar | ❌ | – | **Paket 2** |
-| Kugelsichere Kamera, werfbare Kameras | ❌ | – | Paket 2 (als Gadget-Kategorie „Kamera“) |
-| Markieren/Scannen auf Kamera (Gegner wird fürs Team sichtbar) | 🟡 | Drohne meldet Raum ans Team | Paket 2 |
+| Verteidiger-Kameras (fest), abschießbar | ✅ neu | `Layout.cameras` (Map-Schlüssel `cameras` oder feste Auswahl), `Round._cams_step`, `Action.observe` | Kamera sieht ihren ganzen Raum statt eines Sichtkegels |
+| Kugelsichere Kamera, werfbare Kameras | ❌ | – | Paket 4 (als Gadget-Kategorie „Kamera“) |
+| Markieren/Scannen auf Kamera (Gegner wird fürs Team sichtbar) | ✅ neu | lebender Beobachter markiert fürs ganze Team (`cam_spot`) | Angreifer merken nicht, dass sie markiert wurden |
 | Ping, Callouts | ✅ | `Action.callouts` mit Rang-Verzögerung | gelber Ping auf einen Punkt (ohne Gegner) fehlt |
 | Geräusche als Info (Schritte, Schüsse, Breach, Plant, Defuse) | ✅ | `heard`, `plant_heard`, `defuse_heard` | Richtung nur als Raum |
-| Tote geben Info (Zuschauen über Kameras) | ❌ | – | Paket 2 |
+| Tote geben Info (Zuschauen über Kameras und geparkte Drohnen) | ✅ neu | tote Verteidiger auf Kameras, tote Angreifer auf geparkten Drohnen; sagen je nach Rang an (`callout_rate`) | – |
+| Auf die Kamera schauen macht verwundbar | ✅ neu | `Agent.observing`: sieht mit eigenen Augen kaum etwas, `CAM_AWAY` 0,5 s später schussbereit [S] | – |
 
 ## 7. Bombe
 
@@ -117,9 +118,10 @@ oder wäre eine Inhaltskopie)
 
 1. **Paket 1 (dieser Stand): Waffenmodell, Körperbau, am Boden und Wiederbeleben.** Jedes Gefecht
    läuft darüber; ohne Magazin, Distanz und DBNO lernen die Bots falsche Duelle.
-2. **Paket 2: Verteidiger-Kameras und Info-Spiel.** Verteidiger wissen im Vorbild viel früher, wo
-   gepusht wird; das fehlt und macht Roamer/Rotationen unrealistisch.
-3. **Paket 3: Match-Format** (Seitenwechsel, Punkte, Verlängerung) und simulierte Vorbereitungsphase.
+2. **Paket 2 (fertig): Verteidiger-Kameras und Info-Spiel.** Verteidiger wissen im Vorbild viel früher,
+   wo gepusht wird; Tote geben weiter Info.
+3. **Paket 3 (Match-Format fertig):** Seitenwechsel, Punkte, Verlängerung. Offen: simulierte
+   Vorbereitungsphase.
 4. **Paket 4: Gadget-Kategorien** (Fallen, Abwehr, Sprengsatz, Aufklärung, Heilen) mit eigenen Namen.
 5. **Paket 5: Aufsätze und Schild** (Schalldämpfer, Visier-Zoom, Schild in der Hand).
 6. **Paket 6: Vertikales Spiel** (Böden/Decken), abgestimmt mit dem Zerstörungs-Thread.
@@ -148,6 +150,9 @@ Die gelernten Gewichte (`policy_weights.json`, `tactic_weights.json`) wurden nic
 Replay: Ereignisse `down`, `revive`, `reload`; `kill.weapon` kann `bleed` sein; pro Frame `down`
 (IDs am Boden) und `ammo` (`{id: [hand, schuss, lädt_nach]}`); `loadouts[id]` zusätzlich
 `weapon_name`, `secondary`, `build`, `max_hp`. Alte Viewer überspringen unbekannte Felder.
+
+**Paket 2/3:** `Observation.cameras`, `Action.observe`. Replay: `cameras` (ID, Raum, Position),
+Ereignisse `cam_spot`, `camera_destroyed`, pro Frame `observing`.
 
 ## Quellen zum Nachprüfen der [P]-Regeln
 
