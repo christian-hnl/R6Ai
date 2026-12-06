@@ -57,3 +57,19 @@ Rhythmus für alle Ränge gleich. Noch nicht gelernt: Wege, Zielräume und Zeitp
 `r6brain/motion_human.json`, nur Netzgewichte und zusammengefasste Häufigkeiten). Auf ungesehenen Matches sagt
 es das Tempo besser voraus als die Markov-Kette (1,320 statt 1,353) und den Blick besser als reine Häufigkeiten.
 Details und Messung im Simulator: `docs/LERNEN.md`.
+Neu trainiert am 06.12.2026 mit 51 Runden aus 9 Matches: Tempo 1,308 statt Markov 1,342, Blick 1,565 statt 1,625.
+
+### Automatischer Import nach jedem Spielabend
+Siege speichert jede Runde selbst als `.rec` unter `…\Tom Clancy's Rainbow Six Siege\MatchReplay\Match-…\`
+(Einstellung „Match Replay“ muss an sein) und löscht ältere Matches nach einiger Zeit wieder. Deshalb gilt:
+
+- **Dauerhafter Speicher** ist `C:\Users\chris\Desktop\GameDesign\r6-trainingsdaten\` auf dem PC: Runden-JSONs,
+  `samples.jsonl`, `summary.json`, `imported.json` (Merkliste: welche `Match-…/…-Rxx.rec` schon verarbeitet ist)
+  und unter `rohdaten\` eine Kopie jeder Original-Replay-Datei, damit ein besserer Parser sie später neu lesen kann.
+- `python -m r6data <MatchReplay> --out replays/human --new-only` verarbeitet nur Runden, die noch nicht in
+  `imported.json` stehen, hängt an `samples.jsonl` an und schreibt `summary.json` fort. Unlesbare Runden (z. B.
+  eine gerade laufende) werden nicht gemerkt und beim nächsten Lauf erneut versucht.
+- Ein geplanter Claude-Task (täglich abends) holt die neuen Replays vom PC, importiert sie, sichert alles zurück
+  in den GameDesign-Ordner, trainiert `python -m r6data.train_motion replays/human` neu und übernimmt das
+  neue `r6brain/motion_human.json` per PR nach `main`, wenn die Tests grün sind. Der PC muss dafür an sein und
+  die Claude-Desktop-App laufen; verpasste Abende holt der nächste Lauf nach, solange Siege die Replays noch hat.
