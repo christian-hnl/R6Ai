@@ -21,11 +21,45 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from .geometry import FLOOR_H, segments_intersect
+
 # Größen in Metern
 BULLET_W, BULLET_H = 0.12, 0.12      # erstes Einschussloch
 BULLET_MAX_W, BULLET_MAX_H = 0.7, 0.6
 PASS_W, PASS_Z0, PASS_H = 0.75, 1.0, 0.85   # so groß muss ein Loch zum Durchsteigen sein
 DRONE_Z0, DRONE_W = 0.15, 0.3
+
+# Materialien, durch die Kugeln gehen. "thick" ist die Dicke im Vergleich zu einer weichen Wand:
+# Schaden hinter der Fläche = Schaden * (Wandfaktor der Waffe) ** thick. Alles eigene Schätzwerte [S].
+# Harte Wände, verstärkte Wände und verstärkte Luken halten jede Kugel auf.
+MATERIALS = {
+    "wall": 1.0,        # weiche Wand (Gips auf Holzständern)
+    "barricade": 0.5,   # Holzbarrikade an Tür oder Fenster
+    "hatch": 1.2,       # geschlossene, nicht verstärkte Luke
+    "floor": 1.5,       # weicher Boden bzw. Decke (Dielen auf Balken)
+}
+BAR_PEEK_HITS = 5       # so viele Einschüsse, bis man durch eine Barrikade sehen kann
+BAR_BREAK_HITS = 18     # so viele, bis sie zerfällt
+HATCH_BREAK_HITS = 20   # so viele Einschüsse, bis eine weiche Luke aufbricht
+
+
+@dataclass
+class Surface:
+    """Eine Fläche, die ein Schuss durchschlägt."""
+    kind: str               # wall | barricade | hatch | floor
+    key: tuple | str | None # Link-Key (wall, barricade, hatch) oder Raum mit dem Boden (floor)
+    x: float
+    y: float
+    z: float                # Höhe über dem Boden der Etage (bei floor/hatch: 0)
+    u: float | None = None  # Lage entlang der Wand (nur wall mit bekannter Geometrie)
+
+
+def pierce_factor(surfaces, wall: float) -> float:
+    """Schadensfaktor nach allen durchschlagenen Flächen (wall = Wandfaktor der Waffe)."""
+    f = 1.0
+    for s in surfaces:
+        f *= wall ** MATERIALS[s.kind]
+    return f
 
 
 @dataclass
@@ -66,6 +100,23 @@ class Destruction:
         self.vert: set = set()                 # (oben, unten) Raumpaare mit Bodenloch dazwischen
         self._n = 0
         self._below: dict[str, list] = {}
+        # alle Wandsegmente pro Etage (jede Wand einmal), für Schussbahnen quer durch mehrere Räume
+        self.floor_segs: dict[int, list] = {}
+        self.floor_rooms: dict[int, list] = {}
+        seen = set()
+        for rid, segs in geom.room_segs.items():
+            fl = layout.rooms[rid].floor
+            self.floor_rooms.setdefault(fl, []).append(rid)
+            for sg in segs:
+                if id(sg) not in seen:
+                    seen.add(id(sg))
+                    rs = [layout.rooms[r] for r in sg[6].split("|") if r in layout.rooms]
+                    ins = [r.floor for r in rs if not r.outside]
+                    self.floor_segs.setdefault(ins[0] if ins else fl, []).append(sg)
+        self.hard_floor = {r["id"] for r in layout.raw.get("rooms", []) if r.get("hard_floor")}
+        self.hatches = {l.key: geom.portals.get(l.key) for l in layout.links.values()
+                        if l.kind == "hatch" and geom.portals.get(l.key) and "x" in geom.portals[l.key]}
+        self.hatch_hits: dict[tuple, int] = {}
 
     # ------------------------------------------------------------ Geometrie der Wand
     def wall(self, key):
@@ -248,6 +299,87 @@ class Destruction:
     def floor_cross(self, pu, zu: float, pl, zl: float):
         t = zu / (zu - zl) if zu > zl else 0.0
         return pu[0] + (pl[0] - pu[0]) * t, pu[1] + (pl[1] - pu[1]) * t
+
+
+    # ------------------------------------------------------------ Schussbahn durch Materialien
+    def room_at(self, floor: int, x: float, y: float) -> str | None:
+        for r in self.floor_rooms.get(floor, ()):
+            if self.G.inside(r, x, y):
+                return r
+        return None
+
+    def _flat(self, p1, z1, p2, z2, fl, reinforced, destroyed, barricades, out) -> bool:
+        """Schussbahn auf einer Etage: sammelt durchschlagene Flächen in out; False = aufgehalten."""
+        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+        if abs(dx) + abs(dy) < 1e-6:
+            return True
+        for x0, y0, x1, y1, kind, lk, _ in self.floor_segs.get(fl, ()):
+            if not segments_intersect(p1, p2, (x0, y0), (x1, y1)):
+                continue
+            if kind != "soft_wall" or lk is None:
+                return False                      # harte Wand
+            lk = tuple(lk)
+            if lk in reinforced:
+                return False
+            ex, ey = x1 - x0, y1 - y0
+            den = dx * ey - dy * ex
+            t = 0.5 if abs(den) < 1e-9 else max(0.0, min(1.0, ((x0 - p1[0]) * ey - (y0 - p1[1]) * ex) / den))
+            x, y, z = p1[0] + dx * t, p1[1] + dy * t, z1 + (z2 - z1) * t
+            w = self.walls.get(lk)
+            if w is not None and (w[0], w[1], w[2], w[3]) == (x0, y0, x1, y1):
+                u = self.project(lk, (x, y))
+                if any(h.covers(u, z, pad=0.04) for h in self.holes.get(lk, ())):
+                    continue                      # durch ein Loch: nichts hält die Kugel auf
+                out.append(Surface("wall", lk, x, y, z, u))
+            elif lk in destroyed:
+                continue
+            else:
+                out.append(Surface("wall", lk, x, y, z))
+        for key, sg in barricades.items():
+            p = self.G.portals.get(key) or {}
+            if p.get("floor", fl) == fl and segments_intersect(p1, p2, (sg[0], sg[1]), (sg[2], sg[3])):
+                out.append(Surface("barricade", key, (sg[0] + sg[2]) / 2, (sg[1] + sg[3]) / 2, (z1 + z2) / 2))
+        return True
+
+    def trace(self, p1, f1: int, z1: float, p2, f2: int, z2: float, reinforced=(), destroyed=(),
+              barricades=None, limit: int = 2):
+        """Welche Flächen durchschlägt ein Schuss von p1 (Etage f1, Höhe z1 über deren Boden) nach p2?
+        Rückgabe: Liste der Flächen in beliebiger Reihenfolge, oder None, wenn die Kugel nicht
+        ankommt (harte oder verstärkte Fläche im Weg, zu viele Flächen, mehr als eine Etage)."""
+        barricades = barricades or {}
+        out: list[Surface] = []
+        if f1 == f2:
+            if not self._flat(p1, z1, p2, z2, f1, reinforced, destroyed, barricades, out):
+                return None
+        elif abs(f1 - f2) == 1:
+            (pu, zu, pl, zl, fu) = (p1, z1, p2, z2, f1) if f1 > f2 else (p2, z2, p1, z1, f2)
+            c = self.floor_cross(pu, zu, pl, zl - FLOOR_H)
+            ru = self.room_at(fu, *c)
+            if ru is None or self.L.rooms[ru].outside or ru in self.hard_floor:
+                return None
+            below = self.room_below_at(ru, *c)
+            if below is None:
+                return None
+            surf = None
+            for key, p in self.hatches.items():
+                if ru in key[:2] and below in key[:2] and math.hypot(p["x"] - c[0], p["y"] - c[1]) < 0.8:
+                    if key in destroyed:
+                        surf = False
+                    elif key in reinforced:
+                        return None
+                    else:
+                        surf = Surface("hatch", key, c[0], c[1], 0.0)
+            if surf is None and not any(h.room == ru and math.hypot(h.x - c[0], h.y - c[1]) <= h.r
+                                        for h in self.floor_holes):
+                surf = Surface("floor", ru, c[0], c[1], 0.0)
+            if surf:
+                out.append(surf)
+            if not self._flat(pu, zu, c, 0.0, fu, reinforced, destroyed, barricades, out) or \
+                    not self._flat(c, FLOOR_H, pl, zl, fu - 1, reinforced, destroyed, barricades, out):
+                return None
+        else:
+            return None
+        return out if len(out) <= limit else None
 
 
 _RANK = {"bullet": 0, "murder": 1, "drone": 1, "melee": 2, "blast": 3, "rotation": 4, "full": 5}

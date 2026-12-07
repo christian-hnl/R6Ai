@@ -71,9 +71,10 @@ def test_human_behaviour_scales_with_rank():
             tk += sum(1 for e in r.events if e["type"] == "kill" and e.get("teamkill"))
             gadgets |= {e["gadget"] for e in r.events if e["type"] == "gadget"}
             ideas += sum(1 for a in r.agents if a.brain.idea)
+            # Lehnen im Gefecht (über alle Halte-Frames gemittelt war der Unterschied reines Rauschen)
             for f in r.frames:
                 for g in f["agents"]:
-                    if g[7] and g[13] == "hold":
+                    if g[7] and g[0] in f["aim"]:
                         hold += 1
                         lean += g[12] != 0
         return tk, lean / hold, ideas, gadgets

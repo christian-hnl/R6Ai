@@ -13,7 +13,8 @@ from r6sim.geometry import MapGeometry
 from r6sim.blockout import FLOOR_H
 from r6sim.weapons import (BUILDS, HS_CAL, LIMB_FACTOR, LIMB_SHARE, RESERVE_MAGS, SPRINT_OUT, SWAP_TIME, WEAPONS,
                            build_for, primary_for)
-from r6sim.destruction import Destruction
+from r6sim.destruction import (BAR_BREAK_HITS, BAR_PEEK_HITS, HATCH_BREAK_HITS, Destruction, pierce_factor)
+from r6sim.weapons import PENETRATION
 
 DT = 0.25
 ROUND_TIME = 180.0
@@ -25,6 +26,12 @@ LOUD = {"sprint": 3.2, "run": 2.2, "walk": 0.7, "careful": 0.12, "sneak": 0.05}
 PRONE_LOUD = 0.06          # Kriechen im Liegen: leise, aber nicht lautlos
 HOLD_LOUD = 0.12           # kleine Korrekturen beim Halten (langsam, wie careful)
 PRONE_SPEED = 0.7
+WALLBANG_RANGE = 16.0      # weiter schießt niemand blind durch Wände [S]
+WB_BODY = 0.38             # so nah muss die Kugel an der Körpermitte vorbei, um zu treffen (m) [S]
+WB_HEAD = 0.07             # Anteil der Treffer durch die Wand, die den Kopf erwischen [S]
+BREACH_DMG, BREACH_REACH = 90, 3.0   # Sprengladung: Schaden direkt an der Wand, Reichweite dahinter [S]
+HARD_DMG, HARD_REACH = 45, 1.5       # Hard Breach brennt sich durch: wenig Druck [S]
+BARRICADE_TIME = 2.5       # Barrikade aufbauen [S]
 EYE = {"stand": 1.6, "crouch": 1.1, "prone": 0.35}   # Augenhöhe über dem Boden (Sichtlinien durch Löcher)
 FLASH_DELAY, FLASH_TIME = 1.0, 2.5
 FRAG_DELAY = 1.6
@@ -168,6 +175,9 @@ class Round:
         self.barricades: dict = {}      # Link-Key -> Segment (Holzbarrikade an Tür/Fenster)
         self.peek: set = set()          # Wände mit Löchern, durch die man nur sieht (kein Durchgang)
         self.D = Destruction(layout, self.G)   # echte Löcher in weichen Wänden und Böden
+        self.bar_hits: dict = {}        # Barrikade -> Einschüsse
+        self.bar_open: set = set()      # Barrikaden mit so vielen Einschüssen, dass man durchsieht
+        self.shot_hits: dict = {}       # weiche Wand -> Treffer mit der Schrotflinte
         self.drones: list[Drone] = []
         self.cams: list[dict] = []      # feste Kameras der Verteidiger
         self.planted = False
@@ -265,7 +275,7 @@ class Round:
         for o in avoid:
             of = self.L.rooms[o].floor
             for q in self._probes_from(room, o):
-                if self.G.los(pt, room, floor, q, o, of, self._open(), self.barricades.values(), self.D):
+                if self.G.los(pt, room, floor, q, o, of, self._open(), self._bars(), self.D):
                     n += 1
         return n
 
@@ -390,6 +400,16 @@ class Round:
                 out.add(r.id)
         return out
 
+    def _muffle(self, src: str, dst: str) -> float:
+        """Wie viel von Schritten nebenan ankommt: durch offene Durchgänge und Löcher alles, durch eine
+        geschlossene weiche Fläche etwas weniger, durch verstärkte oder harte Wände deutlich weniger [S]."""
+        if src == dst:
+            return 1.0
+        d = self._hear(src, 1.5).get(dst)
+        if d is None:
+            return 0.85
+        return 1.0 if d <= self.SND_OPEN + 1e-6 else (0.85 if d <= self.SND_SOFT + 1e-6 else 0.6)
+
     # ---------------------------------------------------------------- Tick
     def _los(self, ra: str, rb: str) -> bool:
         if ra != rb and (ra in self.smoke or rb in self.smoke):
@@ -397,6 +417,68 @@ class Round:
         if self.D.vert and ((ra, rb) in self.D.vert or (rb, ra) in self.D.vert):
             return True
         return self.L.los(ra, rb, self._open())
+
+    def _bars(self) -> list:
+        """Barrikaden, die die Sicht versperren (zerschossene lassen Blicke durch)."""
+        if not self.bar_open:
+            return list(self.barricades.values())
+        return [sg for k, sg in self.barricades.items() if k not in self.bar_open]
+
+    # Schall: offene Durchgänge und Löcher tragen weiter, verstärkte und harte Wände dämpfen stark [S]
+    SND_OPEN, SND_SOFT, SND_HARD = 0.8, 1.0, 1.5
+
+    def _link_sound(self, l) -> float:
+        k = l.key
+        if l.kind == "hard_wall" or k in self.reinforced:
+            return self.SND_HARD
+        if l.kind in ("soft_wall", "hatch"):
+            return self.SND_OPEN if (k in self.destroyed or k in self.peek) else self.SND_SOFT
+        if k in self.barricades or l.kind == "window":
+            return self.SND_SOFT
+        return self.SND_OPEN
+
+    def _hear(self, src: str, rng: float) -> dict:
+        """Räume, in denen ein Geräusch aus src mit Reichweite rng (in Räumen) ankommt, mit Schallweg.
+        Der Schall nimmt den leichtesten Weg: durch offene Türen und Löcher weiter als durch Wände,
+        auch nach oben und unten (durch ein Bodenloch besser als durch den Boden)."""
+        state = (len(self.destroyed), len(self.peek), len(self.barricades), len(self.reinforced),
+                 len(self.D.floor_holes))
+        cache = self.__dict__.setdefault("_hear_cache", {})
+        if cache.get("state") != state:
+            cache.clear()
+            cache["state"] = state
+        key = (src, rng)
+        if key in cache:
+            return cache[key]
+        if "vert" not in self.__dict__:
+            v = {}
+            for r in self.L.rooms:
+                for b in self.D.rooms_below(r):
+                    v.setdefault(r, []).append((b, r))
+                    v.setdefault(b, []).append((r, r))
+            self.vert = v
+        dist = {src: 0.0}
+        todo = [src]
+        while todo:
+            r = todo.pop()
+            d0 = dist[r]
+            nxt = [(self.L.other(l, r), self._link_sound(l)) for l in self.L.adj[r]]
+            nxt += [(o, self.SND_OPEN if (up, o if o != up else r) in self.D.vert else self.SND_SOFT)
+                    for o, up in self.vert.get(r, ())]
+            for o, c in nxt:
+                d = d0 + c
+                if d <= rng + 1e-6 and d < dist.get(o, 9e9):
+                    dist[o] = d
+                    todo.append(o)
+        cache[key] = dist
+        return dist
+
+    def _noise(self, a: Agent, src: str, rng: float, chance: float = 1.0, skip_contacts: bool = False):
+        """Lautes Ereignis von a im Raum src: jeder Gegner in Hörweite bekommt die Richtung (den Raum)."""
+        near = self._hear(src, rng)
+        for e in self.enemies(a):
+            if e.room in near and (not skip_contacts or a.id not in e.contacts)                     and (chance >= 1.0 or self.rng.random() < chance):
+                e.heard.append(EnemyInfo(a.id, src, self.t, "heard"))
 
     def _opened(self) -> set:
         cache = getattr(self, "_opened_cache", None)
@@ -513,8 +595,71 @@ class Round:
                 if p and upper == room and math.hypot(p["x"] - x, p["y"] - y) < 2.5:
                     self.destroyed.add(l.key)
                     self._hole("hatch", l.key, by)
+        for key in [k for k in self.barricades if room in k[:2]]:
+            p = self.G.portals.get(key)
+            if p and math.hypot(p["x"] - x, p["y"] - y) < 2.5:
+                self._bar_break(key, by, "blast")
         if self.D.rooms_below(room) and self.rng.random() < 0.5 * power:
             self._floor_hole(room, x + self.rng.uniform(-0.5, 0.5), y + self.rng.uniform(-0.5, 0.5), 0.3, "blast", by)
+
+    def _bar_break(self, key, by=None, how: str = "melee"):
+        if self.barricades.pop(key, None) is not None:
+            self.bar_hits.pop(key, None)
+            self.bar_open.discard(key)
+            self.events.append({"t": self.t, "type": "barricade", "by": by, "target": list(key), "how": how})
+
+    def _pierce(self, a: Agent, surfaces, n: int):
+        """n Kugeln von a haben diese Flächen durchschlagen: Einschusslöcher in Wand und Boden,
+        Barrikaden und Luken nehmen Schaden."""
+        holes = {}
+        for s in surfaces:
+            if s.kind == "wall" and s.u is not None:
+                for _ in range(n):
+                    h = self.D.bullet(s.key, s.u + self.rng.gauss(0, 0.12), s.z + self.rng.gauss(0, 0.12))
+                    holes[h.hid] = h
+            elif s.kind == "floor":
+                for _ in range(min(n, 3)):
+                    self._floor_hole(s.key, s.x + self.rng.gauss(0, 0.1), s.y + self.rng.gauss(0, 0.1), 0.07,
+                                     "bullet", a.id)
+            elif s.kind == "barricade" and s.key in self.barricades:
+                was = self.bar_hits.get(s.key, 0)
+                self.bar_hits[s.key] = was + n
+                if was + n >= BAR_BREAK_HITS:
+                    self._bar_break(s.key, a.id, "shot")
+                elif was < BAR_PEEK_HITS <= was + n:
+                    self.bar_open.add(s.key)
+                    self.events.append({"t": self.t, "type": "barricade_hole", "by": a.id, "target": list(s.key)})
+            elif s.kind == "hatch" and s.key not in self.destroyed:
+                self.D.hatch_hits[s.key] = self.D.hatch_hits.get(s.key, 0) + n
+                if self.D.hatch_hits[s.key] >= HATCH_BREAK_HITS:
+                    self.destroyed.add(s.key)
+                    self._hole("hatch", s.key, a.id)
+        for h in holes.values():
+            self._wall_hole(h, a.id)
+
+    def _build_barricade(self, a: Agent, key) -> bool:
+        """Barrikade an einer Tür/einem Fenster des eigenen Raums neu aufbauen (dauert, ist zu hören)."""
+        key = tuple(key)
+        link = self.L.links.get(key)
+        seg = self.G.barricade_seg(key) if link else None
+        if (not link or link.kind not in ("door", "window") or key in self.barricades or seg is None
+                or a.room not in (link.a, link.b)):
+            return False
+        p = self.G.portals[key]
+        if math.hypot(p["x"] - a.x, p["y"] - a.y) > 1.6:
+            tx, ty = self.G.nearest_cell(a.room, (p["x"], p["y"]))
+            if math.hypot(tx - a.x, ty - a.y) < 0.3:
+                return False
+            self._walk(a, tx, ty, SPEED["walk"] * DT)
+            a._speed = "walk"
+            return True
+        self.barricades[key] = seg
+        self.bar_hits.pop(key, None)
+        self.bar_open.discard(key)
+        a.busy_until = self.t + BARRICADE_TIME
+        self.events.append({"t": self.t, "type": "barricade_up", "by": a.id, "target": list(key)})
+        self._noise(a, a.room, 1)
+        return True
 
     def _open_wall(self, a: Agent, spec: dict) -> bool:
         """Selbst ein Loch machen: in eine weiche Wand (Schüsse oder Nahkampf, für eine Sichtlinie)
@@ -533,9 +678,7 @@ class Round:
             a.busy_until = self.t + 1.5
             self.events.append({"t": self.t, "type": "open_wall", "by": a.id, "room": a.room, "below": below,
                                 "how": how})
-            for e in self.enemies(a):
-                if e.room in self.L.hops(a.room, 1) or e.room == below:
-                    e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+            self._noise(a, a.room, 1)
             return True
         key = tuple(spec.get("link") or ())
         link = self.L.links.get(key)
@@ -557,18 +700,33 @@ class Round:
             a.busy_until = self.t + 0.55 * int(spec.get("hits", 2))
             self._wall_hole(h, a.id)
         else:
-            z = EYE.get(a.stance, 1.6)
-            seen = {}
-            for _ in range(8):
-                h = self.D.bullet(key, u + self.rng.gauss(0, 0.06), z + self.rng.gauss(0, 0.05))
-                seen[h.hid] = h
-            for h in seen.values():
-                self._wall_hole(h, a.id)
-            a.busy_until = self.t + 1.0
+            if a.reload_until is not None:
+                return True
+            if a.ammo[a.hand] <= 0:
+                self._reload(a)
+                return True
+            gun = a.gun()
+            if gun.pellets > 1:
+                # Schrot reißt große Stücke heraus: nach wenigen Schüssen kann man durchsteigen
+                n = min(2, a.ammo[a.hand])
+                self.shot_hits[key] = self.shot_hits.get(key, 0) + 2 * n
+                self._wall_hole(self.D.melee(key, u, min(6, self.shot_hits[key])), a.id)
+                a.busy_until = self.t + n * 60.0 / gun.rpm
+                how = "shotgun"
+            else:
+                n = min(8, a.ammo[a.hand])
+                z = EYE.get(a.stance, 1.6)
+                seen = {}
+                for _ in range(n):
+                    h = self.D.bullet(key, u + self.rng.gauss(0, 0.06), z + self.rng.gauss(0, 0.05))
+                    seen[h.hid] = h
+                for h in seen.values():
+                    self._wall_hole(h, a.id)
+                a.busy_until = self.t + 1.0
+            a.ammo[a.hand] -= n
+            a.shots_total += n
         self.events.append({"t": self.t, "type": "open_wall", "by": a.id, "link": list(key), "how": how})
-        for e in self.enemies(a):
-            if e.room in self.L.hops(a.room, 2):
-                e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+        self._noise(a, a.room, 2)
         return True
 
     def _redrive(self, a: Agent, room: str):
@@ -786,7 +944,7 @@ class Round:
                     continue
                 if not self._hidden(a, e) and self._los(a.room, e.room) and self.G.los(
                         (a.x, a.y), a.room, a.floor, (e.x, e.y), e.room, e.floor, self._open(),
-                        self.barricades.values(), self.D, EYE.get(a.stance, 1.6), EYE.get(e.stance, 1.6)):
+                        self._bars(), self.D, EYE.get(a.stance, 1.6), EYE.get(e.stance, 1.6)):
                     if e.id not in a.contacts:
                         known = a.brain.known.get(e.id)
                         # Pre-Aim: wer den Winkel hält, aus dem der Gegner kommt, ist schneller
@@ -827,6 +985,7 @@ class Round:
         # 2) Entscheidungen
         actions: dict[int, Action] = {}
         tl = ROUND_TIME - self.t if not self.planted else FUSE_TIME - (self.t - self.plant_t)
+        bar_all = set(self.barricades)
         for a in alive:
             obs = Observation(
                 t=self.t, time_left=tl, team=a.team, slot=a.slot, me=self.view(a),
@@ -843,13 +1002,14 @@ class Round:
                 blinded=self.t < a.blinded_until, smoked=set(self.smoke),
                 wires=self.wires if a.team == "defend" else set(),
                 plant_heard=self.planting_room if a.team == "defend" and self.planting_room
-                and a.room in self.L.hops(self.planting_room, 3) else None,
+                and a.room in self._hear(self.planting_room, 3) else None,
                 defuse_heard=self.defusing_room if a.team == "attack" else None,
                 mate_planting=self.planting_room if a.team == "attack" else None,
                 weapon=a.hand, weapon_class=a.gun().klass, ammo=a.ammo[a.hand], mag=a.gun().mag,
                 primary_ammo=a.ammo["primary"], reloading=a.reload_until is not None,
                 cameras=sum(c["alive"] for c in self.cams) if a.team == "defend" else 0,
                 opened=self._opened(),
+                barricades=bar_all if a.team == "defend" else {k for k in bar_all if a.room in k[:2]},
                 my_drones=[d.room for d in self.drones if d.alive and d.owner is a])
             if self.record and (a.contacts or a.heard):
                 perc[a.id] = {"seen": list(a.contacts), "heard": sorted({i.id for i in a.heard})}
@@ -886,7 +1046,7 @@ class Round:
             if a.alive and a.moving:
                 for e in self.enemies(a):
                     if e.room in self._near_rooms(a.room) and e.id not in [c for c in e.contacts]:
-                        loud = (PRONE_LOUD if a.stance == "prone" else (HOLD_LOUD if a.holding and HOLD_LOUD is not None
+                        loud = self._muffle(a.room, e.room) * (PRONE_LOUD if a.stance == "prone" else (HOLD_LOUD if a.holding and HOLD_LOUD is not None
                                 else LOUD.get(getattr(a, "_speed", "walk"), 0.7)) * BUILDS[a.build].loud)
                         if self.rng.random() < e.brain.human.hear_chance(DT, loud):
                             e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
@@ -1037,19 +1197,23 @@ class Round:
                 key = a.breaching
                 self.events.append({"t": self.t, "type": "breach", "by": a.id, "wall": list(key),
                                     "how": a.breach_how})
+                at = None
                 if key in self.D.walls:
                     u = self.D.project(key, (a.x, a.y))
                     h = self.D.full(key, u) if a.breach_how in ("charge", "hard") else self.D.melee(key, u, 5)
                     self._wall_hole(h, a.id)
                     self.destroyed.add(key)
                     self.peek.discard(key)
+                    at = self.D.point(key, h.u)
                 else:
                     self.destroyed.add(key)
                     self.peek.discard(key)
                     self._hole("hatch" if self.L.links[key].kind == "hatch" else "full", key, a.id)
-                for e in self.enemies(a):
-                    if e.room in self.L.hops(a.room, 2):
-                        e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+                    p = self.G.portals.get(key)
+                    at = (p["x"], p["y"]) if p and "x" in p else None
+                if a.breach_how in ("charge", "hard"):
+                    self._breach_blast(a, key, at)
+                self._noise(a, a.room, 2)
                 a.breaching = None
             return
         if self.t < a.busy_until:
@@ -1058,6 +1222,10 @@ class Round:
         if act.revive is not None and act.engage is None and self._revive(a, self.agents[act.revive]):
             return
         a.revive_t = 0.0
+        if act.barricade and not act.plant and not act.defuse and act.engage is None \
+                and self._build_barricade(a, act.barricade):
+            a.move = "open"
+            return
         if act.open_wall and not act.plant and not act.defuse and self._open_wall(a, act.open_wall):
             a.move = "open"
             return
@@ -1128,12 +1296,9 @@ class Round:
                 return
             if link.key in self.barricades:
                 # Barrikade einschlagen: dauert und ist laut
-                del self.barricades[link.key]
+                self._bar_break(link.key, a.id, "melee")
                 a.busy_until = self.t + 1.2
-                self.events.append({"t": self.t, "type": "barricade", "by": a.id, "target": list(link.key)})
-                for e in self.enemies(a):
-                    if e.room in self.L.hops(nxt, 2):
-                        e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+                self._noise(a, a.room, 2)
                 return
             a.prev_room = a.room
             a.room, a.floor = nxt, self.L.rooms[nxt].floor
@@ -1151,9 +1316,7 @@ class Round:
             if a.team == "attack" and link.key in self.wires:
                 # Stacheldraht: bremst und macht Lärm
                 a.busy_until += 1.5
-                for e in self.enemies(a):
-                    if e.room in self.L.hops(nxt, 2) and self.rng.random() < 0.7:
-                        e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
+                self._noise(a, nxt, 2, 0.7)
             if a.team == "attack" and self.defuser_room == nxt and not a.down:
                 a.has_defuser, self.defuser_room = True, None
         a.wp.pop(0)
@@ -1334,12 +1497,7 @@ class Round:
                 a.gadgets["breach"] -= 1
                 a.gadget_hand = "breach"
                 a.busy_until = self.t + 1.5
-                for e in self.enemies(a):
-                    if e.room == nxt and self.rng.random() < 0.3:
-                        e.hp -= 50
-                        e.damaged_by = a.id
-                        if e.hp <= 0:
-                            self._kill(a, e, False, weapon="breach")
+                self._noise(a, a.room, 1)      # Ansetzen und Piepen hört man nebenan
                 self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": "breach",
                                     "room": nxt, "target": list(link.key)})
             else:
@@ -1350,8 +1508,26 @@ class Round:
             a.breaching = link.key
             a.breach_how = "hard"
             a.busy_until = self.t + 3.5
+            self._noise(a, a.room, 2)          # das Durchbrennen ist laut, lange bevor die Wand offen ist
             self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": "hard_breach",
                                 "room": nxt, "target": list(link.key)})
+
+    def _breach_blast(self, a: Agent, key, at):
+        """Die Ladung geht hoch: wer auf der anderen Seite nah an der Öffnung steht, wird verletzt
+        (auch Mitspieler). Der Zünder selbst steht seitlich in Deckung. Schaden nach Abstand [S]."""
+        link = self.L.links[key]
+        far = self.L.other(link, a.room)
+        top, reach = (BREACH_DMG, BREACH_REACH) if a.breach_how == "charge" else (HARD_DMG, HARD_REACH)
+        for g in self.agents:
+            if not g.alive or g is a or g.room != far:
+                continue
+            d = math.hypot(g.x - at[0], g.y - at[1]) if at else self.rng.uniform(0.5, 6.0)
+            if d >= reach:
+                continue
+            g.hp -= int(top * (1 - d / reach))
+            g.damaged_by = a.id if g.team != a.team else None
+            if g.hp <= 0:
+                self._kill(a, g, False, weapon="breach")
 
     def _cover_h(self, ag: Agent):
         if ag.moving:
@@ -1487,9 +1663,7 @@ class Round:
                 if res != "miss":
                     dmg.append((a, e, res, gun, dist, 1.0))
             # Schüsse sind laut
-            for o in self.enemies(a):
-                if o.room in self.L.hops(a.room, 2) and a.id not in o.contacts:
-                    o.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+            self._noise(a, a.room, 2, skip_contacts=True)
         self._wallbangs(alive, actions, dmg)
         for a, e, res, gun, dist, factor in dmg:
             if not e.alive and getattr(e, "_died_at", -1) != self.t:
@@ -1507,7 +1681,7 @@ class Round:
                 e.damaged_by = a.id
                 if a.id not in e.contacts and not e.down:
                     if self.G.los((e.x, e.y), e.room, e.floor, (a.x, a.y), a.room, a.floor,
-                                  self._open(), self.barricades.values(), self.D,
+                                  self._open(), self._bars(), self.D,
                                   EYE.get(e.stance, 1.6), EYE.get(a.stance, 1.6)):
                         e.contacts[a.id] = {"react": self.t + e.brain.human.reaction_time() + 0.1,
                                             "shots": 0, "expected": False}
@@ -1522,59 +1696,65 @@ class Round:
                         self._down(a, e)
                     else:
                         self._kill(a, e, res == "hs")
+                        if factor < 1.0 and self.events and self.events[-1]["type"] == "kill":
+                            self.events[-1]["through"] = True      # durch Wand, Boden oder Barrikade
 
     def _wallbangs(self, alive, actions, dmg):
-        """Durch weiche, intakte, nicht verstärkte Wände schießen, aber nur mit frischer Info
-        (Drohne, Callout, Geräusch, höchstens 3 s alt). Nie durch harte oder verstärkte Wände."""
+        """Ohne Sicht durch weiche Flächen schießen (Action.wallbang): die KI nennt, wo sie den Gegner
+        vermutet. Die Kugeln fliegen wirklich dorthin: durch weiche Wände, Barrikaden, Luken, Böden
+        und Decken, auch durch mehrere hintereinander, jede kostet Schaden je nach Material und Waffe.
+        Harte und verstärkte Flächen halten alles auf. Getroffen wird nur, wer wirklich in der
+        Schussbahn steht."""
         for a in alive:
-            if not a.alive or a.down or actions[a.id].engage is not None or a.contacts \
-                    or a.reload_until is not None or a.ammo[a.hand] <= 0 or self.t < a.fire_ready:
+            wb = actions[a.id].wallbang
+            if not wb or not a.alive or a.down or actions[a.id].engage is not None or a.contacts \
+                    or a.reload_until is not None or a.ammo[a.hand] <= 0 or self.t < a.fire_ready \
+                    or self.t < a.busy_until or a.reviving is not None:
                 continue
-            p = a.brain.p
-            # selten: nur wenn sich wirklich eine Gelegenheit ergibt (pro Sekunde höchstens ~5 %)
-            if self.rng.random() >= p.wallbang * 0.08 * DT:
+            room = wb.get("room")
+            e = self.agents[wb["id"]] if 0 <= wb.get("id", -1) < len(self.agents) else None
+            if e is None or e.team == a.team or room not in self.L.rooms or room == a.room:
                 continue
-            # Entscheidung nur aus dem, was der Spieler weiß (gesehen, gehört, Drohne, Callout),
-            # nie aus der echten Position des Gegners
-            for info in sorted(a.brain.known.values(), key=lambda i: -i.t):
-                if self.t - info.t > 3.0 or info.room == a.room:
-                    continue
-                ri = self.L.rooms[info.room]
-                if ri.floor != a.floor or math.dist((a.x, a.y), (ri.x, ri.y)) > 12.0:
-                    continue
-                link = self.L.link(a.room, info.room)
-                soft = link and link.kind == "soft_wall" and link.key not in self.destroyed \
-                    and link.key not in self.reinforced
-                barr = link and link.key in self.barricades
-                if not (soft or barr):
-                    continue
-                n = 3 + int(self.rng.random() * 4)
-                self.events.append({"t": self.t, "type": "wallbang", "by": a.id, "target": info.id,
-                                    "room": info.room})
-                if soft and link.key in self.D.walls:
-                    # jede Kugel hinterlässt ein Einschussloch (daraus werden Sichtlinien)
-                    c = self.D.cross(link.key, (a.x, a.y), (ri.x, ri.y))
-                    u0 = c[0] if c else self.D.length(link.key) / 2
-                    z = EYE.get(a.stance, 1.6) - 0.2
-                    hit = {}
-                    for _ in range(n):
-                        h = self.D.bullet(link.key, u0 + self.rng.gauss(0, 0.12), z + self.rng.gauss(0, 0.12))
-                        hit[h.hid] = h
-                    for h in hit.values():
-                        self._wall_hole(h, a.id)
-                e = self.agents[info.id]
-                # trifft nur, wenn der Gegner wirklich noch dort ist; wer läuft, ist schwer zu treffen
-                if e.alive and e.room == info.room:
-                    n = min(n, a.ammo[a.hand])
-                    a.ammo[a.hand] -= n
-                    dist = math.dist((a.x, a.y), (e.x, e.y))
-                    for _ in range(n):
-                        if self.rng.random() < p.accuracy * 0.25 * (0.35 if e.moving else 1.0):
-                            dmg.append((a, e, "body", a.gun(), dist, a.gun().wall))
-                for o in self.enemies(a):
-                    if o.room in self.L.hops(a.room, 2):
-                        o.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
-                break
+            fl = self.L.rooms[room].floor
+            sure = max(0.0, min(1.0, float(wb.get("sure", 0.4))))
+            gun = a.gun()
+            # Wo der Schütze hinzielt: steht der Gegner noch dort, liegt die Vermutung je nach Info
+            # mehr oder weniger daneben; sonst irgendwo in den Raum
+            if e.alive and e.room == room:
+                sd = (0.25 + 1.2 * (1.0 - sure)) * (1.3 - 0.6 * a.brain.p.accuracy)
+                aim = (e.x + self.rng.gauss(0, sd), e.y + self.rng.gauss(0, sd))
+            else:
+                aim = self.G.spot(room, self.rng)
+            if math.dist((a.x, a.y), aim) > WALLBANG_RANGE:
+                continue
+            z1, z2 = EYE.get(a.stance, 1.6) - 0.15, 0.9
+            surf = self.D.trace((a.x, a.y), a.floor, z1, aim, fl, z2, self.reinforced, self.destroyed,
+                                self.barricades, PENETRATION.get(gun.klass, 2))
+            direct = self.L.link(a.room, room)
+            if surf is None or (not surf and not (direct and self.D.holes.get(direct.key))):
+                continue          # harte Fläche im Weg, zu viele Wände, oder gar nichts dazwischen
+                                  # (durch ein vorhandenes Loch in der Wand dazwischen geht es ungebremst)
+            n = min((6 if sure > 0.7 else 4) + int(self.rng.random() * 6), a.ammo[a.hand])
+            a.ammo[a.hand] -= n
+            a.shots_total += n
+            a.fire_ready = self.t + n * 60.0 / gun.rpm
+            fz = fl * FLOOR_H
+            self.events.append({"t": self.t, "type": "wallbang", "by": a.id, "target": e.id, "room": room, "n": n,
+                                "x": round(a.x, 2), "y": round(a.y, 2), "z": round(a.floor * FLOOR_H + z1, 2),
+                                "x2": round(aim[0], 2), "y2": round(aim[1], 2), "z2": round(fz + z2, 2),
+                                "through": sorted(s.kind for s in surf)})
+            self._pierce(a, surf, n)
+            if e.alive and e.room == room:
+                dist = math.dist((a.x, a.y), (e.x, e.y))
+                body = WB_BODY * {"prone": 0.5, "crouch": 0.85}.get(e.stance, 1.0) * (0.6 if e.moving else 1.0)
+                factor = pierce_factor(surf, gun.wall)
+                spread = 0.12 + 0.02 * dist
+                for _ in range(n):
+                    bx, by = aim[0] + self.rng.gauss(0, spread), aim[1] + self.rng.gauss(0, spread)
+                    if math.hypot(bx - e.x, by - e.y) < body:
+                        hs = self.rng.random() < WB_HEAD and e.stance != "prone"
+                        dmg.append((a, e, "hs" if hs else "body", gun, dist, factor))
+            self._noise(a, a.room, 2)
 
     def _kill(self, killer: Agent, victim: Agent, hs: bool, weapon: str = "gun"):
         if not victim.alive:

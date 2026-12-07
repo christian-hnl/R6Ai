@@ -65,6 +65,8 @@ class Observation:
     reloading: bool = False
     cameras: int = 0                               # Verteidiger: so viele eigene Kameras laufen noch
     opened: set = field(default_factory=set)       # Wände mit Loch (Link-Keys) und ("floor", Raum) für Bodenlöcher
+    barricades: set = field(default_factory=set)   # Türen/Fenster mit Barrikade (Link-Keys): Verteidiger alle eigenen,
+                                                   # Angreifer nur die am eigenen Raum
     my_drones: list = field(default_factory=list)  # Räume, in denen eigene Drohnen gerade stehen/fahren
 
 
@@ -97,5 +99,8 @@ class Action:
     still: bool = False              # beim Halten: bewusst stillstehen (keine Korrekturschritte, lautlos)
     open_wall: dict | None = None    # Loch machen: {"link": [a, b], "how": "shoot"|"melee"} oder
                                      # {"floor": Raum darunter, "how": "shoot"} (Vertikalspiel)
+    wallbang: dict | None = None     # ohne Sicht durch Wand, Boden oder Decke schießen, dorthin, wo man den Gegner
+                                     # vermutet: {"id": Gegner, "room": Raum, "sure": 0..1 (wie genau man die Stelle kennt)}
+    barricade: tuple | None = None   # Barrikade an dieser Tür/diesem Fenster (Link-Key am eigenen Raum) neu aufbauen
     drone_to: str | None = None      # eigene geparkte Drohne weiter in diesen Raum fahren
     note: str = ""                   # Debug: was denkt der Bot gerade

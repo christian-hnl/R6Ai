@@ -323,6 +323,8 @@ const viewers = [];
 // ================================================================== Viewer
 // Ein Viewer = Scoreboard + Lineups + 3D-Arena + Radar + Kill-Feed + Steuerung.
 // Live und Replay benutzen dieselbe Klasse.
+const BARR_DE = {melee: 'schlägt eine Barrikade ein', shot: 'zerschießt eine Barrikade', blast: 'sprengt eine Barrikade weg'};
+const wallbangDe = e => { const th = e.through || []; return th.includes('floor') || th.includes('hatch') ? 'schießt durch Boden/Decke' : th.length && th.every(k => k === 'barricade') ? 'schießt durch die Barrikade' : th.length > 1 ? 'schießt durch zwei Wände' : 'schießt durch die Wand'; };
 const GADGET_DE = {drone: 'schickt Drohne', smoke: 'wirft Rauch', flash: 'wirft Flash', frag: 'wirft Granate', breach: 'setzt Breach-Ladung', impact: 'wirft Impact', wire: 'legt Draht', shield: 'stellt Schild auf'};
 const TPL = `
   <section class="score">
@@ -638,10 +640,10 @@ class Viewer {
       prev = a;
     }
     for (const e of R.events) {
-      if (e.type === 'kill' && e.by === id) out.push({t: e.t, s: `<b>schaltet ${esc(R.names[e.victim])} aus${e.hs ? ' (Kopftreffer)' : ''}</b>`, raw: 1});
+      if (e.type === 'kill' && e.by === id) out.push({t: e.t, s: `<b>schaltet ${esc(R.names[e.victim])} aus${e.hs ? ' (Kopftreffer)' : ''}${e.through ? ' (durch die Wand)' : ''}</b>`, raw: 1});
       else if (e.type === 'kill' && e.victim === id) out.push({t: e.t, s: `<b>wird von ${esc(R.names[e.by])} ausgeschaltet</b>`, raw: 1});
-      else if (e.by === id && ['plant', 'defuse', 'breach', 'barricade', 'wallbang', 'gadget', 'hole', 'drone_destroyed'].includes(e.type) && !(e.type === 'hole' && e.kind === 'full'))
-        out.push({t: e.t, s: {plant: 'plantet', defuse: 'entschärft', breach: 'öffnet eine Wand', barricade: 'schlägt eine Barrikade ein', wallbang: 'schießt durch die Wand', hole: 'macht ein Loch (' + (e.kind || '') + ')', drone_destroyed: 'zerstört eine Drohne'}[e.type] || (GADGET_DE[e.gadget] || ('setzt ' + (e.gadget || 'Gadget') + ' ein'))});
+      else if (e.by === id && ['plant', 'defuse', 'breach', 'barricade', 'barricade_up', 'wallbang', 'gadget', 'hole', 'drone_destroyed'].includes(e.type) && !(e.type === 'hole' && e.kind === 'full'))
+        out.push({t: e.t, s: {plant: 'plantet', defuse: 'entschärft', breach: 'öffnet eine Wand', barricade: BARR_DE[e.how] || BARR_DE.melee, barricade_up: 'baut eine Barrikade wieder auf', wallbang: wallbangDe(e), hole: 'macht ein Loch (' + (e.kind || '') + ')', drone_destroyed: 'zerstört eine Drohne'}[e.type] || (GADGET_DE[e.gadget] || ('setzt ' + (e.gadget || 'Gadget') + ' ein'))});
     }
     return out.sort((x, y) => x.t - y.t);
   }
@@ -686,18 +688,19 @@ class Viewer {
   renderFeed(R, t) {
     if (t < this.lastFeedT) { this.r.kfeed.innerHTML = ''; this.shownEv = 0; }
     this.lastFeedT = t;
-    const evs = R.events.filter(e => (['kill', 'plant', 'defuse', 'breach', 'gadget', 'barricade', 'wallbang', 'drone_destroyed'].includes(e.type) || (e.type === 'hole' && e.t > 0 && e.kind !== 'full')) && e.t <= t);
+    const evs = R.events.filter(e => (['kill', 'plant', 'defuse', 'breach', 'gadget', 'barricade', 'barricade_up', 'wallbang', 'drone_destroyed'].includes(e.type) && !(e.type === 'barricade' && e.by == null) || (e.type === 'hole' && e.t > 0 && e.kind !== 'full')) && e.t <= t);
     if (evs.length === this.shownEv) return;
     const box = this.r.kfeed, F = this.F;
     const team = id => (id >= 5 ? F.teamOfSide.attack : F.teamOfSide.defend);
     const nm = id => `<span style="color:${TEAM_COL[team(id)]}">${esc(R.names[id])}</span>`;
     for (const e of evs.slice(this.shownEv)) {
       const d = document.createElement('div');
-      if (e.type === 'kill') { d.className = 'kf' + (e.hs ? ' hs' : ''); d.innerHTML = `${nm(e.by)}<span class="x">${e.hs ? '◎ HS' : '✕'}</span>${nm(e.victim)}`; }
+      if (e.type === 'kill') { d.className = 'kf' + (e.hs ? ' hs' : ''); d.innerHTML = `${nm(e.by)}<span class="x">${e.hs ? '◎ HS' : '✕'}${e.through ? ' ▥' : ''}</span>${nm(e.victim)}`; if (e.through) d.title = 'durch Wand, Boden oder Barrikade'; }
       else if (e.type === 'plant') { d.className = 'kf obj'; d.textContent = `${R.names[e.by]} plantet den Defuser`; }
       else if (e.type === 'defuse') { d.className = 'kf obj'; d.textContent = `${R.names[e.by]} entschärft`; }
-      else if (e.type === 'barricade') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">schlägt Barrikade ein</span>`; }
-      else if (e.type === 'wallbang') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">schießt durch die Wand</span>`; }
+      else if (e.type === 'barricade') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">${BARR_DE[e.how] || BARR_DE.melee}</span>`; }
+      else if (e.type === 'barricade_up') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">baut eine Barrikade wieder auf</span>`; }
+      else if (e.type === 'wallbang') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">${wallbangDe(e)}</span>`; }
       else if (e.type === 'drone_destroyed') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">zerstört Drohne von</span>${nm(e.owner)}`; }
       else if (e.type === 'hole') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">${({hatch: 'sprengt eine Luke auf', full: 'reißt die Wand auf', rotation: 'macht ein Rotationsloch', murder: 'macht ein Murder-Hole', drone: 'macht ein Drohnenloch', vault: 'macht ein Vault-Loch'})[e.kind] || 'macht ein Loch'}</span>`; }
       else if (e.type === 'gadget') { d.className = 'kf'; d.innerHTML = `${nm(e.by)}<span class="x">${esc(GADGET_DE[e.gadget] || e.gadget)}</span>`; }
