@@ -28,6 +28,16 @@ SHOCK_DMG = 10             # Strom auf der Wand: Schaden beim Ansetzen der Ladun
 TRAP_DMG = 50              # Sprengfalle am Durchgang [S]
 STUN_TIME, STUN_SLOW = 2.5, 1.2   # Betäubungsfalle: so lange benommen, so lange aufgehalten [S]
 DEVICE_DEFEND = {0: ("jammer", 2), 1: ("shock", 2), 2: ("trap", 2), 3: ("stun_trap", 2)}   # Platz im Team -> Gerät [S]
+GADGET_COUNT = {"frag": 1, "shield": 1, "c4": 1, "armor_cam": 1}     # Stückzahl des Zweit-Gadgets, sonst 2 [S]
+C4_DELAY = 1.6             # Wurfladung: werfen und zünden [S]
+C4_DMG, C4_FULL, C4_REACH, C4_COVER = 150, 1.5, 4.5, 0.5   # voller Schaden bis 1,5 m, nichts mehr ab 4,5 m; Deckung halbiert [S]
+C4_MISS = (1.0, 3.2)       # Wurffehler in Metern: bester und schlechtester Werfer [S]
+C4_DODGE = 2.5             # wer das Piepen bemerkt, ist so viele Meter weiter weg [S]
+MINE_ARM = 1.5             # Richtmine: so lange nach dem Legen noch nicht scharf [P]
+MINE_DMG = (70, 140)       # [S]
+ALARM_RANGE = 3            # Annäherungsmelder: so weit (Räume) ist er zu hören [S]
+ARMOR_CAM_SHOT = 0.04      # Panzerkamera: nur von der Seite zu treffen (normale Kamera 0,22) [S]
+MELEE_RANGE, MELEE_TIME = 1.6, 0.4     # Nahkampf: Reichweite und Dauer des Schlags [S]
 PREP_BAR_FROM = -32.0      # Barrikaden kommen spät, wenn die Roamer draußen sind (Sekunden vor Aktionsstart) [S]
 PLANT_TIME = 7.0
 DEFUSE_TIME = 7.0
@@ -137,6 +147,7 @@ class Agent:
     reserve: int = 0                               # Ersatzmagazine der Hauptwaffe
     fire_ready: float = 0.0                        # Waffenwechsel läuft bis
     next_shot: float = -1e9                        # frühester Zeitpunkt des nächsten Schusses (Feuerrate)
+    melee_at: tuple | None = None                  # (Gegner, Zeitpunkt): der Schlag ist unterwegs
     reload_until: float | None = None
     shots_total: int = 0
     # Am Boden (DBNO): einmal pro Runde, verblutet ohne Hilfe
@@ -216,6 +227,7 @@ class Round:
         self.drones: list[Drone] = []
         self.cams: list[dict] = []      # feste Kameras der Verteidiger
         self.devices: list[dict] = []   # Geräte der Verteidiger: Störsender, Strom, Fallen
+        self._c4_at: dict = {}          # Wurfladung unterwegs: Werfer -> Einschlagpunkt
         self.dev_known: set = set()     # Geräte, die die Angreifer kennen (Drohne, gescheiterter Durchbruch)
         self.planted = False
         self.plant_room: str | None = None
@@ -264,7 +276,7 @@ class Round:
         """Generische Gadgets (keine Operator-Kopien)."""
         if team == "attack":
             g = {"drone": 2}
-            g[pers.fav_attack] = 1 if pers.fav_attack == "frag" else 2
+            g[pers.fav_attack] = GADGET_COUNT.get(pers.fav_attack, 2)
             if slot in (0, 3):
                 g["breach"] = 2
             if slot == 2:
@@ -272,7 +284,7 @@ class Round:
             if slot == 3:
                 g["emp"] = 2
             return g
-        g = {pers.fav_defend: 1 if pers.fav_defend == "shield" else 2}
+        g = {pers.fav_defend: GADGET_COUNT.get(pers.fav_defend, 2)}
         if slot in DEVICE_DEFEND:
             typ, n = DEVICE_DEFEND[slot]
             g[typ] = n
@@ -388,7 +400,7 @@ class Round:
             r = self.L.rooms[room]
             x, y = self.G.nearest_cell(room, (r.x, r.y))
             self.cams.append({"id": i, "room": room, "x": round(x, 2), "y": round(y, 2), "floor": r.floor,
-                              "alive": True, "seen": {}})
+                              "alive": True, "seen": {}, "armored": False, "off_until": -1e9})
         # Drohnen der Angreifer: eine von zweien fährt in der Vorbereitung
         for a in atks:
             plan = a.brain.prep_drone()
@@ -558,6 +570,16 @@ class Round:
                 d.gadgets[typ] -= 1
                 other = key[1] if key[0] == d.room else key[0]
                 x, y = self.G.waypoints(d.room, other)[0]
+                if typ == "armor_cam":
+                    # steht am Durchgang und schaut hinaus: sie zeigt den Raum dahinter
+                    cam = {"id": len(self.cams), "room": other, "x": round(x, 2), "y": round(y, 2), "floor": d.floor,
+                           "alive": True, "seen": {}, "armored": True, "owner": d.id, "at": d.room,
+                           "off_until": -1e9}
+                    self.cams.append(cam)
+                    self.events.append({"t": round(self.t, 2), "type": "device", "kind": typ, "id": cam["id"],
+                                        "room": d.room, "x": cam["x"], "y": cam["y"], "floor": d.floor, "by": d.id,
+                                        "link": list(key), "watch": other})
+                    return
                 dev = {"id": len(self.devices), "type": typ, "owner": d.id, "room": d.room, "link": key,
                        "x": round(x, 2), "y": round(y, 2), "floor": d.floor, "alive": True, "off_until": -1e9}
                 self.devices.append(dev)
@@ -768,6 +790,26 @@ class Round:
                         if g.hp <= 0:
                             self._kill(thrower, g, False, weapon="frag")
                 self._blast_room(room, thrower.id)
+            elif kind == "c4":
+                if not thrower.alive or thrower.down:
+                    continue            # die Wurfladung zündet nur, wer sie geworfen hat [P]
+                x, y = self._c4_at.pop(thrower.id, None) or self.G.spot(room, self.rng)
+                self.events.append({"t": round(self.t, 2), "type": "blast", "kind": "c4", "by": thrower.id,
+                                    "room": room, "x": round(x, 2), "y": round(y, 2)})
+                for g in [g for g in self.agents if g.alive and g.room == room]:
+                    d = math.hypot(g.x - x, g.y - y)
+                    if g.team != thrower.team and not g.down \
+                            and self.rng.random() < 0.3 + 0.55 * g.brain.p.spot:
+                        d += C4_DODGE       # hat das Piepen gehört und ist weggesprungen
+                    if d >= C4_REACH:
+                        continue
+                    dmg = C4_DMG * min(1.0, (C4_REACH - d) / (C4_REACH - C4_FULL))
+                    dmg *= C4_COVER if self._cover_h(g) else 1.0
+                    g.hp -= int(dmg)
+                    g.damaged_by = thrower.id if g.team != thrower.team else None
+                    if g.hp <= 0:
+                        self._kill(thrower, g, False, weapon="c4")
+                self._blast_room(room, thrower.id, 1.4)
 
     def _blast_room(self, room: str, by=None, power: float = 1.0):
         """Granate im Raum: reißt Löcher in nahe weiche Wände, öffnet Luken im Boden und
@@ -1072,13 +1114,17 @@ class Round:
     def _emp(self, a: Agent, room: str):
         """EMP: legt alle Geräte im Raum und an seinen Wänden für eine Weile lahm (zerstört sie nicht)."""
         for dev in self.devices:
-            if dev["alive"] and (dev["room"] == room or room in dev["link"][:2]):
+            if dev["alive"] and dev.get("team", "defend") != a.team \
+                    and (dev["room"] == room or room in dev["link"][:2]):
                 dev["off_until"] = self.t + EMP_TIME
+        for cam in self.cams:
+            if cam["alive"] and room in (cam["room"], cam.get("at")):
+                cam["off_until"] = self.t + EMP_TIME      # auch Kameras sind Elektronik
         self._noise(a, room, 1)
 
     def _devices_step(self):
         """Angreifer, die im Raum eines Geräts stehen und es bemerken, schießen es ab (hörbar)."""
-        live = [d for d in self.devices if d["alive"]]
+        live = [d for d in self.devices if d["alive"] and d.get("team", "defend") == "defend"]
         if not live or self.t < 0:
             return
         for dev in live:
@@ -1129,12 +1175,89 @@ class Round:
             a.busy_until = self.t + STUN_SLOW
         return True
 
+    def _alarm(self, a: Agent, link, nxt: str) -> bool:
+        """Annäherungsmelder am Durchgang: Wer ihn bemerkt, schießt ihn weg. Sonst piept er, und jeder
+        Verteidiger in Hörweite weiß, dass dort jemand reinkommt. True = der Agent ist aufgehalten."""
+        dev = self._device_at(link.key, ("alarm",))
+        if dev is None or a.team != "attack" or a.down:
+            return False
+        # klein und meist hinter dem Türrahmen versteckt: schwerer zu sehen als eine Falle [S]
+        notice = 0.9 if dev["id"] in self.dev_known else 0.05 + 0.45 * a.brain.p.spot
+        if getattr(a, "_speed", "walk") in ("sprint", "run"):
+            notice *= 0.6
+        if self.rng.random() < notice:
+            self._device_kill(dev, a, "shot")
+            a.busy_until = self.t + 0.6
+            self._noise(a, a.room, 2)
+            return True
+        self.dev_known.add(dev["id"])           # jetzt hört ihn auch der Angreifer
+        if self.t >= dev.get("quiet_until", -1e9):
+            dev["quiet_until"] = self.t + 3.0
+            self.events.append({"t": round(self.t, 2), "type": "alarm", "id": dev["id"], "victim": a.id,
+                                "room": dev["room"]})
+            near = self._hear(dev["room"], ALARM_RANGE)
+            for d in self.enemies(a):
+                if d.room in near and not d.down:
+                    d.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
+        return False
+
+    def _mine(self, a: Agent, g: dict) -> bool:
+        """Richtmine legen: an einen Durchgang des eigenen Raums, als Schutz für den Rücken."""
+        room = g.get("room")
+        key = tuple(g["link"]) if g.get("link") else None
+        link = next((l for l in self.L.adj[a.room] if (l.key == key if key else self.L.other(l, a.room) == room)
+                     and l.kind in ("door", "window", "open", "stairs")), None)
+        if link is None or a.down or any(d["alive"] and d["type"] == "claymore" and d["link"] == link.key
+                                         for d in self.devices):
+            return False
+        other = self.L.other(link, a.room)
+        x, y = self.G.waypoints(a.room, other)[0]
+        dev = {"id": len(self.devices), "type": "claymore", "team": "attack", "owner": a.id, "room": a.room,
+               "link": link.key, "x": round(x, 2), "y": round(y, 2), "floor": a.floor, "alive": True,
+               "off_until": self.t + DEVICE_TIME + MINE_ARM}
+        self.devices.append(dev)
+        a.busy_until = max(a.busy_until, self.t + DEVICE_TIME)
+        self.events.append({"t": round(self.t, 2), "type": "device", "kind": "claymore", **{k: dev[k] for k in
+                            ("id", "room", "x", "y", "floor")}, "by": a.id, "link": list(link.key)})
+        return True
+
+    def _mine_trip(self, a: Agent, link) -> bool:
+        """Verteidiger am Durchgang mit Richtmine: Wer den Laser sieht, schießt sie weg (der Besitzer hört
+        das und weiß, dass jemand kommt), sonst geht sie hoch. True = der Agent ist aufgehalten."""
+        dev = self._device_at(link.key, ("claymore",))
+        if dev is None or a.team != "defend" or a.down:
+            return False
+        owner = self.agents[dev["owner"]]
+        notice = 0.2 + 0.7 * a.brain.p.spot
+        if getattr(a, "_speed", "walk") in ("sprint", "run"):
+            notice *= 0.6
+        if owner.alive and not owner.down:
+            owner.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+        if self.rng.random() < notice:
+            self._device_kill(dev, a, "shot")
+            a.busy_until = self.t + 0.6
+            self._noise(a, a.room, 2)
+            return True
+        dev["alive"] = False
+        self.events.append({"t": round(self.t, 2), "type": "trap", "id": dev["id"], "kind": "claymore",
+                            "victim": a.id, "room": a.room, "by": owner.id})
+        self._noise(a, a.room, 3)
+        a.hp -= int(self.rng.uniform(*MINE_DMG) * (0.7 if a.stance == "prone" else 1.0))
+        a.damaged_by = owner.id
+        if a.hp <= 0:
+            if not a.was_down and len(self.standing(a.team)) > 1:
+                self._down(owner, a)
+            else:
+                self._kill(owner, a, False, "claymore")
+        a.busy_until = self.t + 0.5
+        return True
+
     # ---------------------------------------------------------------- Kameras
     def _cams_step(self):
         """Feste Kameras der Verteidiger. Es schaut, wer tot ist (gibt Calls durch) oder wer lebt und
         gerade bewusst aufs Kamerabild schaut. Jeder sieht nur eine Kamera gleichzeitig. Wer einen
         Gegner markiert, zeigt ihn dem ganzen Team. Angreifer schießen Kameras ab, wenn sie sie bemerken."""
-        live = [c for c in self.cams if c["alive"]]
+        live = [c for c in self.cams if c["alive"] and self.t >= c["off_until"]]
         if not live:
             return
         defs = [a for a in self.agents if a.team == "defend"]
@@ -1148,8 +1271,8 @@ class Round:
             p = o.brain.p
             p_see = 1 - math.exp(-(0.8 + 1.2 * p.spot) * DT)
             for e in atks:
-                if e.room != cam["room"] or self.t - cam["seen"].get(e.id, -1e9) < 4 or e.room in self.smoke \
-                        or self.rng.random() >= p_see:
+                if e.room != cam["room"] or self.t - cam["seen"].get(e.id, -1e9) < 4 \
+                        or (e.room in self.smoke and not cam["armored"]) or self.rng.random() >= p_see:
                     continue
                 cam["seen"][e.id] = self.t
                 # Tote müssen es ansagen (je nach Rang), Lebende markieren direkt
@@ -1165,7 +1288,7 @@ class Round:
             for g in atks:
                 if g.room == c["room"] and not g.contacts and not g.down and self.t >= g.blinded_until \
                         and g.reload_until is None and g.ammo[g.hand] > 0 \
-                        and self.rng.random() < 0.22 * g.brain.p.spot * DT:
+                        and self.rng.random() < (ARMOR_CAM_SHOT if c["armored"] else 0.22) * g.brain.p.spot * DT:
                     c["alive"] = False
                     g.ammo[g.hand] -= 1
                     self.events.append({"t": round(self.t, 2), "type": "camera_destroyed", "by": g.id,
@@ -1403,10 +1526,24 @@ class Round:
         typ, room = g.get("type"), g.get("room")
         if not a.gadgets.get(typ) or not room:
             return
-        if typ in ("flash", "frag", "emp") and room != a.room and room not in self.L.neighbors(a.room):
+        if typ in ("flash", "frag", "emp", "c4", "claymore") and room != a.room \
+                and room not in self.L.neighbors(a.room):
+            return
+        if typ == "claymore":
+            if not self._mine(a, g):
+                return
+            a.gadgets[typ] -= 1
+            a.gadget_hand = typ
             return
         a.gadgets[typ] -= 1
         a.gadget_hand = typ
+        if typ == "c4":
+            # geworfen wird dorthin, wo man den Gegner vermutet; je schwächer der Werfer, desto weiter daneben
+            tgt = [e for e in self.enemies(a) if e.room == room]
+            x, y = (lambda e: (e.x, e.y))(self.rng.choice(tgt)) if tgt else self.G.spot(room, self.rng)
+            miss = C4_MISS[1] - (C4_MISS[1] - C4_MISS[0]) * max(0.0, min(1.0, a.brain.skill))
+            a.fire_ready = max(a.fire_ready, self.t + 1.0)     # Werfen und Zünder in der Hand: so lange kein Schuss [S]
+            self._c4_at[a.id] = (x + self.rng.gauss(0, miss), y + self.rng.gauss(0, miss))
         if typ == "smoke":
             self.smoke[room] = self.t + SMOKE_TIME
         elif typ == "emp":
@@ -1415,7 +1552,7 @@ class Round:
             route = self._drone_route(a.room, room) or [a.room]
             self.drones.append(Drone(len(self.drones), a, a.room, a.x, a.y, a.floor, route[1:]))
         else:
-            delay = {"flash": FLASH_DELAY, "frag": FRAG_DELAY}[typ]
+            delay = {"flash": FLASH_DELAY, "frag": FRAG_DELAY, "c4": C4_DELAY}[typ]
             self.pending.append((self.t + delay, typ, a, room))
         self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": typ, "room": room,
                             "target": room})
@@ -1678,7 +1815,7 @@ class Round:
                 a.busy_until = self.t + 1.2
                 self._noise(a, a.room, 2)
                 return
-            if self._trap(a, link):
+            if self._trap(a, link) or self._alarm(a, link, nxt) or self._mine_trip(a, link):
                 return
             nf = self.L.rooms[nxt].floor
             # einen Schritt in den neuen Raum hinein, nicht auf der Wandlinie stehen bleiben
@@ -2143,6 +2280,17 @@ class Round:
             if not a.alive or a.down:
                 continue
             act = actions[a.id]
+            mid = act.melee
+            if mid is not None and mid in a.contacts and a.reviving is None and self.agents[mid].alive \
+                    and math.dist((a.x, a.y), (self.agents[mid].x, self.agents[mid].y)) <= MELEE_RANGE:
+                # Nahkampf: geht auch mit leerem Magazin oder mitten im Nachladen; wer zuschlägt, schießt nicht
+                if a.melee_at is None or a.melee_at[0] != mid:
+                    a.melee_at = (mid, max(a.contacts[mid]["react"], self.t) + MELEE_TIME)
+                if a.melee_at[1] < end:
+                    items.append((a.melee_at[1], len(items), "melee", a, self.agents[mid]))
+                    a.melee_at = None
+                continue
+            a.melee_at = None
             tid = act.engage
             c = a.contacts.get(tid) if tid is not None else None
             if not c or a.reload_until is not None or a.reviving is not None:
@@ -2175,6 +2323,13 @@ class Round:
             if it[2] == "wallbang":
                 if e.alive and e.id not in gone:
                     self._hit(a, e, it[5], it[6], it[7], it[8], False, ts, gone)
+                continue
+            if it[2] == "melee":
+                if e.alive and e.id not in gone:
+                    gone[e.id] = ts
+                    e.damaged_by = a.id
+                    self._kill(a, e, False, weapon="melee")      # ein Schlag genügt [P]
+                    self._noise(a, a.room, 1)
                 continue
             c, gun, act = it[5], it[6], it[7]
             a.ammo[a.hand] -= 1

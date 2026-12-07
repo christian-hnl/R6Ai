@@ -83,12 +83,15 @@ class Action:
     speed_ms: float | None = None    # stufenloses Tempo in m/s (aus dem Bewegungsnetz); None = Tempo der Stufe
     stance: str = "stand"            # stand | crouch | prone
     lean: int = 0                    # -1 links, 0, 1 rechts (um Ecken lehnen)
-    gadget: dict | None = None       # {"type": "flash", "room": "bar"} oder {"type": "wire", "link": [a, b]}
+    gadget: dict | None = None       # {"type": "flash", "room": "bar"}; Wurfladung der Verteidiger: {"type": "c4",
+                                     # "room": Nachbarraum}; Richtmine: {"type": "claymore", "room": Nachbarraum,
+                                     # optional "link": [a, b]} = an den Durchgang dorthin legen
     hold: bool = False               # stehen bleiben (Winkel halten)
     cover: str | None = None         # hinter diesem Objekt (Prop-ID im aktuellen Raum) Deckung nehmen
     engage: int | None = None        # auf diesen Gegner schießen
     aim: str | None = None           # wohin man dabei zielt: "head" (tötet sofort, kleines Ziel) oder "body";
                                      # None = Gewohnheit nach Rang
+    melee: int | None = None         # diesen Gegner im Nahkampf schlagen (nur auf Armlänge; geht auch mit leerem Magazin)
     plant: bool = False
     defuse: bool = False
     reload: bool = False             # Waffe in der Hand nachladen
@@ -102,7 +105,9 @@ class Action:
     destroy: list[tuple] = field(default_factory=list)   # nur setup(): Wände, die Verteidiger aufschießen (Rotationslöcher)
     peek: list[tuple] = field(default_factory=list)      # nur setup(): kleine Schusslöcher (Sicht, kein Durchgang)
     devices: list = field(default_factory=list)          # nur setup(): Geräte der Verteidiger, [{"type": "jammer" |
-                                                         # "shock" | "trap" | "stun_trap", "link": [a, b]}]
+                                                         # "shock" | "trap" | "stun_trap" | "alarm" | "armor_cam",
+                                                         # "link": [a, b]}] (die Panzerkamera schaut durch den
+                                                         # Durchgang in den Raum dahinter)
     watch: str | None = None         # beim Halten: Nachbarraum, auf dessen Durchgang vorgezielt wird
     at_spawn: bool = False           # Angreifer drohnt noch am Spawn (abseits, von drinnen nicht zu sehen)
     face: str | None = None          # dorthin schauen, auch im Laufen: Nachbarraum (dessen Durchgang) oder der eigene

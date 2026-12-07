@@ -100,6 +100,7 @@ class Brain:
         self.breach_plan: list = []
         self.face_pick = (None, -1.0, None)        # (wohin schauen, bis wann, in welchem Raum entschieden)
         self.next_gadget_t = 0.0
+        self.mined: set = set()              # Räume, in denen die Richtmine schon überlegt wurde
         self.idea = ""
         self.strat = ""
         self.idea_until = -1.0
@@ -972,11 +973,73 @@ class Brain:
         return pick
 
     # ------------------------------------------------------------- Gadgets
+    def _c4(self, obs: Observation, a: Action):
+        """Wurfladung der Verteidiger: in den Nachbarraum, wenn dort geplantet wird oder Gegner sicher
+        drin sind. Nie in den eigenen Raum und nie auf Mitspieler. Wann genau, ist eine gelernte
+        Entscheidung; die Gewohnheit: beim Plant fast immer, bei zwei Gegnern meist, bei einem selten. [S]"""
+        if not obs.gadgets.get("c4") or obs.me.downed:
+            return
+        me = obs.me
+        nb = set(self.L.neighbors(me.room))
+        mates = {m.room for m in obs.teammates if m.alive}
+        cnt: dict[str, int] = {}
+        for e in self.known.values():
+            if e.room in nb and e.room not in mates and not e.downed and obs.t - e.t <= 2.5:
+                cnt[e.room] = cnt.get(e.room, 0) + 1
+        plant = obs.plant_heard if obs.plant_heard in nb and obs.plant_heard not in mates else None
+        room = plant or (max(sorted(cnt), key=cnt.get) if cnt else None)
+        if room is None or not self._every("c4", obs.t, 1.5 if plant else 4.0):
+            return
+        n = cnt.get(room, 0)
+        p = (0.9 if plant else 0.6 if n >= 2 else 0.12) * min(1.0, self.p.gadget_use / 0.55)
+        if self._decide("c4", ["throw", "keep"], [p, 1 - p], obs,
+                        (bool(plant), min(1.0, n / 3), obs.planted)) == "throw":
+            a.gadget = {"type": "c4", "room": room}
+            self.next_gadget_t = obs.t + 3
+            a.note = (a.note + " | Wurfladung nach " + self.L.rooms[room].name).strip(" |")
+
+    def _mine(self, obs: Observation, a: Action) -> bool:
+        """Richtmine der Angreifer: schützt den Rücken gegen Roamer. Gelegt wird an eine Innentür des
+        eigenen Raums, durch die man selbst nicht weitergeht, sobald man im Gebäude Stellung bezieht
+        (vor dem Execute, beim Decken des Plants). Pro Raum einmal überlegt, gelernte Entscheidung. [S]"""
+        me = obs.me
+        if not a.hold or me.room in self.mined or me.downed or self.L.rooms[me.room].outside \
+                or obs.visible_enemies:
+            return False
+        self.mined.add(me.room)
+        ahead = set(a.path[a.path.index(me.room) + 1:]) if a.path and me.room in a.path else set()
+        mates = {m.room for m in obs.teammates if m.alive}
+        site = set(obs.site_rooms or self.site or ())
+        cands = []
+        for l in self.L.adj[me.room]:
+            o = self.L.other(l, me.room)
+            if l.kind in ("door", "open", "stairs") and not self.L.rooms[o].outside and o not in ahead \
+                    and o not in mates and o != a.watch and (o not in site or me.room in site):
+                cands.append((o, l.key))
+        if not cands:
+            return False
+        p = 0.55 * min(1.0, self.p.gadget_use / 0.55) * (0.4 + 0.6 * self.skill)
+        alive = sum(1 for m in obs.teammates if m.alive)
+        if self._decide("claymore", ["place", "keep"], [p, 1 - p], obs,
+                        (obs.planted, min(1.0, len(cands) / 4), alive / 4)) != "place":
+            return False
+        o, key = self.rng.choice(sorted(cands))
+        a.gadget = {"type": "claymore", "room": o, "link": list(key)}
+        a.hold = True
+        self.next_gadget_t = obs.t + 4
+        a.note = (a.note + " | legt Richtmine Richtung " + self.L.rooms[o].name).strip(" |")
+        return True
+
     def _gadget(self, obs: Observation, a: Action):
-        if obs.t < self.next_gadget_t or self.team != "attack":
+        if obs.t < self.next_gadget_t:
+            return
+        if self.team != "attack":
+            self._c4(obs, a)
             return
         g = obs.gadgets
         me = obs.me
+        if g.get("claymore") and self._mine(obs, a):
+            return
         # Drohne vor dem Push: gute Spieler droneN gezielt Richtung Site, schwache irgendwohin
         if a.hold and "droht" in a.note and g.get("drone", 0) > 0:
             target = self.target
@@ -1049,6 +1112,8 @@ class Brain:
         # erst die, die noch schießen können; wer am Boden liegt, kommt danach dran
         tgt = min(targets, key=lambda e: (e.downed, 0 if e.room == obs.me.room else 1))
         a.engage = tgt.id
+        if tgt.dist is not None and tgt.dist <= 1.5 and not tgt.downed and (obs.ammo <= 0 or obs.reloading):
+            a.melee = tgt.id          # auf Armlänge mit leerer Waffe: zuschlagen statt nachladen
         if tgt.id not in self.aim_choice:
             # Kopf oder Körper: pro Gegner einmal entschieden. Gute Spieler zielen öfter auf den Kopf,
             # auf Distanz oder mit wenig Munition lohnt eher der Körper. Gelernt wird die Tendenz.
@@ -1334,6 +1399,20 @@ class Brain:
                 if not smart:
                     pool = list(dict.fromkeys(any_door + pool))
                 out += [{"type": typ, "link": list(k)} for k in pool[:n]]
+        # Annäherungsmelder: gute Spieler einen Raum vor der Site (frühe Warnung), schwache an irgendeine Tür
+        n = gadgets.get("alarm", 0)
+        if n:
+            pool = list(dict.fromkeys(outer if smart and outer else any_door + doors))
+            self.rng.shuffle(pool)
+            out += [{"type": "alarm", "link": list(k)} for k in pool[:n]]
+        # Panzerkamera: an eine Site-Tür, sie zeigt den Raum davor (gute Spieler einen Innenraum, kein Fenster)
+        if gadgets.get("armor_cam"):
+            pool = list(dict.fromkeys(doors)) or list(any_door)
+            self.rng.shuffle(pool)
+            if smart:
+                pool.sort(key=lambda k: any(self.L.rooms[r].outside for r in k[:2]))
+            if pool:
+                out.append({"type": "armor_cam", "link": list(pool[0])})
         return out
 
     def _threatened_site_room(self) -> str | None:

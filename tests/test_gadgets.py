@@ -41,7 +41,8 @@ def test_loadouts_have_devices_and_they_get_placed_in_prep():
         r = Round(CH, "champion", "champion", seed)
         kinds |= {d["type"] for d in r.devices}
         assert all(not CH.rooms[d["room"]].outside for d in r.devices)
-    assert kinds == {"jammer", "shock", "trap", "stun_trap"}
+    assert kinds >= {"jammer", "shock", "trap", "stun_trap"}
+    assert kinds <= {"jammer", "shock", "trap", "stun_trap", "alarm"}
 
 
 def test_jammer_blocks_hard_breach_and_keeps_the_charge():
