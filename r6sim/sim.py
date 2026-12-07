@@ -12,8 +12,8 @@ from r6brain.layout import CROSS_COST
 from r6sim.geometry import MapGeometry
 from r6sim.blockout import FLOOR_H
 from r6sim.aim import BODY_AIM, SHOT_CONE, TRADE_WINDOW, Aim, aim_point, hit_zone, zones
-from r6sim.weapons import (BUILDS, LIMB_FACTOR, RESERVE_MAGS, SPRINT_OUT, SWAP_TIME, WEAPONS,
-                           build_for, primary_for)
+from r6sim.weapons import (BUILDS, LIMB_FACTOR, RESERVE_MAGS, SPRINT_OUT, SUPPRESSOR_BLIND, SUPPRESSOR_LOUD,
+                           SWAP_TIME, WEAPONS, build_for, primary_for, suppressed_for)
 from r6sim.destruction import (BAR_BREAK_HITS, BAR_PEEK_HITS, HATCH_BREAK_HITS, Destruction, pierce_factor)
 from r6sim.weapons import PENETRATION
 
@@ -147,6 +147,7 @@ class Agent:
     reserve: int = 0                               # Ersatzmagazine der Hauptwaffe
     fire_ready: float = 0.0                        # Waffenwechsel läuft bis
     next_shot: float = -1e9                        # frühester Zeitpunkt des nächsten Schusses (Feuerrate)
+    suppressed: bool = False                       # Schalldämpfer auf der Hauptwaffe
     melee_at: tuple | None = None                  # (Gegner, Zeitpunkt): der Schlag ist unterwegs
     reload_until: float | None = None
     shots_total: int = 0
@@ -263,6 +264,7 @@ class Round:
                 ag = Agent(aid, team, slot, brain, "", 0, 0, 0, off)
                 ag.gadgets = self._loadout(team, slot, pers)
                 ag.weapon = self._weapon(team, slot, pers)
+                ag.suppressed = suppressed_for(WEAPONS[ag.weapon].klass, pers.sneaky)
                 b = build_for(pers.role)
                 ag.build, ag.hp, ag.max_hp = b.id, b.hp, b.hp
                 ag.ammo = {"primary": WEAPONS[ag.weapon].mag, "secondary": WEAPONS["pistol"].mag}
@@ -2369,7 +2371,12 @@ class Round:
             self._hit(a, e, "hs" if zone == "head" else "hit", gun, dist, 1.0, zone == "legs", ts, gone)
         for a in fired.values():
             # Schüsse sind laut
-            self._noise(a, a.room, 2, skip_contacts=True)
+            self._noise(a, a.room, self._shot_loud(a), skip_contacts=True)
+
+    @staticmethod
+    def _shot_loud(a: Agent) -> int:
+        """Wie weit (in Räumen) ein Schuss zu hören ist: mit Schalldämpfer auf der Hauptwaffe nur halb so weit."""
+        return SUPPRESSOR_LOUD if a.suppressed and a.hand == "primary" else 2
 
     def _hit(self, a: Agent, e: Agent, res: str, gun, dist: float, factor: float, limb: bool, ts: float,
              gone: dict):
@@ -2388,10 +2395,12 @@ class Round:
                           EYE.get(e.stance, 1.6), EYE.get(a.stance, 1.6)):
                 # getroffen: zum Schützen drehen (Trefferanzeige); von hinten kostet das Zeit
                 turn = math.radians(self._off_axis(e, a.x, a.y)) / TURN_FLICK
+                # mit Schalldämpfer gibt es keine Trefferrichtung: erst suchen, woher es kam
+                lost = SUPPRESSOR_BLIND if a.suppressed and a.hand == "primary" else 0.0
                 e.yaw = math.atan2(a.y - e.y, a.x - e.x)
-                e.contacts[a.id] = {"react": ts + e.brain.human.reaction_time() + 0.1 + turn,
+                e.contacts[a.id] = {"react": ts + e.brain.human.reaction_time() + 0.1 + turn + lost,
                                     "shots": 0, "expected": False, "seen": self.t, "flick": turn * TURN_FLICK}
-            else:
+            elif not (a.suppressed and a.hand == "primary"):
                 # getroffen ohne Sicht (Wallbang): nur Richtung/Raum, wie die Trefferanzeige
                 e.heard.append(EnemyInfo(a.id, a.room, self.t, "hit"))
         if e.hp <= 0:
@@ -2461,7 +2470,7 @@ class Round:
                     if math.hypot(bx - e.x, by - e.y) < body:
                         hs = self.rng.random() < WB_HEAD and e.stance != "prone"
                         dmg.append((a, e, "hs" if hs else "body", gun, dist, factor))
-            self._noise(a, a.room, 2)
+            self._noise(a, a.room, self._shot_loud(a))
 
     def _kill(self, killer: Agent, victim: Agent, hs: bool, weapon: str = "gun"):
         if not victim.alive:
@@ -2523,6 +2532,7 @@ class Round:
                       # in agents[i][12] (-1 links, 0, 1 rechts), Gadget in der Hand in agents[i][14]
                       "loadouts": {a.id: {"weapon": a.weapon, "weapon_name": WEAPONS[a.weapon].name,
                                           "secondary": "pistol", "build": a.build, "max_hp": a.max_hp,
+                                          "suppressed": a.suppressed,
                                           "gadgets": dict(self._loadout(a.team, a.slot, a.brain.pers))}
                                    for a in self.agents},
                       "strats": {t: next(a.brain.strat for a in self.agents if a.team == t)

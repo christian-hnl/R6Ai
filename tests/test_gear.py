@@ -254,3 +254,39 @@ def test_bots_use_the_new_gadgets_in_real_rounds():
                 kills += 1
     assert all(seen.values()), seen
     assert kills <= 0.6 * seen["c4"]             # eine Wurfladung ist kein sicherer Kill
+
+
+def test_suppressor_is_heard_less_far_and_hides_the_hit_direction():
+    from r6sim.weapons import SUPPRESSOR_BLIND, SUPPRESSOR_LOUD, WEAPONS, suppressed_for
+    assert suppressed_for("smg", 0.9) and not suppressed_for("smg", 0.3) and not suppressed_for("shotgun", 0.9)
+    n = tot = 0
+    for seed in range(20):
+        r = Round(CH, "gold", "gold", seed)
+        for x in r.agents:
+            tot += 1
+            n += x.suppressed
+            assert x.suppressed == suppressed_for(WEAPONS[x.weapon].klass, x.brain.pers.sneaky)
+    assert 0.15 < n / tot < 0.5
+    r = Round(CH, "champion", "champion", 3)
+    d, a, link = _pair(r)
+    a.suppressed = True
+    assert Round._shot_loud(a) == SUPPRESSOR_LOUD < 2
+    a.hand = "secondary"
+    assert Round._shot_loud(a) == 2                              # die Pistole hat keinen
+    a.hand = "primary"
+    # von hinten getroffen: mit Schalldämpfer findet das Opfer den Schützen später
+    react = {}
+    for supp in (False, True):
+        r = Round(CH, "champion", "champion", 3)
+        d, a, link = _pair(r)
+        _put(r, d, a.room, (a.x + 3.0, a.y))
+        d.yaw = 0.0                                              # schaut weg vom Schützen
+        d.contacts.clear()
+        a.suppressed = supp
+        r.t = 20.0
+        d.brain.human.reaction_time = lambda: 0.2
+        r.G.los = lambda *k, **kw: True
+        r._hit(a, d, "hit", a.gun(), 3.0, 0.1, False, r.t, {})
+        react[supp] = d.contacts[a.id]["react"]
+        assert d.contacts[a.id]["flick"] > 3.0                   # der Schwenk selbst bleibt gleich groß
+    assert abs(react[True] - react[False] - SUPPRESSOR_BLIND) < 1e-9
