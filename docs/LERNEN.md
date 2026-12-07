@@ -291,6 +291,8 @@ Ehrlich: 75 gegen 73 ist **kein messbarer Unterschied** (einzelne Werte schwanke
 Die Scorecard misst Rundenstatistik, nicht Bewegung; die neue Bewegung hat sie also nicht verschlechtert, aber
 auch nicht verbessert. Rundenlänge und erstes Gefecht passen in allen 16 Rang/Map-Kombinationen. Außerhalb:
 Plant-Versuche bei Bronze bis Gold zu häufig, die Angriffs-Siegquote in 8 von 16 Kombinationen knapp daneben.
+Nach dieser Messung kam noch das Sichtfeld (PR 25) dazu; damit sind Tests und Bewegungsmessung wiederholt
+(Abstand 0,017 mit Netz, 0,060 ohne), die Scorecard nicht.
 Das Taktik-Netz wurde vor dem Zusammenführen trainiert und gemessen; seine +2,2 pp gelten für den Simulator
 ohne die neuen Mechaniken (Zerstörung, Waffenmodell) und sind dort noch nicht nachgemessen.
 

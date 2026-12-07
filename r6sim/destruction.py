@@ -182,6 +182,7 @@ class Destruction:
                         mid = (h.z0 + h.z1) / 2
                         h.z0, h.z1 = mid - BULLET_MAX_H / 2, mid + BULLET_MAX_H / 2
                 return h
+        z = max(BULLET_H / 2, min(3.2 - BULLET_H / 2, z))      # nie über der Decke oder unter dem Boden
         return self.add(key, u, z - BULLET_H / 2, z + BULLET_H / 2, BULLET_W, "bullet")
 
     def melee(self, key, u: float, hits: int) -> Hole:
