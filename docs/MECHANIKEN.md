@@ -22,8 +22,8 @@ oder wäre eine Inhaltskopie)
 |---|---|---|---|
 | Aktionsphase 3:00, Plant 7 s, Defuse 7 s, Zünder 45 s [B] | ✅ | `ROUND_TIME`, `PLANT_TIME`, `DEFUSE_TIME`, `FUSE_TIME` | – |
 | Siegbedingungen (Eliminierung, Zeit, Detonation, Defuse) | ✅ | `Round.outcome` | – |
-| Vorbereitungsphase 45 s [B] | 🟡 | Ergebnis wird gewürfelt (Verstärken, Barrikaden, Drohnen-Intel) | Phase nicht simuliert: Drohnen fahren nicht, Verteidiger bauen nicht in Echtzeit |
-| Site-Wahl, Spawn-Wahl | ✅ | `Brain.setup`; im Match ist eine eben gewonnene Site für das Team gesperrt [S] | Site wird gewürfelt, nicht vom Team gewählt |
+| Vorbereitungsphase 45 s [B] | ✅ neu | wird gespielt (`Round._setup`, `_prep_step`): Verteidiger starten in der Site, laufen zu jeder Aufgabe und brauchen Zeit dafür (verstärken 5 s [P]; Loch, Schussloch, Draht, Schild, Barrikade 1,5 bis 3 s [S], `PREP_WORK`); was bis zum Start nicht fertig ist, fehlt. Barrikaden sind eine Team-Liste, die nimmt, wer fertig und in der Nähe ist. Angreifer fahren je eine echte Drohne (`Brain.prep_drone`: Suchreihenfolge, Startverzögerung und Tempo nach Rang [S]); Info und Site-Fund sind genau das, was die Drohnen sehen; Verteidiger schießen sie ab; überlebende Drohnen bleiben als Kamera liegen | Angreifer wählen den Spawn erst nach der Drohnenphase [S]; Verteidiger jagen Drohnen nicht gezielt; die Aufgabenreihenfolge ist Regel, nicht gelernt |
+| Site-Wahl, Spawn-Wahl | ✅ | `Brain.setup`; im Match ist eine eben gewonnene Site für das Team gesperrt [S] | Site wird gewürfelt, nicht vom Team gewählt; Angreifer kennen sie nur, wenn eine Drohne sie gefunden hat |
 | Match-Format (Seitenwechsel nach 3, Sieg bei 4, Verlängerung bis 3 Runden) [P] | ✅ neu | `r6sim/match.py: play_match`, dieselben 10 Spieler, Tilt über das Match | Verlängerung vereinfacht [S]; Training und Scorecard nutzen weiter Einzelrunden |
 | Operator-Wahl/Bann-Phase | ❌ | – | erst sinnvoll mit Fähigkeiten (Paket 4) |
 | Freundbeschuss | 🟡 | nur Granaten und Sprengladung | Kugeln treffen keine Mitspieler |
@@ -88,7 +88,7 @@ oder wäre eine Inhaltskopie)
 
 | Mechanik | Status | Im Simulator | Lücke |
 |---|---|---|---|
-| Angreifer-Drohnen (2 pro Spieler), abschießbar, Drohnenlöcher | ✅ | `Drone`, `_drones_step` | Drohne wird nach dem Scan geparkt, aber nicht später als Kamera genutzt |
+| Angreifer-Drohnen (2 pro Spieler), abschießbar, Drohnenlöcher | ✅ | `Drone`, `_drones_step` | eine der zwei Drohnen fährt in der Vorbereitung; geparkte Drohnen sind Kameras für Tote und lassen sich weiterfahren |
 | Verteidiger-Kameras (fest), abschießbar | ✅ neu | `Layout.cameras` (Map-Schlüssel `cameras` oder feste Auswahl), `Round._cams_step`, `Action.observe` | Kamera sieht ihren ganzen Raum statt eines Sichtkegels |
 | Kugelsichere Kamera, werfbare Kameras | ❌ | – | Paket 4 (als Gadget-Kategorie „Kamera“) |
 | Markieren/Scannen auf Kamera (Gegner wird fürs Team sichtbar) | ✅ neu | lebender Beobachter markiert fürs ganze Team (`cam_spot`) | Angreifer merken nicht, dass sie markiert wurden |
@@ -128,8 +128,7 @@ oder wäre eine Inhaltskopie)
    läuft darüber; ohne Magazin, Distanz und DBNO lernen die Bots falsche Duelle.
 2. **Paket 2 (fertig): Verteidiger-Kameras und Info-Spiel.** Verteidiger wissen im Vorbild viel früher,
    wo gepusht wird; Tote geben weiter Info.
-3. **Paket 3 (Match-Format fertig):** Seitenwechsel, Punkte, Verlängerung. Offen: simulierte
-   Vorbereitungsphase.
+3. **Paket 3 (fertig):** Seitenwechsel, Punkte, Verlängerung, gespielte Vorbereitungsphase.
 4. **Paket 4: Gadget-Kategorien** (Fallen, Abwehr, Sprengsatz, Aufklärung, Heilen) mit eigenen Namen.
 5. **Paket 5: Aufsätze und Schild** (Schalldämpfer, Visier-Zoom, Schild in der Hand).
 6. **Paket 6: Vertikales Spiel** (Böden/Decken), abgestimmt mit dem Zerstörungs-Thread.
@@ -171,6 +170,12 @@ eine Fläche), `barricade.how` (`melee`/`shot`/`blast`), `barricade_hole`, `barr
 **Sichtfeld (2026-12-07):** `Action.face` (Nachbarraum oder eigener Raum: dorthin schauen bzw. umsehen, auch
 im Laufen). Gelernte Entscheidung `face_sound` (`turn`/`ignore`). Scorecard mit Sichtfeld: 81 von 94
 (vorher 78), Gewichte noch nicht neu trainiert.
+
+**Vorbereitungsphase (2026-12-07):** `Brain.prep_drone()` (Plan für die Drohne in der Vorbereitung).
+Replay: `prep` (`duration`, `frames` mit t von -45 bis 0: Verteidiger `[id, x, y, z, Raum, Tätigkeit]` und
+Drohnen), Ereignis `prep` zusätzlich `undone` (nicht geschaffte Aufgaben) und `drones_lost`, `setup.site_found`;
+Ereignisse aus der Vorbereitung stehen bei `t` 0 und tragen die echte Zeit in `prep_t`. Scorecard: 79 von 94
+(vorher 81, Unterschied liegt im Rauschen von rund ±4 Punkten Angriffs-Winrate je Zelle).
 
 ## Quellen zum Nachprüfen der [P]-Regeln
 
