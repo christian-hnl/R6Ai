@@ -81,7 +81,7 @@ oder wäre eine Inhaltskopie)
 | Barrikaden an Türen/Fenstern | ✅ | `barricades`; Einschüsse machen Sichtlöcher (`BAR_PEEK_HITS`), viele Einschüsse oder eine Granate zerstören sie, Nahkampf wie bisher | – |
 | Barrikade wieder aufbauen | ✅ neu | `Action.barricade` (2,5 s [S], hörbar), Verteidiger tun es je nach Rang, wenn es ruhig ist | Angreifer verbarrikadieren nicht |
 | Sprengladung: Wirkung hinter der Wand nach Abstand, auch auf Mitspieler | ✅ neu | `_breach_blast` (`BREACH_DMG`, `BREACH_REACH`) [S]; Ansetzen ist nebenan zu hören | Ladung lässt sich nicht abschießen |
-| Harter Durchbruch | 🟡 | `hard_breach`: 3,5 s, die ganze Zeit laut, wenig Druck dahinter | Abwehr (Strom, Störer) fehlt: Paket 4 |
+| Harter Durchbruch | ✅ | `hard_breach` (2 Ladungen [S]): 3,5 s, die ganze Zeit laut, wenig Druck dahinter. Teamspiel `Brain._hard_breach_play`: Platz 2 trägt die Ladung, Platz 3 das EMP, beide gehen an dieselbe verstärkte Site-Wand; die KI nennt mit `Action.via` genau die Wand (vorher nahm der Bot die Tür daneben) | wird noch selten gespielt (rund 0,2 pro Runde bei Champion), weil gute Teams spät reingehen und der Weg zur Wand oft im Gefecht endet |
 | Schall durch Öffnungen | ✅ neu | `Round._hear`: offene Türen und Löcher tragen weiter, verstärkte und harte Wände dämpfen, auch nach oben und unten; Schritte nebenan leiser hinter verstärkten Wänden (`_muffle`) [S] | Richtung bleibt der Raum, nicht die Öffnung |
 
 ## 6. Aufklärung
@@ -115,9 +115,9 @@ oder wäre eine Inhaltskopie)
 | Sprengladung, harter Durchbruch | ✅ | `breach`, `hard_breach` | – |
 | Stacheldraht, tragbarer Schild, Impact-Granate | ✅ | `wires`, `shield_room`, `impact` | – |
 | Sprengsatz zum Werfen (Verteidiger), Richtmine (Angreifer) | ❌ | – | Paket 4 |
-| Fallen an Durchgängen (Schaden, Verlangsamen, Betäuben) | ❌ | – | Paket 4 |
-| Gadget-Abwehr (fängt Granaten ab), Störsender, Strom auf Wänden | ❌ | – | Paket 4 |
-| Gadgets zerstören (Schuss, EMP, Spezialmunition) | ❌ | – | Paket 4 |
+| Fallen an Durchgängen (Schaden, Betäuben) | ✅ neu | `trap` (50 Schaden [S]) und `stun_trap` (2,5 s benommen, 1,2 s aufgehalten [S]) an Türen und Fenstern; wer sie bemerkt (Rang, langsam gehen, von der Drohne gesehen), schießt sie weg; der Besitzer hört das Auslösen | keine Verlangsamungs- oder Giftfalle; Fallen an Wänden/Böden fehlen |
+| Störsender, Strom auf Wänden | ✅ neu | `jammer`: die Ladung zündet nicht (bleibt erhalten); `shock`: zerstört die Ladung, 10 Schaden [S]. Beide wirken nur an der Wand, an der sie hängen. Das Team merkt es (gescheiterter Versuch oder Drohne) über `Observation.denied` | Störsender stört keine Drohnen; Granaten-Abfänger fehlt |
+| Gadgets zerstören (Schuss, EMP) | ✅ neu | Angreifer im Raum des Geräts schießen es ab (`_devices_step`, hörbar); `emp` (2 Stück, Platz 3) legt Geräte im Raum und an seinen Wänden 15 s lahm [P] | Spezialmunition, Zerstören durch Sprengstoff fehlt |
 | Aufklärungs-Fähigkeiten (Puls, Schritte lesen, Wand-Scan) | ❌ | – | Paket 4 |
 | Heilen/Aufputschen | ❌ | – | Paket 4 |
 | Ballistischer Schild in der Hand | ❌ | – | Paket 5 |
@@ -181,6 +181,12 @@ Ereignisse aus der Vorbereitung stehen bei `t` 0 und tragen die echte Zeit in `p
 Treppen und (seit dem Bewegungsnetz) an Wegpunkten: 101 Sprünge in 20 Gold-Runden je Map, jetzt 0
 (`tests/test_jumps.py`). Die Dachleiter im Lagerhaus hing an einem 28 m entfernten Außenbereich und führt jetzt
 von der Gasse aufs Dach. Wer auf der Treppe hält, bleibt auf den Stufen stehen. Replay unverändert.
+
+**Gadgets (2026-12-07):** `Action.devices` (nur `setup()`), `Action.via` (Link-Key für den nächsten Raumwechsel),
+`Observation.denied`, `AgentView.slot`, `Brain.setup(..., gadgets=)`. Feste Rollen nach Platz im Team [S]:
+Verteidiger 0 Störsender, 1 Strom, 2 Sprengfalle, 3 Betäubungsfalle (je 2); Angreifer 2 harter Durchbruch (2),
+3 EMP (2). Replay: Ereignisse `device` (`kind`, Position), `device_destroyed`, `breach_denied` (`how`), `trap`;
+`prep.devices`. Gelernte Entscheidung `emp` (`throw`/`keep`).
 
 ## Quellen zum Nachprüfen der [P]-Regeln
 
