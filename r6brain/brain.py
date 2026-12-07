@@ -92,6 +92,11 @@ class Brain:
         self.speed_pick = (None, -1.0)   # gewähltes Lauftempo bleibt ein paar Sekunden gleich
         self.sprint_roll = self.rng.random()
         self.watch_pick = (None, -1.0, None, -1.0)
+        self.hw_play: bool | None = None        # spielt diese Runde den harten Durchbruch im Team
+        self.hw_wait = 25.0                      # so lange wartet man an der Wand aufeinander (s)
+        self.hw_given_up: set = set()
+        self.reinforce_plan: list = []
+        self.breach_plan: list = []
         self.face_pick = (None, -1.0, None)        # (wohin schauen, bis wann, in welchem Raum entschieden)
         self.next_gadget_t = 0.0
         self.idea = ""
@@ -200,9 +205,12 @@ class Brain:
         return True
 
     # ------------------------------------------------------------------ Setup
-    def setup(self, site_rooms: list[str] | None = None, intel: list[EnemyInfo] | None = None) -> Action:
+    def setup(self, site_rooms: list[str] | None = None, intel: list[EnemyInfo] | None = None,
+              gadgets: dict | None = None) -> Action:
         if self.team == "defend":
-            return self._setup_defend(site_rooms)
+            act = self._setup_defend(site_rooms)
+            act.devices = self._setup_devices(site_rooms, gadgets or {})
+            return act
         return self._setup_attack(intel or [], site_rooms)
 
     def prep_drone(self) -> dict:
@@ -893,7 +901,8 @@ class Brain:
         replan = (goal != self.goal or obs.t - self.path_t > 4.0 or not self.path
                   or obs.me.room not in self.path)
         if replan:
-            reinforced = set() if obs.gadgets.get("hard_breach") else obs.reinforced
+            # mit hartem Durchbruch zählen verstärkte Wände als Weg, außer dort, wo er gerade scheitert
+            reinforced = set(obs.denied) if obs.gadgets.get("hard_breach") else obs.reinforced
             danger = self._danger(obs.t)
             if goal != self.goal:
                 self.route_avoid = self._pick_route(obs, goal, reinforced, danger)
@@ -1141,6 +1150,7 @@ class Brain:
                 plan.append(k)
         if self.skill < 0.35 and plan:
             self.team_rng.shuffle(plan)            # schwache Teams verstärken irgendwas
+        self.reinforce_plan = plan
         mine = plan[2 * self.slot: 2 * self.slot + 2]
         use = 0.55 + 0.45 * self.p.intel            # Copper lässt öfter eine liegen, Champion nie
         reinforce = [k for k in mine if self.rng.random() < use]
@@ -1212,6 +1222,110 @@ class Brain:
         self.next_shift = self.rng.uniform(10, 30)
         return Action(move_to=start, reinforce=reinforce, gadget=gadget, destroy=destroy, peek=peek,
                       note=self.role + (f" | Idee: {self.idea}" if self.idea else ""))
+
+    def _hard_wall(self, obs: Observation):
+        """Die verstärkte Site-Wand, die das Team mit dem harten Durchbruch öffnet: für alle im Team
+        dieselbe (feste Reihenfolge), lieber von einem Innenraum aus als von draußen."""
+        best = None
+        for sr in self.site:
+            for l in self.L.adj[sr]:
+                o = self.L.other(l, sr)
+                if (l.kind == "soft_wall" and o not in self.site and l.key in obs.reinforced
+                        and l.key not in obs.destroyed and l.key not in self.hw_given_up):
+                    c = (self.L.rooms[o].outside, l.key, o, sr)
+                    if best is None or c < best:
+                        best = c
+        return (best[2], best[3], best[1]) if best else None
+
+    def _hard_breach_play(self, obs: Observation, a: Action, goal: str) -> bool:
+        """Harter Durchbruch als Teamspiel: Platz 2 trägt die Ladung, Platz 3 das EMP. Scheitert die
+        Ladung an Störsender oder Strom (oder hat die Drohne das Gerät gesehen), wartet der Breacher an
+        der Wand, der EMP-Spieler kommt dazu und legt die Abwehr lahm, dann geht die Wand auf. Schwache
+        Teams spielen das selten zusammen."""
+        if self.slot not in (2, 3) or self.strat == "rush" or obs.planted or obs.time_left < 30 \
+                or goal not in self.site or obs.me.room in self.site:
+            return False
+        if self.hw_play is None:
+            self.hw_play = self.rng.random() < (0.35 + 0.65 * self.skill if self.slot == 2
+                                                else 0.1 + 0.9 * self.p.teamplay)
+        if not self.hw_play:
+            return False
+        hw = self._hard_wall(obs)
+        if hw is None:
+            return False
+        outer, sr, key = hw
+        me = obs.me
+        if self.L.hops(me.room, 8).get(outer, 99) > 8:
+            return False
+        mate = {m.slot: m for m in obs.teammates if m.alive and not m.downed}
+        if self.slot == 2:
+            if not obs.gadgets.get("hard_breach"):
+                return False
+            if key in obs.denied:
+                if 3 not in mate or self.hw_wait <= 0:
+                    self.hw_given_up.add(key)       # niemand da, der die Abwehr ausschaltet: andere Wand oder Tür
+                    return False
+                if me.room != outer:
+                    self._go(obs, a, outer)
+                    a.note = "geht zur verstärkten Wand"
+                    return True
+                self.hw_wait -= 0.25
+                a.hold, a.watch = True, sr
+                a.note = "wartet an der Wand auf das EMP"
+                return True
+            if me.room == outer:
+                self.path, self.goal = [outer, sr], sr
+                a.move_to, a.path, a.speed, a.via = sr, self.path, "walk", key
+                a.note = "öffnet die verstärkte Wand"
+                return True
+            self._go(obs, a, outer)
+            a.note = "geht zur verstärkten Wand"
+            return True
+        # Platz 3: EMP
+        if not obs.gadgets.get("emp") or 2 not in mate or self.hw_wait <= 0:
+            return False
+        if me.room != outer:
+            self._go(obs, a, outer)
+            a.note = "bringt das EMP zur Wand"
+            return True
+        self.hw_wait -= 0.25
+        a.hold, a.watch = True, sr
+        a.note = "deckt den Breacher"
+        if key in obs.denied and mate[2].room == outer and obs.t >= self.next_gadget_t:
+            if self._decide("emp", ["throw", "keep"], [0.95, 0.05], obs, (obs.gadgets["emp"] / 2,)) == "throw":
+                a.gadget = {"type": "emp", "room": sr}
+                self.next_gadget_t = obs.t + 6
+                a.note = "EMP auf die Wand"
+        return True
+
+    def _setup_devices(self, site_rooms: list[str], gadgets: dict) -> list:
+        """Wohin die eigenen Geräte kommen. Störsender und Strom schützen die verstärkten Site-Wände
+        gegen den harten Durchbruch (gute Spieler setzen sie genau dorthin, schwache irgendwo an eine
+        Tür); Fallen kommen an Türen und Fenster, durch die Angreifer in die Site müssen. [S]"""
+        out = []
+        smart = self.rng.random() < 0.25 + 0.75 * self.skill
+        walls = list(self.reinforce_plan)
+        doors = [l.key for s in site_rooms for l in self.L.adj[s] if l.kind in ("door", "window")
+                 and self.L.other(l, s) not in site_rooms]
+        outer = [l.key for s in site_rooms for n in self.L.neighbors(s) if n not in site_rooms
+                 and not self.L.rooms[n].outside for l in self.L.adj[n]
+                 if l.kind in ("door", "window") and self.L.other(l, n) not in site_rooms]
+        any_door = [l.key for l in self.L.adj[self.home] if l.kind in ("door", "window")] or doors
+        for typ, offset in (("jammer", 0), ("shock", 1)):
+            n = gadgets.get(typ, 0)
+            if n:
+                # die zwei Abwehr-Spieler teilen sich die wichtigsten Wände (jede zweite)
+                picks = walls[offset::2][:n] if smart else self.rng.sample(any_door, min(n, len(any_door)))
+                out += [{"type": typ, "link": list(k)} for k in picks]
+        for typ, pool in (("trap", doors), ("stun_trap", outer or doors)):
+            n = gadgets.get(typ, 0)
+            if n and pool:
+                pool = list(dict.fromkeys(pool))
+                self.rng.shuffle(pool)
+                if not smart:
+                    pool = list(dict.fromkeys(any_door + pool))
+                out += [{"type": typ, "link": list(k)} for k in pool[:n]]
+        return out
 
     def _threatened_site_room(self) -> str | None:
         best, bd = None, 99
@@ -1426,8 +1540,9 @@ class Brain:
         # Breacher planen einen eigenen Eingang durch eine Site-Wand (Sprengladung, bei verstärkter
         # Wand Hard Breach). Gute Teams öffnen die Site fast immer, schwache laufen durch die Tür.
         self.breach_plan = []
-        if (self.slot in (0, 2, 3) and not self.lone and self.strat != "rush"
-                and self.rng.random() < 0.1 + 0.75 * self.skill):
+        # der Spieler mit dem harten Durchbruch (Platz 2) ist genau dafür da und plant ihn fast immer
+        if (self.slot in (0, 2, 3) and (not self.lone or self.slot == 2) and self.strat != "rush"
+                and self.rng.random() < (0.45 + 0.55 * self.skill if self.slot == 2 else 0.1 + 0.75 * self.skill)):
             for sr in self.site:
                 for l in self.L.adj[sr]:
                     o = self.L.other(l, sr)
@@ -1600,6 +1715,8 @@ class Brain:
                 self._open_sightline(obs, a)
                 return
 
+        if self._hard_breach_play(obs, a, goal):
+            return
         # Trade-Abstand: Nicht-Entry-Spieler laufen nicht vor den anderen her
         speed = None
         carrier = me.has_defuser and self.p.teamplay > 0.3   # der Defuser-Träger läuft nicht vorneweg
@@ -1618,7 +1735,7 @@ class Brain:
         if self.breach_plan and goal in self.site and not obs.planted and obs.time_left > 25:
             hard = obs.gadgets.get("hard_breach", 0) > 0
             soft = obs.gadgets.get("breach", 0) > 0
-            ok = [b for b in self.breach_plan if b[2] not in obs.destroyed
+            ok = [b for b in self.breach_plan if b[2] not in obs.destroyed and b[2] not in obs.denied
                   and ((b[2] in obs.reinforced and hard) or (b[2] not in obs.reinforced and (soft or hard)))]
             # Hard Breacher nehmen zuerst die verstärkte Wand, die kein anderer aufbekommt
             ok.sort(key=lambda b: (0 if hard and b[2] in obs.reinforced else 1))
@@ -1627,11 +1744,11 @@ class Brain:
             if not ok:
                 self.breach_plan = []
             else:
-                outer, sr, _ = ok[0]
+                outer, sr, wall = ok[0]
                 if me.room == outer:
                     self.path = [outer, sr]
                     self.goal = sr
-                    a.move_to, a.path, a.speed = sr, self.path, speed or "walk"
+                    a.move_to, a.path, a.speed, a.via = sr, self.path, speed or "walk", wall
                     a.note = "sprengt Site-Wand auf"
                     return
                 self._go(obs, a, outer, speed)
