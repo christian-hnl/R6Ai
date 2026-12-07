@@ -21,7 +21,9 @@ ROUND_TIME = 180.0
 PLANT_TIME = 7.0
 DEFUSE_TIME = 7.0
 FUSE_TIME = 45.0
-SPEED = {"sprint": 5.6, "run": 4.5, "walk": 2.8, "careful": 1.6, "sneak": 1.3}
+# Tempo je Stufe in m/s, an echten Runden geeicht (eigene Replays: Sprint liegt bei 4,2-4,7 m/s, schneller ist
+# dort niemand; vorher 5,6/4,5, effektiv kamen die Bots aber nur auf rund 70 % davon, siehe _walk)
+SPEED = {"sprint": 4.6, "run": 3.9, "walk": 2.8, "careful": 1.7, "sneak": 1.1}
 LOUD = {"sprint": 3.2, "run": 2.2, "walk": 0.7, "careful": 0.12, "sneak": 0.05}
 PRONE_LOUD = 0.06          # Kriechen im Liegen: leise, aber nicht lautlos
 HOLD_LOUD = 0.12           # kleine Korrekturen beim Halten (langsam, wie careful)
@@ -100,6 +102,8 @@ class Agent:
     wp: list = field(default_factory=list)          # Wegpunkte zum nächsten Raum (Tür, Treppe ...)
     wp_room: str | None = None
     hold_spot: tuple | None = None
+    relocating: bool = False           # läuft gerade zu seinem Platz/zur Deckung (schaut dabei, wohin er läuft)
+    hold_home: tuple | None = None     # Platz, um den herum sich der Bot am Ort bewegt
     hold_room: str | None = None
     next_reposition: float = 0.0
     next_micro: float = 0.0
@@ -917,7 +921,8 @@ class Round:
     def _aim_yaw(self, a: Agent, act: Action, px: float, py: float):
         tx = ty = None
         scan = False
-        face = act.face if act.face is not None else (a.watch if a.holding else None)
+        # wer gerade zu seinem Platz läuft, schaut dabei, wohin er läuft (nicht schon auf den Haltewinkel)
+        face = act.face if act.face is not None else (a.watch if a.holding and not a.relocating else None)
         if act.engage is not None and act.engage in a.contacts:
             e = self.agents[act.engage]
             tx, ty = e.x, e.y
@@ -1215,11 +1220,12 @@ class Round:
 
     def _move(self, a: Agent, act: Action):
         a.moving = False
+        a.relocating = False
         if a.down:
             # am Boden: nur kriechen, sonst nichts
             act.hold = act.plant = act.defuse = False
             act.gadget = act.revive = act.cover = None
-            act.stance, act.lean, act.speed = "prone", 0, "careful"
+            act.stance, act.lean, act.speed, act.speed_ms, act.look = "prone", 0, "careful", None, None
         a.holding = act.hold
         a.observing = bool(act.observe and act.hold and a.team == "defend" and act.engage is None)
         a.watch = act.watch if act.hold else None
@@ -1287,11 +1293,11 @@ class Round:
             return
         a.channel = 0.0
         if act.hold or not act.path or a.room not in act.path:
-            self._drift(a, act.cover if act.hold else None)
+            self._drift(a, act.cover if act.hold else None, act.speed_ms, act.look)
             return
         i = act.path.index(a.room)
         if i + 1 >= len(act.path):
-            self._drift(a)
+            self._drift(a, None, act.speed_ms, act.look)
             return
         nxt = act.path[i + 1]
         link = self.L.link(a.room, nxt)
@@ -1314,8 +1320,9 @@ class Round:
                 a.wp_switch = 2
                 a.stair = None
             a.wp_room = nxt
+        speed = SPEED.get(act.speed, 2.8) if act.speed_ms is None else min(act.speed_ms, SPEED["sprint"] + 0.3)
         speed = (DOWN_SPEED if a.down else PRONE_SPEED if act.stance == "prone"
-                 else SPEED.get(act.speed, 2.8) * BUILDS[a.build].speed) * DT
+                 else speed * BUILDS[a.build].speed) * DT
         # Ziel: nächster Wegpunkt; im Raum über die begehbaren Zellen, um Ecken herum
         tx, ty = a.wp[0]
         # auf der Treppe selbst geradeaus (der Lauf liegt in beiden Räumen)
@@ -1366,6 +1373,9 @@ class Round:
             a.stair = None
         if not a.wp:
             a.wp_room = None
+        elif self.t >= a.busy_until:
+            # Wegpunkt erreicht kostet keinen Tick: gleich weiter zum nächsten (sonst stockt der Lauf an jedem Punkt)
+            self._walk(a, a.wp[0][0], a.wp[0][1], speed, direct=a.wp_switch == 3 and len(a.wp) in (2, 3))
 
     def _look_around(self, a: Agent, heading: float):
         """Umschauen beim Laufen: Türen, Fenster und Treppen des Raums kurz checken, besonders
@@ -1498,17 +1508,26 @@ class Round:
                 a.route = self.G.route(a.room, (a.x, a.y), (tx, ty))
                 a.route_key = key
             pts = a.route
-        while len(pts) > 1 and math.hypot(pts[0][0] - a.x, pts[0][1] - a.y) <= 0.3:
-            pts.pop(0)
-        px, py = pts[0]
-        d = math.hypot(px - a.x, py - a.y)
-        if d <= 0.3 and len(pts) == 1:
-            return True
-        f = min(1.0, step / d) if d > 0 else 1.0
-        a.x += (px - a.x) * f
-        a.y += (py - a.y) * f
-        a.moving = True
-        return False
+        while True:
+            while len(pts) > 1 and math.hypot(pts[0][0] - a.x, pts[0][1] - a.y) <= 0.3:
+                pts.pop(0)
+            px, py = pts[0]
+            d = math.hypot(px - a.x, py - a.y)
+            if d <= 0.3 and len(pts) == 1:
+                return True
+            if d < step and len(pts) > 1:
+                # Zwischenpunkt erreicht: den Rest des Schritts weiterlaufen (sonst kostet jede Ecke Tempo
+                # und die Bots sind effektiv rund 30 % langsamer als ihr Soll-Tempo)
+                a.x, a.y = px, py
+                step -= d
+                pts.pop(0)
+                a.moving = True
+                continue
+            f = min(1.0, step / d) if d > 0 else 1.0
+            a.x += (px - a.x) * f
+            a.y += (py - a.y) * f
+            a.moving = True
+            return False
 
     def _barricade(self, defs):
         """Jeder Verteidiger hat 2 Barrikaden. Gute Teams verbarrikadieren die Türen und Fenster
@@ -1599,11 +1618,40 @@ class Round:
         off = max(prop.w, prop.d) / 2 + 0.6
         return prop.x + dx / n * off, prop.y + dy / n * off
 
-    def _drift(self, a: Agent, cover: str | None = None):
-        """Menschen stehen nie ganz still: kleine Bewegungen im Raum. Mit Deckung: hinters Objekt gehen."""
+    def _micro_spot(self, a: Agent, home: tuple, v: float, look: float | None, reach: float) -> tuple:
+        """Wohin am Ort ein Stück gehen? Mit gelerntem Blick (look, Grad): so, dass der Blick so weit von der
+        Laufrichtung abweicht wie bei Menschen (meist seitlich am Winkel entlang, selten rückwärts).
+        Bleibt in der Nähe von home."""
+        step = max(0.6, min(2.0, v))
+        cands = []
+        if look is not None:
+            for sg in (1.0, -1.0):
+                th = a.yaw - sg * math.radians(look)
+                cands.append((a.x + step * math.cos(th), a.y + step * math.sin(th)))
+        for c in cands:
+            if math.dist(c, home) <= reach and self.G.inside_inner(a.room, *c):
+                return c
+        # sonst ein Platz nahe home, dessen Richtung am besten zum gelernten Blick passt
+        best, err = home, 1e9
+        for _ in range(8):
+            c = (home[0] + self.rng.uniform(-1.5, 1.5), home[1] + self.rng.uniform(-1.5, 1.5))
+            d = math.dist(c, (a.x, a.y))
+            if d < 0.5 or not self.G.inside_inner(a.room, *c):
+                continue
+            off = abs((math.atan2(c[1] - a.y, c[0] - a.x) - a.yaw + math.pi) % (2 * math.pi) - math.pi)
+            e = abs(math.degrees(off) - abs(look)) if look is not None else self.rng.random()
+            if e < err:
+                best, err = c, e
+        return best
+
+    def _drift(self, a: Agent, cover: str | None = None, v: float | None = None, look: float | None = None):
+        """Am Ort: Platz im Raum bzw. hinter der Deckung einnehmen und kleine Bewegungen machen.
+        v = Tempo aus dem Bewegungsnetz (m/s): 0 heißt wirklich still stehen, sonst bewegt sich der Bot in
+        diesem Tempo ein Stück (Winkel wechseln). Ohne v: festes Gehtempo und ständiges leichtes Zappeln."""
         if a.down:
             return
         r = self.L.rooms[a.room]
+        a.relocating = False
         prop = self.L.props.get(cover) if cover else None
         if prop and prop.room == a.room:
             tx, ty = self._cover_spot(a, prop)
@@ -1611,24 +1659,34 @@ class Round:
                 inner = self.G._inner.get(a.room) or [self.G.nearest_cell(a.room, (tx, ty))]
                 tx, ty = min(inner, key=lambda c: (c[0] - tx) ** 2 + (c[1] - ty) ** 2)
             d = math.hypot(tx - a.x, ty - a.y)
-            step = SPEED["walk"] * DT
             if d > 0.4:
-                self._walk(a, tx, ty, step)
+                a.relocating = v is not None and d > 1.0
+                if v is None or v >= 0.15 or d > 2.0:
+                    self._walk(a, tx, ty, (SPEED["walk"] if v is None else max(v, 2.6 if d > 2.0 else 0.0)) * DT)
                 a.cover = None
             else:
                 a.cover = prop.id
-                if not a.still:
-                    self._jitter(a)
+                if v is None:
+                    if not a.still:
+                        self._jitter(a)
+                elif v >= 0.15 and not a.still:
+                    # das Netz will Bewegung: kurz neben die Deckung (rausschauen), danach wieder dahinter
+                    nx, ny = self._micro_spot(a, (tx, ty), v, look, 1.2)
+                    self._walk(a, nx, ny, v * DT)
         elif a.still:
             # bewusst stillstehen: genau hier bleiben, kein Korrekturschritt, kein Wackeln (lautlos)
             a.cover = None
+            if a.hold_room != a.room or a.hold_home is None:
+                a.hold_home = (a.x, a.y)
             a.hold_spot, a.hold_room = (a.x, a.y), a.room
             a.next_reposition = max(a.next_reposition, self.t + 2.0)
             a.next_micro = max(a.next_micro, self.t + 2.0)
         else:
             a.cover = None
             # eigener Platz im Raum; gute Spieler wechseln öfter den Winkel
-            if a.hold_room != a.room or a.hold_spot is None or self.t >= a.next_reposition:
+            # mit Bewegungsnetz (v) gibt es keinen Zeitplan fürs Umstellen: wann und wie viel sich der Bot am
+            # Ort bewegt, kommt aus dem Netz (unten); ohne Netz alle paar Sekunden ein neuer Platz
+            if a.hold_room != a.room or a.hold_spot is None or (v is None and self.t >= a.next_reposition):
                 a.hold_room = a.room
                 skill = getattr(a.brain, "skill", 0.5)
                 cands = [self.G.spot(a.room, self.rng) for _ in range(6)]
@@ -1654,9 +1712,16 @@ class Round:
                     # Verteidiger halten Winkel nicht mitten im Fenster zum Spawn (außer beim Spawnpeek)
                     if self.rng.random() < 0.6 + 0.4 * skill:
                         avoid = [n for n in self.L.neighbors(a.room) if self.L.rooms[n].outside]
+                if v is not None and not a.at_spawn and not (a.team == "attack" and r.outside):
+                    # wer stehen bleibt, bleibt in der Nähe stehen (nächste Deckung), statt quer durch den Raum
+                    # zu einem zufälligen Platz zu laufen
+                    here = [(a.x, a.y)] if self.G.inside_inner(a.room, a.x, a.y) else []
+                    near = [c for c in cands if math.dist(c, (a.x, a.y)) < 3.5]
+                    cands = (near + here) or [min(cands, key=lambda c: math.dist(c, (a.x, a.y)))]
                 a.hold_spot = self._covered_spot(a.room, avoid, cands)
+                a.hold_home = a.hold_spot
                 a.next_reposition = self.t + self.rng.uniform(4, 10) * (1.6 - skill)
-            elif self.t >= a.next_micro:
+            elif v is None and self.t >= a.next_micro:
                 # Mikrobewegung beim Halten: alle 2-6 s ein kleiner Schritt (Recherche §8)
                 a.next_micro = self.t + self.rng.uniform(2, 6)
                 hx, hy = a.hold_spot
@@ -1665,11 +1730,19 @@ class Round:
                     a.hold_spot = (nx, ny)
             tx, ty = a.hold_spot
             d = math.hypot(tx - a.x, ty - a.y)
-            step = SPEED["walk"] * DT
-            if d > 0.3:
-                self._walk(a, tx, ty, step)
-            else:
-                self._jitter(a)
+            if v is None:
+                if d > 0.3:
+                    self._walk(a, tx, ty, SPEED["walk"] * DT)
+                else:
+                    self._jitter(a)
+            elif d > 2.0:
+                a.relocating = True
+                self._walk(a, tx, ty, max(v, 2.6) * DT)        # Platz zügig einnehmen (zielgerichteter Weg)
+            elif v >= 0.15:
+                if d <= 0.3:
+                    # das Netz will Bewegung: ein Stück neben dem Platz einen neuen Winkel nehmen
+                    tx, ty = a.hold_spot = self._micro_spot(a, a.hold_home or a.hold_spot, v, look, 2.5)
+                self._walk(a, tx, ty, v * DT)
         if a.team == "attack" and self.defuser_room == a.room and not a.has_defuser and not a.down:
             a.has_defuser, self.defuser_room = True, None
 

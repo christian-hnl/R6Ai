@@ -19,6 +19,7 @@ python -m r6sim.selfplay --minutes 20                   # Entscheidungen per Sel
 python -m r6sim.league --minutes 90                     # Taktik-Netz per PPO-Self-Play-Liga trainieren
 python -m r6data.train_motion replays/human             # Bewegungsnetz aus eigenen Replays lernen
 python -m r6sim.humanlike --compare                     # Bewegung der Bots gegen echte Runden messen
+python -m r6sim.impact                                  # Einfluss jeder Entscheidung auf die Siegquote
 python -m pytest -q
 ```
 

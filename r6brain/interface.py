@@ -75,6 +75,7 @@ class Action:
     move_to: str | None = None       # Zielraum (Engine läuft dorthin)
     path: list[str] | None = None    # optional: konkrete Route (Räume)
     speed: str = "walk"              # sprint | run | walk | careful | sneak
+    speed_ms: float | None = None    # stufenloses Tempo in m/s (aus dem Bewegungsnetz); None = Tempo der Stufe
     stance: str = "stand"            # stand | crouch | prone
     lean: int = 0                    # -1 links, 0, 1 rechts (um Ecken lehnen)
     gadget: dict | None = None       # {"type": "flash", "room": "bar"} oder {"type": "wire", "link": [a, b]}

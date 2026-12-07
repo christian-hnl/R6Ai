@@ -18,14 +18,14 @@ from .layout import Layout
 from .profiles import RankProfile
 from .personality import Personality, apply_personality, sample_personality
 from .tempo import Tempo
-from .motion import CLASSES as MOTION_CLASSES, default_motion, features as motion_features
+from .motion import default_motion, features as motion_features, speed_class
 from .policy import N_BASE, DecisionPolicy, default_policy
 from .tactic import default_tactic
 
 USE_MOTION = True    # Bewegungsnetz aus echten Runden nutzen (für Vergleiche abschaltbar)
-# Blick aus dem Netz: gemessen (r6sim.humanlike) schauen die Bots damit weiter von der Laufrichtung weg als
-# Menschen (Mittel 78 statt 55 Grad); das regelbasierte Umschauen der Engine liegt näher (57 Grad). Daher aus.
-USE_MOTION_LOOK = False
+USE_MOTION_LOOK = True   # Blick beim Laufen aus dem Netz (sonst regelbasiertes Umschauen der Engine)
+USE_MOTION_HOLD = True   # auch am Ort bestimmt das Netz, ob der Bot still steht oder sich etwas bewegt
+RULE_MS = {"sprint": 4.6, "run": 3.9, "walk": 2.8, "careful": 1.7, "sneak": 1.1}   # wie r6sim.sim.SPEED
 ROUTE_AVOID = 25.0   # Zusatzkosten je Raum, um eine andere Route als die kürzeste zu erzwingen
 
 # Team-Taktiken. Gewichte: (Copper-Team, Champion-Team); dazwischen wird interpoliert.
@@ -102,10 +102,11 @@ class Brain:
         self.wait_plant: bool | None = None        # wartet der Planter auf Deckung?
         self.tempo = Tempo(random.Random(seed ^ 0x5EED))
         self.motion_rng = random.Random(seed ^ 0x40710)   # eigener Zufall: verschiebt die anderen Entscheidungen nicht
-        self.alive_seen, self.last_kill = 10, None
+        self.alive_seen, self.last_kill = None, None
         # Bewegungsnetz aus echten Runden (motion.py); None = Markov-Kette aus tempo.py
         self.motion = default_motion() if USE_MOTION else None
-        self.motion_state = ("walk", None, -1.0, None, 0.0)   # (Tempo, Blick, nächster Schritt, Position, |Blick|)
+        self.motion_state = {"v": 2.8, "look": None, "sign": 1, "next": -1.0, "pos": None, "t": 0.0, "hist": [],
+                             "travel": None, "forced": None, "turn": 0.0}
         self.droned_rooms: set[str] = set()        # Räume, die vor dem Betreten gedrohnt wurden
         # Gelernte Entscheidungen (policy.py): None = mitgelieferte Policy, False = nur Regeln
         self.policy = (default_tactic() or default_policy()) if policy is None else (policy or None)
@@ -470,6 +471,10 @@ class Brain:
         könnten oder man lauscht; im Duell bewegt man sich (Lehnen, Hocken)."""
         if a.engage is not None or a.open_wall:
             return
+        if a.speed_ms is not None:
+            # mit Bewegungsnetz entscheidet das Netz (aus echten Runden), wann der Bot wirklich still steht
+            a.still = a.speed_ms < 0.15
+            return
         still, until, room = self.still_pick
         near = self.L.hops(obs.me.room, 2)
         threat = any(e.room in near and obs.t - e.t < 10 for e in self.known.values())
@@ -666,45 +671,83 @@ class Brain:
     URGENT = ("deckt Plant", "verhindert Plant", "stoppt Defuse", "holt Defuser", "retake", "überpeekt", "Spawnpeek")
 
     def _human_tempo(self, obs: Observation, a: Action):
-        """Unterwegs gilt der aus echten Runden gelernte Rhythmus aus Gehen, Schleichen, Rennen, Stehen."""
+        """Bewegung wie ein Mensch: Tempo (stufenlos), Stehenbleiben und Blick kommen aus dem Netz, das aus
+        echten Runden gelernt hat. Die Regeln sagen nur noch, **wohin** es geht und wann es eilt."""
         alive = obs.enemies_alive + sum(m.alive for m in obs.teammates)
-        if alive < self.alive_seen:
+        if self.alive_seen is not None and alive < self.alive_seen:
             self.last_kill = obs.t
         self.alive_seen = alive
         since = None if self.last_kill is None else obs.t - self.last_kill
-        if self.motion is not None:
-            state = self._motion_step(obs, since)
-        else:
-            state = self.tempo.step(self.team, obs.t, since)
-        if USE_MOTION_LOOK and self.motion_state[1] is not None and not a.hold:
-            a.look = self.motion_state[1]
-        if (state is None or a.hold or a.plant or a.defuse or not a.path or obs.planted or obs.time_left < 35
-                or a.note.startswith(self.URGENT)):
+        if a.plant or a.defuse:
             return
-        if state == "hold":
-            a.hold = True
-            a.note = (a.note + " | lauscht").strip(" |")
-        else:
-            a.speed = state
-            a.stance = "crouch" if state == "sneak" else "stand"
+        urgent = obs.planted or obs.time_left < 35 or a.note.startswith(self.URGENT)
+        if self.motion is None:
+            state = self.tempo.step(self.team, obs.t, since)     # alte Markov-Kette (nur zum Vergleich)
+            if state is None or a.hold or not a.path or urgent:
+                return
+            if state == "hold":
+                a.hold = True
+                a.note = (a.note + " | lauscht").strip(" |")
+            else:
+                a.speed = state
+                a.stance = "crouch" if state == "sneak" else "stand"
+            return
+        travel = bool(a.path) and not a.hold
+        forced = RULE_MS.get(a.speed, 2.8) if travel and urgent else None    # wenn es eilt, gilt das Tempo der Regeln
+        st = self._motion_step(obs, since, travel, forced)
+        v = st["v"]
+        if travel:
+            if forced is None:
+                if v < 0.15:
+                    a.hold = True
+                    a.speed_ms = 0.0
+                    a.note = (a.note + " | lauscht").strip(" |")
+                    return
+                a.speed_ms = v
+                a.speed = speed_class(v)
+                a.stance = "crouch" if a.speed == "sneak" else "stand"
+            if USE_MOTION_LOOK and st["look"] is not None:
+                a.look = st["look"]
+        elif USE_MOTION_HOLD and not obs.visible_enemies:
+            a.speed_ms = v
+            if USE_MOTION_LOOK and st["look"] is not None:
+                a.look = st["look"]
 
-    def _motion_step(self, obs: Observation, since: float | None) -> str:
-        """Einmal pro Sekunde: Tempo und Blick wie ein Mensch in dieser Lage (gelernt aus echten Runden)."""
-        state, look, nxt, pos, look_abs = self.motion_state
-        if obs.t < nxt:
-            return state
+    def _motion_step(self, obs: Observation, since: float | None, travel: bool, forced: float | None) -> dict:
+        """Einmal pro Sekunde (oder wenn sich die Absicht ändert): Tempo und Blick für diese Lage ziehen."""
+        st = self.motion_state
+        if obs.t < st["next"] and st["travel"] == travel and st["forced"] == forced:
+            return st
         me = obs.me.pos
-        prev_cls = MOTION_CLASSES.index(state)
-        if me is not None and pos is not None:
-            v = math.dist(me, pos) / max(0.25, obs.t - (nxt - 1.0))
-            prev_cls = sum(v >= x for x in (0.5, 1.45, 2.2, 3.65, 5.05))
+        if obs.t >= st["next"]:
+            if me is not None and st["pos"] is not None:
+                # eigenes Tempo der letzten Sekunde: was das Netz gewählt hat; nur wenn die Regeln dazwischen
+                # kamen (Gefecht, Eile, Warten), das tatsächlich Gelaufene. Sonst bremst jede kleine Stockung
+                # des Simulators die nächste Sekunde mit und die Bots werden immer langsamer.
+                moved = math.dist(me, st["pos"]) / max(0.25, obs.t - st["t"])
+                own = st["travel"] is not None and st["forced"] is None and moved > 0.5 * st["v"]
+                st["hist"].insert(0, st["v"] if own else moved)
+                del st["hist"][3:]
+            st["pos"], st["t"] = me, obs.t
         mates = [m for m in obs.teammates if m.alive]
         d = [math.dist(me, m.pos) for m in mates if me is not None and m.pos is not None]
-        x = motion_features(self.team == "attack", obs.t, since, prev_cls, look_abs, len(mates),
-                            obs.enemies_alive, min(d) if d else None, sum(v < 8.0 for v in d))
-        c, deg = self.motion.sample(x, self.motion_rng)
-        self.motion_state = (MOTION_CLASSES[c], deg, obs.t + 1.0, me, abs(deg))
-        return MOTION_CLASSES[c]
+        # Abstand zum nächsten Gegner, von dem der Bot weiß (frische Info, Raum-Mitte): nie die echte Position
+        foe = None
+        if me is not None:
+            for e in self.known.values():
+                if obs.t - e.t < 10 and e.room in self.L.rooms:
+                    r = self.L.rooms[e.room]
+                    dist = math.dist(me, (r.x, r.y)) if e.room != obs.me.room else 4.0
+                    foe = dist if foe is None else min(foe, dist)
+        x = motion_features(self.team == "attack", obs.t, since, travel, st["hist"], st["look"], st["turn"],
+                            len(mates), obs.enemies_alive, min(d) if d else None, sum(u < 8.0 for u in d),
+                            foe if foe is not None else 40.0)
+        v, look, turn = self.motion.sample(x, self.motion_rng, forced)
+        if self.motion_rng.random() >= self.motion.sign_keep:
+            st["sign"] = -st["sign"]
+        st.update(v=v, look=st["sign"] * look if v > 0.6 else None, turn=turn, next=obs.t + 1.0, travel=travel,
+                  forced=forced)
+        return st
 
     # ------------------------------------------------------------ Haltung & Bewegung
     def team_strat_weights(self, table: dict) -> tuple[list, list]:

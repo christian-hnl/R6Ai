@@ -4,10 +4,10 @@ import random
 import numpy as np
 
 from r6brain import Layout
-from r6brain.motion import CLASSES, N_IN, default_motion, features
+from r6brain.motion import N_IN, default_motion, features, speed_class
 from r6brain.nn import MLP
 from r6brain.policy import N_FEATS
-from r6brain.tactic import TacticNet, ppo_update
+from r6brain.tactic import TacticNet, advantages, ppo_update
 from r6sim.sim import Round
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -55,7 +55,7 @@ def test_ppo_learns_a_bandit_but_stays_capped():
     # Rationalität 0 = reine Gewohnheit, egal was gelernt wurde
     assert np.allclose(net.probs("retake", ["go", "wait"], [0.5, 0.5], x_hi, 0.0), [0.5, 0.5])
     # gedeckelt: eine starke Gewohnheit bleibt sichtbar
-    assert net.probs("retake", ["go", "wait"], [0.02, 0.98], x_hi, 1.0)[0] < 0.4
+    assert net.probs("retake", ["go", "wait"], [0.02, 0.98], x_hi, 1.0)[0] < 0.53   # Deckel: je Option höchstens 2 Logits
     again = TacticNet.from_dict(net.to_dict())
     assert abs(again.probs("retake", ["go", "wait"], [0.5, 0.5], x_hi, 1.0)[0]
                - net.probs("retake", ["go", "wait"], [0.5, 0.5], x_hi, 1.0)[0]) < 1e-3
@@ -66,12 +66,61 @@ def test_motion_model_from_real_rounds():
     assert m is not None and m.meta["samples"] > 1000
     cv = m.meta["cv"]
     # auf ungesehenen Matches besser als die Markov-Kette und als reine Häufigkeit
-    assert cv["net_tempo"] < cv["markov_tempo"] < cv["freq_tempo"]
-    assert cv["net_look"] < cv["freq_look"]
-    x = features(True, 30.0, None, 3, 10.0, 4, 5, 5.0, 2)
+    for head in ("speed", "look", "turn"):
+        assert cv["net_" + head] < cv["markov_" + head] < cv["freq_" + head]
+    x = features(True, 30.0, None, True, [3.0, 2.5, 0.0], 10.0, 5.0, 4, 5, 5.0, 2, 20.0)
     assert len(x) == N_IN
-    c, deg = m.sample(x, random.Random(1))
-    assert 0 <= c < len(CLASSES) and -180 <= deg <= 180
+    rng = random.Random(1)
+    draws = [m.sample(x, rng) for _ in range(200)]
+    assert all(0 <= v <= 5 and 0 <= look <= 180 and 0 <= turn <= 180 for v, look, turn in draws)
+    assert len({round(v, 1) for v, _, _ in draws}) > 10          # stufenlos, nicht nur ein paar feste Stufen
+    # wer sprintet, schaut nach vorn; wer langsam seitlich geht, schaut öfter weg (aus den Daten gelernt)
+    fast = np.mean([m.sample(x, rng, 4.5)[1] for _ in range(300)])
+    slow = np.mean([m.sample(x, rng, 1.2)[1] for _ in range(300)])
+    assert fast < slow
+    assert speed_class(0.0) == "hold" and speed_class(4.5) == "sprint" and speed_class(2.8) == "walk"
+
+
+def test_motion_net_controls_speed_continuously_in_the_sim():
+    rd = Round(CHALET, "gold", "gold", 3)
+    speeds, looks = [], 0
+    step = rd._move
+
+    def spy(a, act):
+        if act.speed_ms is not None and act.path and not act.hold:
+            speeds.append(round(act.speed_ms, 2))
+        nonlocal looks
+        looks += act.look is not None
+        return step(a, act)
+    rd._move = spy
+    rd.run()
+    assert len(set(speeds)) > 30 and looks > 100
+    assert max(speeds) > 3.5 and min(speeds) < 1.5
+
+
+def test_gae_credits_the_decision_before_the_swing():
+    # eine Folge: die Lage wird nach der 2. Entscheidung deutlich besser, am Ende gewonnen
+    v = np.array([0.0, 0.0, 0.8, 0.8])
+    adv = advantages(v, np.ones(4), np.zeros(4, dtype=int), lam=0.5)
+    assert adv[1] > adv[0] > 0 and adv[1] > adv[2] and adv[1] > adv[3]
+    # lam = 1: Rundenergebnis minus Schätzung, wie vorher
+    assert np.allclose(advantages(v, np.ones(4), np.zeros(4, dtype=int), lam=1.0), 1 - v)
+    # zwei Folgen werden nicht vermischt
+    two = advantages(np.array([0.0, 0.5, 0.0]), np.array([1.0, 1.0, -1.0]), np.array([0, 0, 1]), lam=1.0)
+    assert np.allclose(two, [1.0, 0.5, -1.0])
+
+
+def test_ppo_ratio_is_one_before_any_update_even_with_exploration():
+    rng = random.Random(0)
+    net = TacticNet(seed=0, hidden=16)
+    before = [w.copy() for w in net.pol.W]
+    x = [1.0] + [0.0] * (N_FEATS - 1)
+    samples = []
+    for _ in range(64):
+        i, p = net.choose_ex("retake", ["go", "wait"], [0.95, 0.05], x, 1.0, rng, explore=0.2)
+        samples.append(("retake", ["go", "wait"], [0.95, 0.05], x, None, i, p, 1.0, 1.0, len(samples)))
+    st = ppo_update(net, samples, epochs=1, lr=0.0, explore=0.2)
+    assert st["clip_frac"] == 0.0 and all(np.allclose(a, b) for a, b in zip(before, net.pol.W))
 
 
 def test_round_with_net_logs_routes_and_looks():

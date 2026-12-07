@@ -55,6 +55,8 @@ Die Gewichte liegen in `r6brain/policy_weights.json` (nur Zahlen).
     python -m r6sim.selfplay --eval-only           # gelernt gegen reine Regeln messen
     python -m r6sim.bench                          # Scorecard gegen die Recherche-Zielwerte
     python -m r6sim.bench --rules                  # dasselbe ohne gelernte Entscheidungen
+    python -m r6sim.impact                         # wie viel hängt an jeder Entscheidung (Obergrenze fürs Lernen)
+    python -m r6sim.humanlike --compare            # Bewegung gegen echte Runden messen
 
 In eigenem Code: `Round(..., policies={"attack": False})` schaltet das Gelernte für ein Team ab,
 `policies={"attack": DecisionPolicy.load(pfad)}` nimmt eigene Gewichte.
@@ -170,6 +172,141 @@ eingeschaltetem Blick-Netz ergab 75 von 94.
    kann das Gelernte auch im Simulator durchschlagen.
 3. **Dichteres Lernsignal** für Taktik (z. B. Zwischenbelohnungen für Info, Trades, Plant), deutlich mehr
    Runden (über Nacht) oder Imitation aus echten Rundenverläufen, sobald genug Daten da sind.
+
+## Neu (7. Dezember 2026): Prüfung von PR 18, Bewegung direkt vom Netz, besseres Taktik-Training
+
+### Was an PR 18 falsch oder schwach war
+
+1. **Die Bots liefen langsamer, als sie sollten.** Im Simulator blieb jeder Zwischenpunkt eines Laufwegs einen
+   Tick lang "hängen": Wer rennen sollte (4,5 m/s), kam im Schnitt auf 3,1 m/s. Das war der eigentliche Grund für
+   "Bots rennen 3 % statt 20 %", nicht dass die Regeln das Tempo festlegen. Behoben in `Round._walk`/`_move`.
+2. **Die Tempo-Stufen passten nicht zu echten Spielern.** In deinen Replays sprintet niemand schneller als rund
+   4,7 m/s; der Simulator hatte Sprint 5,6 und Rennen 4,5 m/s. Jetzt aus den Daten geeicht (4,6 / 3,9 / 2,8 / 1,7 / 1,1).
+3. **Der Kill-Timer startete bei Rundenbeginn.** Der Bot zählte sich selbst nicht mit und glaubte deshalb ab
+   Sekunde 0, gerade sei jemand gestorben. Das Bewegungsnetz bekam also dauerhaft "kurz nach einem Kill".
+4. **Beim Halten liefen die Bots ständig quer durch den Raum** (alle paar Sekunden ein neuer Zufallsplatz, im
+   Mittel 1 m/s). Menschen stehen in 45 % der Sekunden am Ort wirklich still.
+5. **PPO rechnete mit der falschen Wahrscheinlichkeit.** Beim Sammeln wird 5 % zufällig gewählt, beim Lernen wurde
+   das nicht berücksichtigt: seltene Optionen (Gewohnheit 3 %) galten sofort als "zu weit verändert" und wurden
+   nicht mehr gelernt. Behoben (`ppo_update(..., explore=...)`).
+6. **Jede Entscheidung bekam nur das Rundenergebnis gutgeschrieben**, zehn Bots und hunderte Entscheidungen für
+   ein einziges Sieg/Niederlage. Jetzt GAE über die Entscheidungen eines Bots (`tactic.advantages`): es zählt,
+   wie sich die geschätzte Siegchance bis zu den nächsten Entscheidungen verändert.
+
+### Bewegungsnetz v2: stufenlos und in jeder Lage (`r6brain/motion.py`)
+
+Daten: 51 eigene Runden aus 9 Matches, rund 48.000 Beispiele (Spieler mal Sekunde). Zwei Netze, zusammen
+rund 25.000 Gewichte:
+
+- **Tempo in m/s** (kein Klassen-Raster mehr), auch am Ort: steht der Spieler still oder bewegt er sich ein Stück?
+- **Blick und Drehung**, abhängig vom gewählten Tempo (wer sprintet, schaut nach vorn; wer langsam seitlich
+  geht, schaut weg).
+- Neue Eingaben: Tempo der letzten drei Sekunden, ob man unterwegs ist, Abstand zum nächsten bekannten Gegner.
+
+Die Regeln sagen jetzt nur noch, **wohin** es geht und wann es eilt (Plant decken, Defuse stoppen, Restzeit).
+Tempo, Stehenbleiben, kleine Bewegungen am Ort (auch in welche Richtung relativ zum Blick) und der Blick beim
+Laufen kommen vom Netz (`Action.speed_ms`, `Action.look`). Im Gefecht gelten weiter die Regeln, weil die
+Replays keine Schüsse enthalten.
+
+Kreuzvalidierung über ganze Matches (Fehler auf ungesehenen Matches, kleiner ist besser):
+
+| | Netz | Markov-Kette | reine Häufigkeit |
+|---|---|---|---|
+| Tempo | **1,600** | 1,661 | 2,163 |
+| Blick | **1,731** | 1,833 | 1,999 |
+| Drehung | **1,233** | 1,435 | 1,628 |
+
+Messung im Simulator (`python -m r6sim.humanlike --compare --rounds 160 --human replays/human`, Abstand der
+Verteilungen zu den echten Runden, Jensen-Shannon, 0 = gleich):
+
+| | Tempo gesamt | Tempo unterwegs | Tempo am Ort | Blick | Drehung | Mittel |
+|---|---|---|---|---|---|---|
+| main vor dieser Arbeit (80 Runden) | 0,075 | 0,109 | 0,043 | 0,045 | 0,002 | 0,055 |
+| jetzt ohne Netz (nur Regeln) | 0,088 | 0,132 | 0,044 | 0,050 | 0,002 | 0,063 |
+| **jetzt mit Bewegungsnetz** | **0,024** | **0,042** | **0,007** | **0,009** | 0,008 | **0,018** |
+| zusammen mit dem neuen main (Zerstörung, Stillstehen), ohne Netz | 0,062 | 0,069 | 0,084 | 0,095 | 0,014 | 0,065 |
+| **zusammen mit dem neuen main, mit Netz (51 Runden)** | **0,025** | **0,022** | **0,016** | **0,011** | 0,009 | **0,017** |
+
+Der Abstand zu echten Runden ist also auf rund ein Drittel gefallen. Ehrlich, was noch nicht passt:
+
+- Bots **rennen unterwegs in 11 % der Sekunden** (ab 3,5 m/s), Menschen in 23 %. Das Netz will öfter rennen, aber
+  die Regeln unterbrechen Laufwege häufiger als Menschen (warten, lauschen, Gefechte), und nach jedem Stopp
+  startet das Netz langsam.
+- Bots **stehen in 42 % der Sekunden still**, Menschen in 28 %; unterwegs sind sie 34 % der Zeit, Menschen 45 %.
+- Der Blick weicht im Mittel 59° von der Laufrichtung ab (Mensch 54°, mit dem Blick-Netz aus PR 18 waren es 78°).
+- Die Messung vergleicht Verteilungen, nicht ob eine einzelne Bewegung taktisch sinnvoll ist.
+- Mit Netz entscheidet das Netz, wann ein Bot am Ort still steht; die Rang-Regel dafür (gute Spieler stehen
+  öfter still) gilt nur noch ohne Netz, weil die Replays keinen Rang enthalten.
+
+### Wie viel hängt an jeder Entscheidung? (`python -m r6sim.impact`)
+
+Neu: Eine Seite wählt bei einer Entscheidung **immer** dieselbe Option, alles andere bleibt. Der Abstand zwischen
+bester und schlechtester Option ist die Obergrenze dessen, was Lernen dort holen kann (Diamond, 200 Runden je
+Option, Messfehler rund ±10 Punkte beim Abstand):
+
+| Entscheidung | Siegquote je Option | Abstand |
+|---|---|---|
+| Duell (Verteidiger) | annehmen 63 %, nachsetzen 40 %, Sichtlinie brechen 32 % | 31 |
+| Duell (Angreifer) | annehmen 54 %, nachsetzen 44 %, brechen 30 % | 24 |
+| Winkel halten oder swingen | halten 61 %, swingen 39 % | 23 |
+| Verteidiger-Taktik | default 56 %, retake 54 %, stack 52 %, roam_heavy 43 % | 13 |
+| Planten | warten 53 %, planten 45 %, jagen 42 % | 11 |
+| Angriffs-Timing, Routen, Rückkehr der Roamer, Retake, Defuse | alle Optionen gleich | 0 bis 4 |
+
+Das erklärt PR 18: Die neue Entscheidung "Route" und das Timing haben im Simulator **keinen messbaren Einfluss**
+auf den Sieg, dort kann kein Verfahren etwas lernen. Echtes Signal gibt es bei Duellen, beim Halten und bei der
+Verteidiger-Taktik.
+
+### Taktik-Netz neu trainiert
+
+28.800 Runden (75 Minuten, 4 Kerne) mit den Korrekturen oben. Je Rang 240 Testrunden, beide Seiten, gleiche Seeds:
+
+| Rang | Netz gegen Regeln | PR 18 (alte Messung) |
+|---|---|---|
+| Copper | +2,7 pp | +0,4 |
+| Silver | +0,8 pp | +1,7 |
+| Gold | +3,5 pp | −1,2 |
+| Diamond | +2,3 pp | +0,4 |
+| Champion | +1,5 pp | −0,4 |
+| Mittel | **+2,2 pp** | +0,2 |
+
+Ehrlich: Das ist ein kleiner Gewinn an der Grenze der Messbarkeit (Messfehler im Mittel rund ±1,5 bis 2 pp),
+aber in allen fünf Rängen im Plus. Das Netz hat gelernt, was die Einfluss-Messung zeigt (Winkel eher halten statt
+swingen, weniger roam_heavy). Das alte lineare Modell kommt im selben Test auf +3,2 pp: Das größere Netz ist
+also **nicht besser** als das kleine Modell. Der Abstand zu den Gewohnheiten (KL) liegt bei 0,025 statt 0,01.
+"Immer das Duell annehmen" brächte laut Einfluss-Messung mehr, der Deckel (höchstens 2 Logits, mal Rationalität
+des Rangs) hält die Bots aber absichtlich nahe an menschlichen Gewohnheiten.
+
+### Scorecard
+
+`python -m r6sim.bench --per-map --rounds 120` (gleiche Seeds):
+
+| | Lagerhaus | Chalet | Summe |
+|---|---|---|---|
+| PR 18 (alter Simulator) | 42 von 47 | 36 von 47 | 78 von 94 |
+| aktueller main ohne diese Arbeit (mit Zerstörung, Waffen, Stillstehen) | 33 von 47 | 40 von 47 | 73 von 94 |
+| **jetzt (main plus diese Arbeit)** | 38 von 47 | 37 von 47 | **75 von 94** |
+
+Ehrlich: 75 gegen 73 ist **kein messbarer Unterschied** (einzelne Werte schwanken bei 120 Runden um ±4,5 pp).
+Die Scorecard misst Rundenstatistik, nicht Bewegung; die neue Bewegung hat sie also nicht verschlechtert, aber
+auch nicht verbessert. Rundenlänge und erstes Gefecht passen in allen 16 Rang/Map-Kombinationen. Außerhalb:
+Plant-Versuche bei Bronze bis Gold zu häufig, die Angriffs-Siegquote in 8 von 16 Kombinationen knapp daneben.
+Nach dieser Messung kam noch das Sichtfeld (PR 25) dazu; damit sind Tests und Bewegungsmessung wiederholt
+(Abstand 0,017 mit Netz, 0,060 ohne), die Scorecard nicht.
+Das Taktik-Netz wurde vor dem Zusammenführen trainiert und gemessen; seine +2,2 pp gelten für den Simulator
+ohne die neuen Mechaniken (Zerstörung, Waffenmodell) und sind dort noch nicht nachgemessen.
+
+### Was als Nächstes am meisten bringt
+
+1. **Mehr eigene Replays.** 51 Runden reichen für Tempo und Blick, nicht für Wege und Positionen: Dafür müsste
+   man die Maps kennen (nur Chalet ist nachgebaut, davon gibt es 6 echte Runden). Jede Session auf Chalet hilft
+   am meisten. Siege behält nur die letzten Matches, also regelmäßig `python -m r6data` laufen lassen.
+2. **Wege und Positionen imitieren** (wo halten Menschen, welche Räume betreten sie wann), sobald genug
+   Chalet-Runden da sind. Das wäre der Schritt weg von den Regel-Laufwegen.
+3. **Regeln seltener unterbrechen lassen** (weniger Warten und Lauschen aus den Regeln, mehr aus dem Netz), damit
+   das gelernte Tempo voll durchschlägt.
+4. **Taktik dort lernen, wo Signal ist** (Duelle, Halten, Setup) mit feineren Merkmalen statt weiterer
+   Entscheidungen ohne Einfluss; längeres Training über Nacht.
 
 ## Messwerte (5. Dezember 2026, nach Geometrie- und Setup-Fixes)
 

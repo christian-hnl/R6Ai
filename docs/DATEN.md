@@ -42,9 +42,10 @@ Noch unrealistisch: kurze Runden (~45 s Action) und wenige Plants (9–25 %).
 schreibt nach `replays/human/` (nicht eingecheckt): pro Runde eine JSON mit Positionen, Blickrichtung und Kills
 sowie `samples.jsonl` mit „Situation → was hat der Mensch getan“ für r6brain. Ohne Namen und Konto-IDs.
 
-Stand 04.12.2026: 35 Runden, 7 Matches, 7 Maps, rund 33.000 Beispiele, davon rund 3.700 vom eigenen Spieler.
-In 28 Runden sind alle Spieler zugeordnet. Grenzen: kein Rang in den Daten, keine Schüsse, Gadgets oder Plants.
-Das Format kann sich mit jeder Siege-Season ändern.
+Stand 07.12.2026: 51 Runden, 9 Matches, rund 48.000 Beispiele (Spieler mal Sekunde). In den meisten Runden sind
+alle Spieler zugeordnet. Grenzen: kein Rang in den Daten, keine Schüsse, Gadgets oder Plants.
+Das Format kann sich mit jeder Siege-Season ändern. Siege behält nur die letzten Matches: wer mehr Daten
+sammeln will, importiert nach jeder Session neu (`python -m r6data`), die alten Runden bleiben in `replays/human`.
 
 `python -m r6data.train_tempo` lernt daraus den Bewegungsrhythmus (`r6brain/tempo_human.json`, nur
 zusammengefasste Wahrscheinlichkeiten). Auf ungesehenen Matches sagt das Modell das Tempo der nächsten Sekunde
@@ -53,11 +54,10 @@ Rhythmus für alle Ränge gleich. Noch nicht gelernt: Wege, Zielräume und Zeitp
 
 `python -m r6data.viewer` schreibt die Chalet-Runden als Replays für `tools/viewer.html`.
 
-`python -m r6data.train_motion` lernt daraus zusätzlich ein Bewegungsnetz (Tempo und Blick pro Sekunde,
-`r6brain/motion_human.json`, nur Netzgewichte und zusammengefasste Häufigkeiten). Auf ungesehenen Matches sagt
-es das Tempo besser voraus als die Markov-Kette (1,320 statt 1,353) und den Blick besser als reine Häufigkeiten.
+`python -m r6data.train_motion` lernt daraus das Bewegungsnetz (`r6brain/motion_human.json`, nur Netzgewichte und
+zusammengefasste Häufigkeiten): Tempo in m/s, Stehenbleiben, Blick und Drehung pro Sekunde. Es steuert die
+Bewegung der Bots direkt. Aus den Daten geeicht sind auch die Lauftempi des Simulators (Sprint 4,2 bis 4,7 m/s).
 Details und Messung im Simulator: `docs/LERNEN.md`.
-Neu trainiert am 06.12.2026 mit 51 Runden aus 9 Matches: Tempo 1,308 statt Markov 1,342, Blick 1,565 statt 1,625.
 
 ### Automatischer Import nach jedem Spielabend
 Siege speichert jede Runde selbst als `.rec` unter `…\Tom Clancy's Rainbow Six Siege\MatchReplay\Match-…\`

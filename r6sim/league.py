@@ -89,7 +89,7 @@ def _play_job(args):
                 continue
             r = 1.0 if res.winner == a.team else -1.0
             for (name, options, priors, x, of, idx, p, rat) in a.brain.trace:
-                samples.append((name, options, priors, x, of, idx, p, rat, r))
+                samples.append((name, options, priors, x, of, idx, p, rat, r, (seed, a.id)))
     return samples, stats
 
 
@@ -171,7 +171,10 @@ def train(minutes: float, out: str = str(FILE), resume: bool = False, procs: int
                     c[0] += a
                     c[1] += b
             rounds += n
-            st = ppo_update(net, samples, lr=lr, seed=it) if samples else {}
+            # Folge-IDs (Runde, Bot) als Zahlen: aufeinanderfolgende Entscheidungen eines Bots gehören zusammen
+            ids: dict = {}
+            samples = [(*smp_[:9], ids.setdefault(smp_[9], len(ids))) for smp_ in samples]
+            st = ppo_update(net, samples, lr=lr, seed=it, explore=explore) if samples else {}
             it += 1
             hist.append((wins / max(1, n), by_opp))
             if it % snapshot_every == 0:
