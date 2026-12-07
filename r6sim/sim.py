@@ -11,7 +11,8 @@ from r6brain.personality import Personality, sample_personality
 from r6brain.layout import CROSS_COST
 from r6sim.geometry import MapGeometry
 from r6sim.blockout import FLOOR_H
-from r6sim.weapons import (BUILDS, HS_CAL, LIMB_FACTOR, LIMB_SHARE, RESERVE_MAGS, SPRINT_OUT, SWAP_TIME, WEAPONS,
+from r6sim.aim import BODY_AIM, SHOT_CONE, TRADE_WINDOW, Aim, aim_point, hit_zone, zones
+from r6sim.weapons import (BUILDS, LIMB_FACTOR, RESERVE_MAGS, SPRINT_OUT, SWAP_TIME, WEAPONS,
                            build_for, primary_for)
 from r6sim.destruction import (BAR_BREAK_HITS, BAR_PEEK_HITS, HATCH_BREAK_HITS, Destruction, pierce_factor)
 from r6sim.weapons import PENETRATION
@@ -135,6 +136,7 @@ class Agent:
     ammo: dict = field(default_factory=dict)       # primary/secondary -> Schuss im Magazin
     reserve: int = 0                               # Ersatzmagazine der Hauptwaffe
     fire_ready: float = 0.0                        # Waffenwechsel läuft bis
+    next_shot: float = -1e9                        # frühester Zeitpunkt des nächsten Schusses (Feuerrate)
     reload_until: float | None = None
     shots_total: int = 0
     # Am Boden (DBNO): einmal pro Runde, verblutet ohne Hilfe
@@ -1291,9 +1293,13 @@ class Round:
                                     self.t < a.blinded_until, e.room in self.smoke):
                                 # Peeker's Advantage: wer in den Winkel schwingt, ist einen Moment früher dran
                                 peek = PEEK_ADV if e.moving and not a.moving else 0.0
-                                a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected) + peek
+                                # bemerkt wird irgendwann in diesem Tick, nicht genau an seinem Anfang: sonst
+                                # sähen sich zwei Gegner immer exakt gleichzeitig
+                                seen_at = self.t + self.rng.uniform(0.0, DT)
+                                a.contacts[e.id] = {"react": seen_at + a.brain.human.reaction_time(expected) + peek
                                                     + self._ads(a) + (CAM_AWAY if a.observing else 0.0),
-                                                    "shots": 0, "expected": expected, "seen": self.t}
+                                                    "shots": 0, "expected": expected, "seen": self.t,
+                                                    "flick": math.radians(self._off_axis(a, e.x, e.y))}
                 else:
                     a.contacts.pop(e.id, None)
             for cid in list(a.contacts):
@@ -2127,81 +2133,123 @@ class Round:
             a.has_defuser, self.defuser_room = True, None
 
     def _combat(self, alive, actions):
-        dmg: list[tuple] = []     # (Schütze, Ziel, hs|hit, Waffe, Entfernung, Faktor)
+        """Gefechte auf einer feinen Zeitachse: Jeder Schuss hat seinen eigenen Zeitpunkt (Reaktionszeit
+        und Feuerrate auf die Millisekunde, nicht auf den Tick gerundet) und seinen eigenen Einschlagpunkt
+        aus dem Zielmodell (r6sim/aim.py: Fadenkreuz, Rückstoß, Trefferzonen). Wer zuerst trifft, gewinnt
+        das Duell; ein Trade gelingt nur, wenn die eigene Kugel schon unterwegs war (TRADE_WINDOW)."""
+        end = self.t + DT
+        items: list[tuple] = []     # (Zeit, lfd. Nr., Art, ...)
         for a in alive:
             if not a.alive or a.down:
                 continue
-            tid = actions[a.id].engage
+            act = actions[a.id]
+            tid = act.engage
             c = a.contacts.get(tid) if tid is not None else None
-            if not c or self.t < c["react"] or self.t < a.fire_ready or a.reload_until is not None \
-                    or a.reviving is not None:
+            if not c or a.reload_until is not None or a.reviving is not None:
+                continue
+            first = max(c["react"], a.fire_ready, self.t)
+            if first >= end:
                 continue
             gun = a.gun()
             if a.ammo[a.hand] <= 0:
                 self._reload(a)       # leer geschossen: lädt von selbst nach (oder die KI wechselt zur Pistole)
                 continue
-            e = self.agents[tid]
-            rate = gun.rpm / 60.0 * DT
-            n = min(int(rate) + (1 if self.rng.random() < rate % 1 else 0), a.ammo[a.hand])
-            a.ammo[a.hand] -= n
-            a.shots_total += n
-            dist = math.dist((a.x, a.y), (e.x, e.y))
-            for _ in range(n):
-                res = a.brain.human.shot(a.moving, a.room == e.room,
-                                         a.holding and c["expected"], c["shots"] * gun.recoil, self._cover_h(e),
-                                         a.stance, e.stance, e.lean, self.t < a.blinded_until,
-                                         a.moving and a._speed == "sprint")
-                c["shots"] += 1
-                if res == "hs" and self.rng.random() >= HS_CAL:
-                    res = "hit"
-                if gun.pellets > 1:
-                    # Schrot streut: aus der Nähe trifft fast immer etwas, ein sofortiger Kopftreffer
-                    # ist es nur ganz nah
-                    if res == "miss" and self.rng.random() < max(0.0, 0.5 - dist / 20.0):
-                        res = "hit"
-                    elif res == "hs" and dist > 5.0:
-                        res = "hit"
-                if res != "miss":
-                    dmg.append((a, e, res, gun, dist, 1.0))
-            # Schüsse sind laut
-            self._noise(a, a.room, 2, skip_contacts=True)
+            gap = 60.0 / gun.rpm
+            t0 = max(first, a.next_shot)      # Feuerrate gilt auch über die Tickgrenze hinweg
+            k = 0
+            while t0 + k * gap < end and k < a.ammo[a.hand]:
+                items.append((t0 + k * gap, len(items), "shot", a, self.agents[tid], c, gun, act))
+                k += 1
+            a.next_shot = t0 + k * gap
+        dmg: list[tuple] = []
         self._wallbangs(alive, actions, dmg)
         for a, e, res, gun, dist, factor in dmg:
-            if not e.alive and getattr(e, "_died_at", -1) != self.t:
+            items.append((self.t + DT / 2, len(items), "wallbang", a, e, res, gun, dist, factor))
+        items.sort(key=lambda x: (x[0], x[1]))
+        gone: dict[int, float] = {}     # in diesem Tick ausgeschaltet (tot oder am Boden): wann
+        fired = {}
+        for it in items:
+            ts, a, e = it[0], it[3], it[4]
+            if a.id in gone and ts > gone[a.id] + TRADE_WINDOW:
+                continue              # der Schütze war da schon ausgeschaltet: dieser Schuss fällt nie
+            if it[2] == "wallbang":
+                if e.alive and e.id not in gone:
+                    self._hit(a, e, it[5], it[6], it[7], it[8], False, ts, gone)
                 continue
-            if e.alive and e.downed_at == self.t:
-                continue              # eben erst zu Boden gegangen: die restliche Salve geht drüber
-            if e.alive:
-                if res == "hs":
-                    hit = e.hp + DOWN_OVERKILL
-                else:
-                    hit = gun.damage * gun.falloff(dist) * factor
-                    if gun.pellets == 1 and self.rng.random() < LIMB_SHARE:
-                        hit *= LIMB_FACTOR
-                e.hp -= int(round(hit))
-                e.damaged_by = a.id
-                if a.id not in e.contacts and not e.down:
-                    if self.G.los((e.x, e.y), e.room, e.floor, (a.x, a.y), a.room, a.floor,
-                                  self._open(), self._bars(), self.D,
-                                  EYE.get(e.stance, 1.6), EYE.get(a.stance, 1.6)):
-                        # getroffen: zum Schützen drehen (Trefferanzeige); von hinten kostet das Zeit
-                        turn = math.radians(self._off_axis(e, a.x, a.y)) / TURN_FLICK
-                        e.yaw = math.atan2(a.y - e.y, a.x - e.x)
-                        e.contacts[a.id] = {"react": self.t + e.brain.human.reaction_time() + 0.1 + turn,
-                                            "shots": 0, "expected": False, "seen": self.t}
-                    else:
-                        # getroffen ohne Sicht (Wallbang): nur Richtung/Raum, wie die Trefferanzeige
-                        e.heard.append(EnemyInfo(a.id, a.room, self.t, "hit"))
-                if e.hp <= 0:
-                    # tödlicher Körpertreffer: beim ersten Mal geht man nur zu Boden (kein Kopfschuss,
-                    # kein massiver Überschaden, eigener Schütze egal)
-                    if res != "hs" and not e.down and not e.was_down and e.hp > -DOWN_OVERKILL \
-                            and len(self.standing(e.team)) > 1:
-                        self._down(a, e)
-                    else:
-                        self._kill(a, e, res == "hs")
-                        if factor < 1.0 and self.events and self.events[-1]["type"] == "kill":
-                            self.events[-1]["through"] = True      # durch Wand, Boden oder Barrikade
+            c, gun, act = it[5], it[6], it[7]
+            a.ammo[a.hand] -= 1
+            a.shots_total += 1
+            c["shots"] += 1
+            fired[a.id] = a
+            if not e.alive or e.id in gone:
+                continue              # Ziel liegt schon: der Rest der Salve geht drüber
+            dist = math.dist((a.x, a.y), (e.x, e.y))
+            p = a.brain.p
+            pre = bool(a.holding and c["expected"])
+            aim = c.get("aim")
+            if aim is None:
+                aim = c["aim"] = Aim(self.rng, p.accuracy, p.crosshair, pre, c.get("flick", 0.0))
+            zs = zones(e.stance, self._cover_h(e), e.lean)
+            bias = {"head": 0.9, "body": BODY_AIM}.get(act.aim)
+            if bias is None:
+                bias = max(BODY_AIM, min(0.9, 1.3 * (p.crosshair - 0.25)))      # Gewohnheit nach Rang
+            if pre:
+                bias = min(0.95, bias + 0.1)      # vorgezielt steht das Fadenkreuz schon auf Kopfhöhe
+            ax, az = aim_point(zs, bias)
+            dx, dz = aim.fire(self.rng, ts, dist, p.accuracy, gun.recoil, 1.0, e.moving)
+            m = 1.0
+            if a.moving:
+                m *= p.move_penalty ** -0.55
+                if a._speed == "sprint":
+                    m *= 2.2
+            if self.t < a.blinded_until:
+                m *= 5.0
+            m *= {"crouch": 0.95, "prone": 0.9}.get(a.stance, 1.0)
+            pad = SHOT_CONE * dist * 0.5 if gun.pellets > 1 else 0.0     # Schrot: die Garbe trifft breiter
+            zone = hit_zone(zs, ax + dx * m, az + dz * m, pad)
+            if zone is None:
+                continue
+            if zone == "head" and gun.pellets > 1 and dist > 5.0:
+                zone = "torso"        # ein paar Schrotkugeln am Kopf töten auf Distanz nicht sofort
+            self._hit(a, e, "hs" if zone == "head" else "hit", gun, dist, 1.0, zone == "legs", ts, gone)
+        for a in fired.values():
+            # Schüsse sind laut
+            self._noise(a, a.room, 2, skip_contacts=True)
+
+    def _hit(self, a: Agent, e: Agent, res: str, gun, dist: float, factor: float, limb: bool, ts: float,
+             gone: dict):
+        """Ein Treffer: Schaden nach Zone, Entfernung und durchschlagenen Flächen; am Boden oder tot."""
+        if res == "hs":
+            hit = e.hp + DOWN_OVERKILL
+        else:
+            hit = gun.damage * gun.falloff(dist) * factor
+            if limb and gun.pellets == 1:
+                hit *= LIMB_FACTOR
+        e.hp -= int(round(hit))
+        e.damaged_by = a.id
+        if a.id not in e.contacts and not e.down:
+            if self.G.los((e.x, e.y), e.room, e.floor, (a.x, a.y), a.room, a.floor,
+                          self._open(), self._bars(), self.D,
+                          EYE.get(e.stance, 1.6), EYE.get(a.stance, 1.6)):
+                # getroffen: zum Schützen drehen (Trefferanzeige); von hinten kostet das Zeit
+                turn = math.radians(self._off_axis(e, a.x, a.y)) / TURN_FLICK
+                e.yaw = math.atan2(a.y - e.y, a.x - e.x)
+                e.contacts[a.id] = {"react": ts + e.brain.human.reaction_time() + 0.1 + turn,
+                                    "shots": 0, "expected": False, "seen": self.t, "flick": turn * TURN_FLICK}
+            else:
+                # getroffen ohne Sicht (Wallbang): nur Richtung/Raum, wie die Trefferanzeige
+                e.heard.append(EnemyInfo(a.id, a.room, self.t, "hit"))
+        if e.hp <= 0:
+            gone[e.id] = ts
+            # tödlicher Körpertreffer: beim ersten Mal geht man nur zu Boden (kein Kopfschuss,
+            # kein massiver Überschaden, eigener Schütze egal)
+            if res != "hs" and not e.down and not e.was_down and e.hp > -DOWN_OVERKILL \
+                    and len(self.standing(e.team)) > 1:
+                self._down(a, e)
+            else:
+                self._kill(a, e, res == "hs")
+                if factor < 1.0 and self.events and self.events[-1]["type"] == "kill":
+                    self.events[-1]["through"] = True      # durch Wand, Boden oder Barrikade
 
     def _wallbangs(self, alive, actions, dmg):
         """Ohne Sicht durch weiche Flächen schießen (Action.wallbang): die KI nennt, wo sie den Gegner

@@ -31,7 +31,9 @@ class HumanModel:
     def shot(self, moving: bool, close: bool, holding_angle: bool, shots_fired: int,
              target_cover: str | None = None, stance: str = "stand", target_stance: str = "stand",
              target_lean: int = 0, blinded: bool = False, sprinting: bool = False) -> str:
-        """Ergebnis eines Schusses: 'hs' | 'hit' | 'miss'.
+        """Einfaches Trefferwürfeln für Engines ohne eigenes Zielmodell. Der Simulator r6sim nutzt es
+        nicht mehr: dort bestimmt r6sim/aim.py den Einschlagpunkt (Fadenkreuz, Rückstoß, Trefferzonen).
+        Ergebnis eines Schusses: 'hs' | 'hit' | 'miss'.
         target_cover: 'low' (nur Oberkörper sichtbar) | 'high' (nur Kopf/Schulter beim Peeken)."""
         acc, hs = self.p.accuracy, self.p.headshot
         if blinded:
