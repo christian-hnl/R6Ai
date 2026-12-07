@@ -140,28 +140,46 @@ def test_stun_trap_blinds_and_known_traps_are_almost_always_cleared():
     assert cleared >= 15
 
 
-def test_brain_avoids_denied_walls_and_throws_emp():
+def _hard_wall_setup(slot, seed=5):
     from r6brain import make_brain, rank_profile
-    from r6brain.interface import AgentView, Observation
-    b = make_brain(CH, "attack", 3, rank_profile("champion"), 5, 1, None, None, False)
+    b = make_brain(CH, "attack", slot, rank_profile("champion"), seed, 1, None, None, False)
     site = CH.sites[0]["rooms"]
     b.setup(intel=[], site_rooms=site)
-    wall = next(l for s in site for l in CH.adj[s] if l.kind == "soft_wall" and CH.other(l, s) not in site)
-    sr = wall.a if wall.a in site else wall.b
-    outer = CH.other(wall, sr)
-    b.breach_plan = [(outer, sr, wall.key)]
-    b.lone = False
+    b.lone, b.strat, b.hw_play = False, "default", True
+    b.executed = True
+    b.go_time = 0.0
+    return b, site
 
-    def obs(denied):
-        return Observation(t=60.0, time_left=120.0, team="attack", slot=3, me=AgentView(5, outer, 100),
-                           teammates=[], visible_enemies=[], heard=[], callouts=[], damaged_by=None,
-                           destroyed=set(), reinforced={wall.key}, site_rooms=site,
-                           gadgets={"emp": 2, "hard_breach": 1}, denied=denied)
+
+def _obs(b, site, room, slot, reinforced, denied, gadgets, mates):
+    from r6brain.interface import AgentView, Observation
+    return Observation(t=60.0, time_left=120.0, team="attack", slot=slot, me=AgentView(5 + slot, room, 100, slot=slot),
+                       teammates=[AgentView(5 + s, r, 100, slot=s) for s, r in mates], visible_enemies=[], heard=[],
+                       callouts=[], damaged_by=None, destroyed=set(), reinforced=reinforced, site_rooms=site,
+                       gadgets=gadgets, denied=denied)
+
+
+def test_hard_breach_is_team_play_breacher_waits_emp_player_clears_the_wall():
+    b2, site = _hard_wall_setup(2)
+    walls = {l.key for s in site for l in CH.adj[s] if l.kind == "soft_wall" and CH.other(l, s) not in site}
+    o = _obs(b2, site, "x", 2, walls, set(), {"hard_breach": 2}, [])
+    outer, sr, key = b2._hard_wall(o)
+    assert key in walls and sr in site
+    # an der Wand, nichts im Weg: genau diese Wand öffnen (nicht die Tür daneben)
+    act = b2.act(_obs(b2, site, outer, 2, walls, set(), {"hard_breach": 2}, [(3, outer)]))
+    assert act.via == key and act.path == [outer, sr]
+    # Abwehr bekannt und ein EMP-Spieler lebt: an der Wand warten
+    act = b2.act(_obs(b2, site, outer, 2, walls, {key}, {"hard_breach": 2}, [(3, outer)]))
+    assert act.hold and "EMP" in act.note and act.via is None
+    # der EMP-Spieler daneben wirft das EMP in den Site-Raum hinter der Wand
+    b3, _ = _hard_wall_setup(3)
     thrown = 0
-    for i in range(20):
-        b.next_gadget_t = 0.0
-        act = b.act(obs({wall.key}))
-        thrown += bool(act.gadget and act.gadget["type"] == "emp" and act.gadget["room"] == sr)
-        assert act.note != "sprengt Site-Wand auf"
-        b.breach_plan = [(outer, sr, wall.key)]
-    assert thrown >= 12
+    for _ in range(10):
+        b3.next_gadget_t = 0.0
+        act = b3.act(_obs(b3, site, outer, 3, walls, {key}, {"emp": 2}, [(2, outer)]))
+        thrown += bool(act.gadget and act.gadget == {"type": "emp", "room": sr})
+    assert thrown >= 7
+    # ohne EMP-Spieler gibt der Breacher diese Wand auf und nimmt die nächste oder einen anderen Weg
+    b2b, _ = _hard_wall_setup(2, seed=6)
+    act = b2b.act(_obs(b2b, site, outer, 2, walls, {key}, {"hard_breach": 2}, []))
+    assert key in b2b.hw_given_up and act.via != key
