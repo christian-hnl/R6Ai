@@ -21,6 +21,12 @@ ROUND_TIME = 180.0
 PREP_TIME = 45.0           # Vorbereitungsphase [B]
 REINFORCE_TIME = 5.0       # eine Wand oder Luke verstärken [P]
 PREP_WORK = {"reinforce": REINFORCE_TIME, "hole": 3.0, "peek": 1.5, "wire": 2.0, "shield": 2.0, "bar": 2.5}  # [S]
+DEVICE_TIME = 2.0          # Gerät in der Vorbereitung anbringen [S]
+EMP_TIME = 15.0            # so lange legt ein EMP Elektronik lahm [P]
+SHOCK_DMG = 10             # Strom auf der Wand: Schaden beim Ansetzen der Ladung [S]
+TRAP_DMG = 50              # Sprengfalle am Durchgang [S]
+STUN_TIME, STUN_SLOW = 2.5, 1.2   # Betäubungsfalle: so lange benommen, so lange aufgehalten [S]
+DEVICE_DEFEND = {0: ("jammer", 2), 1: ("shock", 2), 2: ("trap", 2), 3: ("stun_trap", 2)}   # Platz im Team -> Gerät [S]
 PREP_BAR_FROM = -32.0      # Barrikaden kommen spät, wenn die Roamer draußen sind (Sekunden vor Aktionsstart) [S]
 PLANT_TIME = 7.0
 DEFUSE_TIME = 7.0
@@ -107,6 +113,7 @@ class Agent:
     shield_room: str | None = None
     wp: list = field(default_factory=list)          # Wegpunkte zum nächsten Raum (Tür, Treppe ...)
     wp_room: str | None = None
+    wp_via: tuple | None = None     # über welche Verbindung die Wegpunkte führen
     hold_spot: tuple | None = None
     relocating: bool = False           # läuft gerade zu seinem Platz/zur Deckung (schaut dabei, wohin er läuft)
     hold_home: tuple | None = None     # Platz, um den herum sich der Bot am Ort bewegt
@@ -206,6 +213,8 @@ class Round:
         self.shot_hits: dict = {}       # weiche Wand -> Treffer mit der Schrotflinte
         self.drones: list[Drone] = []
         self.cams: list[dict] = []      # feste Kameras der Verteidiger
+        self.devices: list[dict] = []   # Geräte der Verteidiger: Störsender, Strom, Fallen
+        self.dev_known: set = set()     # Geräte, die die Angreifer kennen (Drohne, gescheiterter Durchbruch)
         self.planted = False
         self.plant_room: str | None = None
         self.plant_t = 0.0
@@ -257,9 +266,15 @@ class Round:
             if slot in (0, 3):
                 g["breach"] = 2
             if slot == 2:
-                g["hard_breach"] = 1
+                g["hard_breach"] = 2
+            if slot == 3:
+                g["emp"] = 2
             return g
-        return {pers.fav_defend: 1 if pers.fav_defend == "shield" else 2}
+        g = {pers.fav_defend: 1 if pers.fav_defend == "shield" else 2}
+        if slot in DEVICE_DEFEND:
+            typ, n = DEVICE_DEFEND[slot]
+            g[typ] = n
+        return g
 
     @staticmethod
     def _weapon(team: str, slot: int, pers: Personality) -> str:
@@ -340,7 +355,7 @@ class Round:
         planned = []
         self._prep_holes: list = []
         for d in defs:
-            act = d.brain.setup(site_rooms=site)
+            act = d.brain.setup(site_rooms=site, gadgets=dict(d.gadgets))
             self._place(d, site[d.slot % len(site)])
             d.prep_goal = act.move_to
             d.busy_until = -PREP_TIME
@@ -354,6 +369,7 @@ class Round:
                 if d.gadgets.get("impact"):
                     d.gadgets["impact"] -= 1
             d.tasks += [("peek", tuple(k)) for k in act.peek]
+            d.tasks += [("dev:" + v["type"], tuple(v["link"])) for v in act.devices if d.gadgets.get(v["type"])]
             g = act.gadget or {}
             if g.get("type") == "wire" and d.gadgets.get("wire"):
                 d.tasks += [("wire", tuple(k)) for k in g.get("links", [])[: d.gadgets["wire"]]]
@@ -415,6 +431,7 @@ class Round:
                 "holes": [list(k) for k in self._prep_holes],
                 "shields": {d.id: d.shield_room for d in defs if d.shield_room},
                 "undone": sum(d.left_undone for d in defs) + len(self._bar_pool),
+                "devices": [dev["id"] for dev in self.devices],
                 "drones_lost": sum(not dr.alive for dr in self.drones)}
         # Info der Angreifer: genau das, was ihre Drohnen gesehen und gemeldet haben
         seen: dict = {}
@@ -437,11 +454,18 @@ class Round:
         self.events.append(prep)
         self.events.sort(key=lambda e: (e["type"] not in ("setup", "prep"), e["type"] == "hole"))
 
-    def _prep_room(self, d: Agent, key) -> str | None:
-        """Von welchem Raum aus man an dieser Wand/Tür arbeitet: der nähere der beiden, nie von draußen."""
+    def _prep_room(self, d: Agent, key, inner: bool = False) -> str | None:
+        """Von welchem Raum aus man an dieser Wand/Tür arbeitet: der nähere der beiden, nie von draußen.
+        inner: Geräte kommen auf die Seite der Verteidiger (Site-Raum, sonst der sitenähere)."""
         rooms = [r for r in key[:2] if not self.L.rooms[r].outside]
         if not rooms:
             return None
+        if inner:
+            site = [r for r in rooms if r in self.site["rooms"]]
+            if site:
+                return site[0]
+            hops = self.L.hops(self.site["rooms"][0], 12)
+            return min(rooms, key=lambda r: hops.get(r, 99))
         if d.room in rooms:
             return d.room
         hops = self.L.hops(d.room, 12)
@@ -462,8 +486,8 @@ class Round:
             return
         while d.tasks:
             kind, key = d.tasks[0][0], d.tasks[0][1]
-            dur = d.tasks[0][2] if len(d.tasks[0]) > 2 else PREP_WORK[kind]
-            room = key if kind == "shield" else self._prep_room(d, key)
+            dur = d.tasks[0][2] if len(d.tasks[0]) > 2 else PREP_WORK.get(kind, DEVICE_TIME)
+            room = key if kind == "shield" else self._prep_room(d, key, kind.startswith("dev:"))
             stale = (room is None or (kind == "reinforce" and (len(self.reinforced) >= 10 or key in self.destroyed))
                      or (kind in ("hole", "peek") and (key in self.reinforced or key in self.destroyed)))
             if stale:
@@ -526,6 +550,17 @@ class Round:
         elif kind == "shield" and d.gadgets.get("shield"):
             d.shield_room = key
             d.gadgets["shield"] -= 1
+        elif kind.startswith("dev:"):
+            typ = kind[4:]
+            if d.gadgets.get(typ):
+                d.gadgets[typ] -= 1
+                other = key[1] if key[0] == d.room else key[0]
+                x, y = self.G.waypoints(d.room, other)[0]
+                dev = {"id": len(self.devices), "type": typ, "owner": d.id, "room": d.room, "link": key,
+                       "x": round(x, 2), "y": round(y, 2), "floor": d.floor, "alive": True, "off_until": -1e9}
+                self.devices.append(dev)
+                self.events.append({"t": round(self.t, 2), "type": "device", "kind": typ, **{k: dev[k] for k in
+                                    ("id", "room", "x", "y", "floor")}, "by": d.id, "link": list(key)})
         elif kind == "bar":
             seg = self.G.barricade_seg(key)
             if seg is not None:
@@ -540,7 +575,7 @@ class Round:
 
     def view(self, ag: Agent) -> AgentView:
         return AgentView(ag.id, ag.room, ag.hp, ag.alive, ag.moving, ag.has_defuser, (ag.x, ag.y),
-                         ag.down, ag.max_hp)
+                         ag.down, ag.max_hp, ag.slot)
 
     def standing(self, team: str):
         return [a for a in self.agents if a.team == team and a.alive and not a.down]
@@ -995,6 +1030,10 @@ class Round:
                         for m in self.mates(d.owner):
                             if m.alive:
                                 m.inbox.append(info)
+                for dev in self.devices:
+                    if dev["alive"] and dev["room"] == d.room and dev["id"] not in self.dev_known \
+                            and self.rng.random() < p_see:
+                        self.dev_known.add(dev["id"])       # Drohne sieht das Gerät: das Team weiß Bescheid
                 if d.room in self.site["rooms"]:
                     self.site_found = True
             # Abschießen: Verteidiger im Raum bemerken die Drohne (gute schneller) und zerstören sie
@@ -1009,6 +1048,84 @@ class Round:
                         if o.room in self.L.hops(g.room, 1):
                             o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard"))
                     break
+
+    # ---------------------------------------------------------------- Geräte
+    def _device_at(self, key, types) -> dict | None:
+        """Aktives Gerät (nicht zerstört, nicht per EMP lahmgelegt) an dieser Wand/Tür."""
+        for dev in self.devices:
+            if dev["alive"] and dev["link"] == key and dev["type"] in types and self.t >= dev["off_until"]:
+                return dev
+        return None
+
+    def _denied(self) -> set:
+        """Wände, an denen ein harter Durchbruch gerade scheitert, soweit die Angreifer es wissen."""
+        return {dev["link"] for dev in self.devices if dev["id"] in self.dev_known and dev["alive"]
+                and dev["type"] in ("jammer", "shock") and self.t >= dev["off_until"]}
+
+    def _device_kill(self, dev: dict, by: Agent | None, how: str):
+        dev["alive"] = False
+        self.events.append({"t": round(self.t, 2), "type": "device_destroyed", "id": dev["id"],
+                            "kind": dev["type"], "by": by.id if by else None, "how": how, "room": dev["room"]})
+
+    def _emp(self, a: Agent, room: str):
+        """EMP: legt alle Geräte im Raum und an seinen Wänden für eine Weile lahm (zerstört sie nicht)."""
+        for dev in self.devices:
+            if dev["alive"] and (dev["room"] == room or room in dev["link"][:2]):
+                dev["off_until"] = self.t + EMP_TIME
+        self._noise(a, room, 1)
+
+    def _devices_step(self):
+        """Angreifer, die im Raum eines Geräts stehen und es bemerken, schießen es ab (hörbar)."""
+        live = [d for d in self.devices if d["alive"]]
+        if not live or self.t < 0:
+            return
+        for dev in live:
+            for g in self.agents:
+                if g.team != "attack" or not g.alive or g.down or g.room != dev["room"] or g.contacts \
+                        or self.t < g.busy_until or self.t < g.blinded_until or g.reload_until is not None \
+                        or g.ammo[g.hand] <= 0:
+                    continue
+                p = (0.6 if dev["id"] in self.dev_known else 0.2) * g.brain.p.spot * DT
+                if self.rng.random() < p:
+                    g.ammo[g.hand] -= 1
+                    self._device_kill(dev, g, "shot")
+                    self._noise(g, g.room, 2)
+                    break
+
+    def _trap(self, a: Agent, link) -> bool:
+        """Falle am Durchgang: wer sie bemerkt, schießt sie weg (kostet einen Moment und ist zu hören),
+        sonst löst sie aus. True = der Agent ist dadurch aufgehalten."""
+        dev = self._device_at(link.key, ("trap", "stun_trap"))
+        if dev is None or a.team != "attack" or a.down:
+            return False
+        owner = self.agents[dev["owner"]]
+        notice = 0.92 if dev["id"] in self.dev_known else 0.1 + 0.75 * a.brain.p.spot
+        if getattr(a, "_speed", "walk") in ("sprint", "run"):
+            notice *= 0.6           # wer rennt, übersieht sie eher
+        if self.rng.random() < notice:
+            self._device_kill(dev, a, "shot")
+            a.busy_until = self.t + 0.6
+            self._noise(a, a.room, 2)
+            return True
+        dev["alive"] = False
+        self.events.append({"t": round(self.t, 2), "type": "trap", "id": dev["id"], "kind": dev["type"],
+                            "victim": a.id, "room": a.room, "by": owner.id})
+        self._noise(a, a.room, 3)
+        if owner.alive:
+            owner.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))    # der Besitzer merkt, dass sie ausgelöst hat
+        if dev["type"] == "trap":
+            a.hp -= TRAP_DMG
+            a.damaged_by = owner.id
+            if a.hp <= 0:
+                if not a.was_down and len(self.standing(a.team)) > 1:
+                    self._down(owner, a)
+                else:
+                    self._kill(owner, a, False, "trap")
+            a.busy_until = self.t + 0.5
+        else:
+            a.blinded_until = max(a.blinded_until, self.t + STUN_TIME)
+            a.busy_until = self.t + STUN_SLOW
+        return True
 
     # ---------------------------------------------------------------- Kameras
     def _cams_step(self):
@@ -1118,6 +1235,7 @@ class Round:
         self._effects()
         self._drones_step()
         self._cams_step()
+        self._devices_step()
         self._bleed()
         perc = {}
         pos0 = {a.id: (a.x, a.y) for a in alive}
@@ -1186,6 +1304,7 @@ class Round:
         actions: dict[int, Action] = {}
         tl = ROUND_TIME - self.t if not self.planted else FUSE_TIME - (self.t - self.plant_t)
         bar_all = set(self.barricades)
+        denied = self._denied()
         for a in alive:
             obs = Observation(
                 t=self.t, time_left=tl, team=a.team, slot=a.slot, me=self.view(a),
@@ -1210,7 +1329,8 @@ class Round:
                 cameras=sum(c["alive"] for c in self.cams) if a.team == "defend" else 0,
                 opened=self._opened(),
                 barricades=bar_all if a.team == "defend" else {k for k in bar_all if a.room in k[:2]},
-                my_drones=[d.room for d in self.drones if d.alive and d.owner is a])
+                my_drones=[d.room for d in self.drones if d.alive and d.owner is a],
+                denied=denied if a.team == "attack" else set())
             if self.record and (a.contacts or a.heard):
                 perc[a.id] = {"seen": list(a.contacts), "heard": sorted({i.id for i in a.heard})}
             a.heard, a.inbox, a.damaged_by = [], [], None
@@ -1277,12 +1397,14 @@ class Round:
         typ, room = g.get("type"), g.get("room")
         if not a.gadgets.get(typ) or not room:
             return
-        if typ in ("flash", "frag") and room != a.room and room not in self.L.neighbors(a.room):
+        if typ in ("flash", "frag", "emp") and room != a.room and room not in self.L.neighbors(a.room):
             return
         a.gadgets[typ] -= 1
         a.gadget_hand = typ
         if typ == "smoke":
             self.smoke[room] = self.t + SMOKE_TIME
+        elif typ == "emp":
+            self._emp(a, room)
         elif typ == "drone":
             route = self._drone_route(a.room, room) or [a.room]
             self.drones.append(Drone(len(self.drones), a, a.room, a.x, a.y, a.floor, route[1:]))
@@ -1490,8 +1612,13 @@ class Round:
             return
         nxt = act.path[i + 1]
         link = self.L.link(a.room, nxt)
+        via = self.L.links.get(tuple(act.via)) if act.via else None
+        if via is not None and {via.a, via.b} == {a.room, nxt}:
+            link = via          # die KI will genau hier durch (z. B. die Wand neben der Tür aufsprengen)
         if link is None:
             return
+        if a.wp_room == nxt and a.wp_via != link.key and a.wp_switch == 2:
+            a.wp_room = None    # andere Verbindung in denselben Raum gewählt: Weg neu ansetzen
         if a.wp_room == nxt and a.stair and a.wp_switch == 3 and len(a.wp) in (2, 3) and not self._on_stair(a):
             a.wp_room = None    # zwischendurch von der Treppe weggegangen: Weg neu ansetzen, nicht quer zurück auf die Stufen
             a.stair = None
@@ -1501,6 +1628,10 @@ class Round:
                 hp = self.D.pass_point(link.key)
                 if hp:
                     pts = [hp]      # genau durch das Loch, nicht durch die Wandmitte
+            elif link.kind == "soft_wall" and link.key in self.D.walls:
+                x0, y0, x1, y1, _ = self.D.walls[link.key]
+                pts = [((x0 + x1) / 2, (y0 + y1) / 2)]      # an die Wand selbst, nicht zur Tür daneben
+            a.wp_via = link.key
             if len(pts) == 2:
                 # Treppe: Raumwechsel auf halber Höhe, dann weiter bis zum Treppenende
                 mid = ((pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2)
@@ -1540,6 +1671,8 @@ class Round:
                 self._bar_break(link.key, a.id, "melee")
                 a.busy_until = self.t + 1.2
                 self._noise(a, a.room, 2)
+                return
+            if self._trap(a, link):
                 return
             nf = self.L.rooms[nxt].floor
             # einen Schritt in den neuen Raum hinein, nicht auf der Wandlinie stehen bleiben
@@ -1803,6 +1936,19 @@ class Round:
                                     "room": nxt, "target": list(link.key)})
             else:
                 a.busy_until = self.t + 3.0
+        elif a.gadgets.get("hard_breach") and self._device_at(link.key, ("jammer", "shock")):
+            # Abwehr hinter der Wand: am Störsender zündet die Ladung nicht (man nimmt sie wieder mit),
+            # der Strom zerstört sie und beißt. Das Team weiß danach, dass diese Wand so nicht aufgeht.
+            dev = self._device_at(link.key, ("jammer", "shock"))
+            self.dev_known.add(dev["id"])
+            a.gadget_hand = "hard_breach"
+            a.busy_until = self.t + 2.0
+            self._noise(a, a.room, 1)
+            if dev["type"] == "shock":
+                a.gadgets["hard_breach"] -= 1
+                a.hp = max(1, a.hp - SHOCK_DMG)
+            self.events.append({"t": self.t, "type": "breach_denied", "by": a.id, "wall": list(link.key),
+                                "how": dev["type"], "device": dev["id"]})
         elif a.gadgets.get("hard_breach"):
             a.gadgets["hard_breach"] -= 1
             a.gadget_hand = "hard_breach"

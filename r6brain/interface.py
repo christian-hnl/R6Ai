@@ -19,6 +19,7 @@ class AgentView:
     pos: tuple | None = None         # (x, y) in Metern, falls die Engine sie liefert (eigene/Mitspieler)
     downed: bool = False             # am Boden (kampfunfähig, verblutet, kann wiederbelebt werden)
     max_hp: int = 100                # je nach Körperbau
+    slot: int = -1                   # Platz im Team (0..4): daran hängt die Rolle (z. B. 2 = harter Durchbruch, 3 = EMP)
 
 
 @dataclass
@@ -68,12 +69,16 @@ class Observation:
     barricades: set = field(default_factory=set)   # Türen/Fenster mit Barrikade (Link-Keys): Verteidiger alle eigenen,
                                                    # Angreifer nur die am eigenen Raum
     my_drones: list = field(default_factory=list)  # Räume, in denen eigene Drohnen gerade stehen/fahren
+    denied: set = field(default_factory=set)       # Angreifer: verstärkte Wände (Link-Keys), an denen ein harter Durchbruch
+                                                   # gerade scheitert (Störsender oder Strom, vom Team bemerkt)
 
 
 @dataclass
 class Action:
     move_to: str | None = None       # Zielraum (Engine läuft dorthin)
     path: list[str] | None = None    # optional: konkrete Route (Räume)
+    via: tuple | None = None         # optional: genau diese Verbindung (Link-Key) in den nächsten Raum nehmen, z. B.
+                                     # die Wand, die man aufsprengen will, statt der Tür daneben
     speed: str = "walk"              # sprint | run | walk | careful | sneak
     speed_ms: float | None = None    # stufenloses Tempo in m/s (aus dem Bewegungsnetz); None = Tempo der Stufe
     stance: str = "stand"            # stand | crouch | prone
@@ -94,6 +99,8 @@ class Action:
     spawn: str | None = None
     destroy: list[tuple] = field(default_factory=list)   # nur setup(): Wände, die Verteidiger aufschießen (Rotationslöcher)
     peek: list[tuple] = field(default_factory=list)      # nur setup(): kleine Schusslöcher (Sicht, kein Durchgang)
+    devices: list = field(default_factory=list)          # nur setup(): Geräte der Verteidiger, [{"type": "jammer" |
+                                                         # "shock" | "trap" | "stun_trap", "link": [a, b]}]
     watch: str | None = None         # beim Halten: Nachbarraum, auf dessen Durchgang vorgezielt wird
     at_spawn: bool = False           # Angreifer drohnt noch am Spawn (abseits, von drinnen nicht zu sehen)
     face: str | None = None          # dorthin schauen, auch im Laufen: Nachbarraum (dessen Durchgang) oder der eigene
