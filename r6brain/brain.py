@@ -92,6 +92,7 @@ class Brain:
         self.speed_pick = (None, -1.0)   # gewähltes Lauftempo bleibt ein paar Sekunden gleich
         self.sprint_roll = self.rng.random()
         self.watch_pick = (None, -1.0, None, -1.0)
+        self.face_pick = (None, -1.0, None)        # (wohin schauen, bis wann, in welchem Raum entschieden)
         self.next_gadget_t = 0.0
         self.idea = ""
         self.strat = ""
@@ -291,6 +292,7 @@ class Brain:
                 self.watch_pick = (w, obs.t + self.rng.uniform(2.0, 5.0) * (1.4 - 0.6 * self.skill),
                                    obs.me.room, newest)
             a.watch = w
+        self._face(obs, a)
         if a.hold and not a.plant and not a.defuse:
             self._stillness(obs, a)
         self._rebarricade(obs, a)
@@ -601,6 +603,27 @@ class Brain:
                         out.setdefault(r.id, sr)
             cache[key] = out
         return cache[key]
+
+    def _face(self, obs: Observation, a: Action):
+        """Sichtfeld bewusst führen: Man sieht nur, was vor einem liegt. Auf ein nahes Geräusch
+        dreht man sich um (oder eben nicht: schwache Spieler ignorieren es öfter). Das ist eine
+        gelernte Entscheidung; während man hinschaut, ist der eigentliche Winkel unbewacht."""
+        room = obs.me.room
+        if a.plant or a.defuse or obs.blinded:
+            return
+        near = [e for e in obs.heard if e.source in ("heard", "hit")
+                and (e.room == room or e.room in self.L.neighbors(room))]
+        if near:
+            e = max(near, key=lambda x: x.t)
+            cur, until, at = self.face_pick
+            if not (cur == e.room and at == room and obs.t < until):
+                p = min(0.95, 0.25 + 0.9 * self.p.spot)
+                if self._decide("face_sound", ["turn", "ignore"], [p, 1 - p], obs,
+                                (e.room == room, a.hold, e.source == "hit")) == "turn":
+                    self.face_pick = (e.room, obs.t + self.rng.uniform(1.0, 2.5), room)
+        cur, until, at = self.face_pick
+        if cur is not None and at == room and obs.t < until:
+            a.face = cur
 
     def _watch(self, obs: Observation) -> str | None:
         """Pre-Aim: auf welchen Durchgang zielt man beim Halten vor? Nur aus eigenem Wissen:

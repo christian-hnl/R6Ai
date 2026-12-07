@@ -93,6 +93,7 @@ oder wäre eine Inhaltskopie)
 | Kugelsichere Kamera, werfbare Kameras | ❌ | – | Paket 4 (als Gadget-Kategorie „Kamera“) |
 | Markieren/Scannen auf Kamera (Gegner wird fürs Team sichtbar) | ✅ neu | lebender Beobachter markiert fürs ganze Team (`cam_spot`) | Angreifer merken nicht, dass sie markiert wurden |
 | Ping, Callouts | ✅ | `Action.callouts` mit Rang-Verzögerung | gelber Ping auf einen Punkt (ohne Gegner) fehlt |
+| Sichtfeld: man sieht nur, was vor einem liegt | ✅ neu | `Round._fov`: volle Wahrnehmung bis 50° neben der Blickrichtung, bis 80° abfallend, dahinter nichts (`FOV_FULL`, `FOV_EDGE`, `FOV_RIM`) [S]; Kontakt verliert sich 1 s nach dem Wegdrehen (`FOV_KEEP`) [S]; von hinten getroffen: erst umdrehen (`TURN_FLICK`), dann reagieren; `Action.face` lenkt den Blick, auf Geräusche drehen ist eine gelernte Entscheidung (`face_sound`); beim Betreten eines Raums werden Ecken gecheckt | Kein senkrechtes Sichtfeld, Kameras und Drohnen sehen weiter rundum; wohin man beim Halten schaut (`_watch`), ist noch Regel statt gelernt |
 | Geräusche als Info (Schritte, Schüsse, Breach, Plant, Defuse) | ✅ | `heard`, `plant_heard`, `defuse_heard` | Richtung nur als Raum |
 | Tote geben Info (Zuschauen über Kameras und geparkte Drohnen) | ✅ neu | tote Verteidiger auf Kameras, tote Angreifer auf geparkten Drohnen; sagen je nach Rang an (`callout_rate`) | – |
 | Auf die Kamera schauen macht verwundbar | ✅ neu | `Agent.observing`: sieht mit eigenen Augen kaum etwas, `CAM_AWAY` 0,5 s später schussbereit [S] | – |
@@ -166,6 +167,10 @@ Ereignisse `cam_spot`, `camera_destroyed`, pro Frame `observing`.
 `Action.barricade` (Link-Key einer Tür/eines Fensters am eigenen Raum). Replay: `wallbang` mit Schussbahn
 (`x, y, z` nach `x2, y2, z2`, `through`: durchschlagene Flächen, `n`: Kugeln), `kill.through` (Kill durch
 eine Fläche), `barricade.how` (`melee`/`shot`/`blast`), `barricade_hole`, `barricade_up`.
+
+**Sichtfeld (2026-12-07):** `Action.face` (Nachbarraum oder eigener Raum: dorthin schauen bzw. umsehen, auch
+im Laufen). Gelernte Entscheidung `face_sound` (`turn`/`ignore`). Scorecard mit Sichtfeld: 81 von 94
+(vorher 78), Gewichte noch nicht neu trainiert.
 
 ## Quellen zum Nachprüfen der [P]-Regeln
 
