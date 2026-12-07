@@ -18,6 +18,10 @@ from r6sim.weapons import PENETRATION
 
 DT = 0.25
 ROUND_TIME = 180.0
+PREP_TIME = 45.0           # Vorbereitungsphase [B]
+REINFORCE_TIME = 5.0       # eine Wand oder Luke verstärken [P]
+PREP_WORK = {"reinforce": REINFORCE_TIME, "hole": 3.0, "peek": 1.5, "wire": 2.0, "shield": 2.0, "bar": 2.5}  # [S]
+PREP_BAR_FROM = -32.0      # Barrikaden kommen spät, wenn die Roamer draußen sind (Sekunden vor Aktionsstart) [S]
 PLANT_TIME = 7.0
 DEFUSE_TIME = 7.0
 FUSE_TIME = 45.0
@@ -95,7 +99,7 @@ class Agent:
     move: str = "hold"
     gadget_hand: str | None = None
     gadgets: dict = field(default_factory=dict)
-    blinded_until: float = -1.0
+    blinded_until: float = -1e9
     shield_room: str | None = None
     wp: list = field(default_factory=list)          # Wegpunkte zum nächsten Raum (Tür, Treppe ...)
     wp_room: str | None = None
@@ -106,7 +110,7 @@ class Agent:
     kills: int = 0
     hs_kills: int = 0
     look_pt: tuple | None = None     # Umschauen beim Laufen: Punkt, den man gerade checkt
-    look_until: float = -1.0
+    look_until: float = -1e9
     next_look: float = 0.0
     look_room: str | None = None
     yaw: float = 0.0            # Blickrichtung (Radiant, atan2(dy, dx) im Grundriss)
@@ -129,6 +133,9 @@ class Agent:
     revive_t: float = 0.0
     reviving: int | None = None
     observing: bool = False     # schaut gerade auf die Kameras
+    tasks: list = field(default_factory=list)   # Vorbereitungsphase: (Art, Schlüssel/Raum) der Reihe nach
+    prep_goal: str | None = None
+    prep_wait: float = 0.0
     face: str | None = None     # dorthin schaut der Agent bewusst (Action.face)
     scan_dir: int = 1
 
@@ -152,6 +159,10 @@ class Drone:
     scan_until: float | None = None
     parked: bool = False
     seen: dict = field(default_factory=dict)   # Gegner-ID -> zuletzt gemeldet
+    last_leg: bool = False      # fährt gerade das letzte Stück zur Raummitte
+    start: float = -1e9         # fährt erst ab dann los (Vorbereitungsphase)
+    speed: float = 1.0          # Tempo-Faktor (wie sauber der Besitzer fährt)
+    plan: list = field(default_factory=list)   # Vorbereitungsphase: weitere Räume, die abgesucht werden
 
 
 @dataclass
@@ -312,48 +323,40 @@ class Round:
         ag.room, ag.x, ag.y, ag.floor = room, x, y, r.floor
 
     def _setup(self):
+        """Vorbereitungsphase, wirklich gespielt: Die Verteidiger starten in der Site und arbeiten ihre
+        Aufgaben ab (verstärken, Löcher, Gadgets, Barrikaden), jede kostet Laufweg und Zeit; was bis
+        zum Start nicht fertig ist, fehlt. Die Angreifer fahren mit echten Drohnen durchs Gebäude:
+        Was die Drohne sieht, ist ihre Info; findet sie die Site nicht, wissen sie sie nicht."""
         defs = [a for a in self.agents if a.team == "defend"]
         atks = [a for a in self.agents if a.team == "attack"]
-        reinf = []
-        destroy = []
-        peeks = []
+        site = self.site["rooms"]
+        planned = []
+        self._prep_holes: list = []
         for d in defs:
-            act = d.brain.setup(site_rooms=self.site["rooms"])
-            self._place(d, act.move_to)
-            reinf += act.reinforce
-            g = act.gadget or {}
-            if g.get("type") == "wire" and d.gadgets.get("wire"):
-                for key in g.get("links", [])[: d.gadgets["wire"]]:
-                    self.wires.add(tuple(key))
-                    d.gadgets["wire"] -= 1
-            elif g.get("type") == "shield" and d.gadgets.get("shield"):
-                d.shield_room = g["room"]
-                d.gadgets["shield"] -= 1
+            act = d.brain.setup(site_rooms=site)
+            self._place(d, site[d.slot % len(site)])
+            d.prep_goal = act.move_to
+            d.busy_until = -PREP_TIME
+            d.prep_wait = -PREP_TIME + self.rng.uniform(0.0, 2.0) \
+                + self.rng.uniform(0.0, 14.0) * (1.0 - min(1.0, max(0.0, d.brain.skill)))
+            d.tasks = [("reinforce", tuple(k)) for k in act.reinforce[:2]]
+            planned += [tuple(k) for k in act.reinforce[:2]]
             for key in act.destroy[:1]:
-                # mit Impact-Granate oder per Nahkampf/Schrotflinte (dauert in der Vorbereitung nur länger)
+                # mit Impact-Granate (schnell) oder per Nahkampf/Schrotflinte
+                d.tasks.append(("hole", tuple(key), 1.0 if d.gadgets.get("impact") else PREP_WORK["hole"]))
                 if d.gadgets.get("impact"):
                     d.gadgets["impact"] -= 1
-                destroy.append(tuple(key))
-            peeks += [(tuple(k), d.id) for k in act.peek]
-        self.rng.shuffle(reinf)
-        self.reinforced = set(reinf[:10])
-        self._barricade(defs)
-        for key in destroy:
-            if key not in self.reinforced:
-                if key in self.D.walls:
-                    # Rotationsloch: ein Durchgang zum Durchkriechen, nicht die ganze Wand
-                    self._wall_hole(self.D.add(key, self._rand_u(key, 1.2), 0.0, 1.9, 1.2, "rotation"))
-                else:
-                    self.destroyed.add(key)
-                    self._hole("rotation", key)
-        for key, by in peeks:
-            if key not in self.reinforced and key not in self.destroyed:
-                if key in self.D.walls:
-                    # Schussloch auf Kopfhöhe: schmale Sichtlinie
-                    self._wall_hole(self.D.add(key, self._rand_u(key, 0.5), 1.2, 1.7, 0.5, "murder"), by)
-                else:
-                    self.peek.add(key)
-                    self._hole("murder", key, by)
+            d.tasks += [("peek", tuple(k)) for k in act.peek]
+            g = act.gadget or {}
+            if g.get("type") == "wire" and d.gadgets.get("wire"):
+                d.tasks += [("wire", tuple(k)) for k in g.get("links", [])[: d.gadgets["wire"]]]
+            elif g.get("type") == "shield" and d.gadgets.get("shield"):
+                d.tasks.append(("shield", g["room"]))
+        # Barrikaden: jeder hat zwei. Wer mit dem Eigenen fertig ist, nimmt sich die nächste offene
+        # aus der Team-Liste (Anker eher als Roamer), und zwar spät, wenn die Roamer draußen sind
+        self._bar_pool = [key for key, _seg in self._barricade(defs)]
+        self._bar_count = {d.id: 0 for d in defs}
+        self._bar_near = set(site) | {n for r in site for n in self.L.neighbors(r)}
         for key in sorted(self.L.drone_holes):
             self._hole("drone", key)
         for i, room in enumerate(self.L.cameras):
@@ -361,17 +364,60 @@ class Round:
             x, y = self.G.nearest_cell(room, (r.x, r.y))
             self.cams.append({"id": i, "room": room, "x": round(x, 2), "y": round(y, 2), "floor": r.floor,
                               "alive": True, "seen": {}})
-        prep = ({"t": 0, "type": "prep", "wires": [list(k) for k in sorted(self.wires)],
-                            "barricades": [list(k) for k in self.barricades],
-                            "holes": [list(k) for k in destroy],
-                            "shields": {d.id: d.shield_room for d in defs if d.shield_room}})
-        # Drohnenphase: je besser das Team, desto mehr Verteidiger werden gefunden
-        intel_q = sum(a.brain.p.intel for a in atks) / len(atks)
-        intel = [EnemyInfo(d.id, d.room, 0.0, "intel") for d in defs if self.rng.random() < intel_q * 0.75]
-        # gutes Droning findet die Site schon in der Vorbereitung
-        # (Vorbereitungsphase: 45 s Drohnen; ab Silber findet man das Objective fast immer, Copper oft nicht) [S]
-        self.site_found = self.rng.random() < min(0.95, 0.35 + 0.75 * intel_q)
-        found = list(self.site["rooms"]) if self.site_found else None
+        # Drohnen der Angreifer: eine von zweien fährt in der Vorbereitung
+        for a in atks:
+            plan = a.brain.prep_drone()
+            if not a.gadgets.get("drone") or not plan["rooms"]:
+                continue
+            a.gadgets["drone"] -= 1
+            sp = plan["spawn"]
+            x, y = self.G.spot(sp, self.rng)
+            route = self._drone_route(sp, plan["rooms"][0]) or [sp]
+            self.drones.append(Drone(len(self.drones), a, sp, x, y, self.L.rooms[sp].floor, route[1:],
+                                     start=-PREP_TIME + plan["wait"], speed=plan["speed"],
+                                     plan=list(plan["rooms"][1:])))
+        self.prep_frames: list = []
+        self.t = -PREP_TIME
+        while self.t < -1e-9:
+            for d in defs:
+                self._prep_step(d)
+            self._drones_step()
+            if self.record:
+                self.prep_frames.append({"t": round(self.t, 2), "agents": [
+                    [g.id, round(g.x, 2), round(g.y, 2), self._floor_z(g), g.room, g.move] for g in defs],
+                    "drones": [[d.id, d.owner.id, round(d.x, 2), round(d.y, 2), d.floor, int(d.alive)]
+                               for d in self.drones if self.t >= d.start]})
+            self.t += DT
+        self.t = 0.0
+        for d in defs:
+            d.busy_until = 0.0
+            d.channel = 0.0
+            d.heard, d.inbox = [], []
+            d.left_undone = len(d.tasks)
+            d.tasks = []
+        for dr in self.drones:
+            if dr.alive:
+                # überlebt: bleibt geparkt liegen und ist später Kamera (oder wird weitergefahren)
+                dr.parked, dr.pts, dr.rooms, dr.plan, dr.scan_until = True, [], [], [], None
+        for e in self.events:
+            if e["t"] < 0:              # Ereignisse der Vorbereitung: im Replay bei 0, echte Zeit in prep_t
+                e["prep_t"] = round(e["t"] + PREP_TIME, 2)
+                e["t"] = 0
+        prep = {"t": 0, "type": "prep", "wires": [list(k) for k in sorted(self.wires)],
+                "barricades": [list(k) for k in self.barricades],
+                "holes": [list(k) for k in self._prep_holes],
+                "shields": {d.id: d.shield_room for d in defs if d.shield_room},
+                "undone": sum(d.left_undone for d in defs) + len(self._bar_pool),
+                "drones_lost": sum(not dr.alive for dr in self.drones)}
+        # Info der Angreifer: genau das, was ihre Drohnen gesehen und gemeldet haben
+        seen: dict = {}
+        for a in atks:
+            for i in a.heard + a.inbox:
+                if i.source == "intel" and (i.id not in seen or i.t > seen[i.id].t):
+                    seen[i.id] = i
+            a.heard, a.inbox = [], []
+        intel = [EnemyInfo(i.id, i.room, 0.0, "intel") for _, i in sorted(seen.items())]
+        found = list(site) if self.site_found else None
         for a in atks:
             act = a.brain.setup(intel=list(intel), site_rooms=found)
             self._place(a, act.spawn)
@@ -379,10 +425,104 @@ class Round:
             # in der Zeit ist der Angreifer noch nicht am Gebäude (Drohnen fahren schon)
             a.arrive_at = a.busy_until = self.rng.uniform(6, 12)
         self.rng.choice(atks).has_defuser = True
-        self.events.append({"t": 0, "type": "setup", "site": self.site["name"],
+        self.events.append({"t": 0, "type": "setup", "site": self.site["name"], "site_found": self.site_found,
                             "intel": [i.id for i in intel], "reinforced": [list(k) for k in sorted(self.reinforced)]})
         self.events.append(prep)
-        self.events.sort(key=lambda e: e["type"] == "hole")   # setup und prep bleiben vorn
+        self.events.sort(key=lambda e: (e["type"] not in ("setup", "prep"), e["type"] == "hole"))
+
+    def _prep_room(self, d: Agent, key) -> str | None:
+        """Von welchem Raum aus man an dieser Wand/Tür arbeitet: der nähere der beiden, nie von draußen."""
+        rooms = [r for r in key[:2] if not self.L.rooms[r].outside]
+        if not rooms:
+            return None
+        if d.room in rooms:
+            return d.room
+        hops = self.L.hops(d.room, 12)
+        return min(rooms, key=lambda r: hops.get(r, 99))
+
+    def _prep_go(self, d: Agent, goal: str) -> bool:
+        path = self.L.path(d.room, goal, "defend", self.destroyed, self.reinforced)
+        if not path or path[-1] != goal:
+            return False
+        self._move(d, Action(move_to=goal, path=path, speed="run"))
+        return True
+
+    def _prep_step(self, d: Agent):
+        """Ein Tick Vorbereitung für einen Verteidiger: zur nächsten Aufgabe laufen, arbeiten, weiter."""
+        d.moving = False
+        if self.t < d.prep_wait or self.t < d.busy_until:
+            d.move = "hold"
+            return
+        while d.tasks:
+            kind, key = d.tasks[0][0], d.tasks[0][1]
+            dur = d.tasks[0][2] if len(d.tasks[0]) > 2 else PREP_WORK[kind]
+            room = key if kind == "shield" else self._prep_room(d, key)
+            stale = (room is None or (kind == "reinforce" and (len(self.reinforced) >= 10 or key in self.destroyed))
+                     or (kind in ("hole", "peek") and (key in self.reinforced or key in self.destroyed)))
+            if stale:
+                d.tasks.pop(0)
+                continue
+            if d.room != room:
+                if not self._prep_go(d, room):
+                    d.tasks.pop(0)
+                    continue
+                return
+            if kind != "shield" and d.channel == 0.0:
+                other = key[1] if key[0] == room else key[0]
+                wx, wy = self.G.nearest_cell(room, self.G.waypoints(room, other)[0])
+                if math.hypot(wx - d.x, wy - d.y) > 1.5 and not self._walk(
+                        d, wx, wy, SPEED["run"] * BUILDS[d.build].speed * DT):
+                    d.move = "run"
+                    return
+            d.channel += DT
+            d.move = "open"
+            if d.channel >= dur:
+                d.channel = 0.0
+                d.tasks.pop(0)
+                self._prep_done(d, kind, key)
+            return
+        if self._bar_pool and self._bar_count[d.id] < 2 and PREP_BAR_FROM <= self.t < -7.0:
+            hops = self.L.hops(d.room, 3)
+            reach = 3 if d.prep_goal in self._bar_near else 1
+            key = min(self._bar_pool, key=lambda k: min(hops.get(r, 9) for r in k[:2]))
+            if min(hops.get(r, 9) for r in key[:2]) <= reach:
+                self._bar_pool.remove(key)
+                self._bar_count[d.id] += 1
+                d.tasks.append(("bar", key))
+                return
+        if d.prep_goal and d.room != d.prep_goal:
+            self._prep_go(d, d.prep_goal)
+        else:
+            d.move = "hold"
+
+    def _prep_done(self, d: Agent, kind: str, key):
+        if kind == "reinforce":
+            self.reinforced.add(key)
+        elif kind == "hole":
+            self._prep_holes.append(key)
+            if key in self.D.walls:
+                # Rotationsloch: ein Durchgang zum Durchkriechen, nicht die ganze Wand
+                self._wall_hole(self.D.add(key, self._rand_u(key, 1.2), 0.0, 1.9, 1.2, "rotation"))
+            else:
+                self.destroyed.add(key)
+                self._hole("rotation", key)
+        elif kind == "peek":
+            if key in self.D.walls:
+                # Schussloch auf Kopfhöhe: schmale Sichtlinie
+                self._wall_hole(self.D.add(key, self._rand_u(key, 0.5), 1.2, 1.7, 0.5, "murder"), d.id)
+            else:
+                self.peek.add(key)
+                self._hole("murder", key, d.id)
+        elif kind == "wire" and d.gadgets.get("wire"):
+            self.wires.add(key)
+            d.gadgets["wire"] -= 1
+        elif kind == "shield" and d.gadgets.get("shield"):
+            d.shield_room = key
+            d.gadgets["shield"] -= 1
+        elif kind == "bar":
+            seg = self.G.barricade_seg(key)
+            if seg is not None:
+                self.barricades[key] = seg
 
     # ---------------------------------------------------------------- Helpers
     def enemies(self, ag: Agent):
@@ -780,13 +920,25 @@ class Round:
 
     def _drones_step(self):
         for d in self.drones:
-            if not d.alive:
+            if not d.alive or self.t < d.start:
                 continue
             if not d.owner.alive:
                 d.parked = True
+            if d.plan and d.room in self.site["rooms"]:
+                # Site gefunden: nur noch die Site selbst zu Ende anschauen
+                d.plan = [r for r in d.plan if r in self.site["rooms"] and r != d.room]
+            if not d.parked and d.scan_until is not None and self.t >= d.scan_until:
+                nxt = None
+                while d.plan and self.t < 0 and nxt is None:
+                    goal = d.plan.pop(0)
+                    nxt = self._drone_route(d.room, goal) if goal != d.room else None
+                if nxt:
+                    d.rooms, d.pts, d.scan_until, d.last_leg = nxt[1:], [], None, False
+                else:
+                    d.parked = True
             if not d.parked:
                 if d.scan_until is not None:
-                    d.parked = self.t >= d.scan_until
+                    pass
                 else:
                     if not d.pts:
                         if d.rooms:
@@ -795,8 +947,8 @@ class Round:
                         else:
                             r = self.L.rooms[d.room]
                             d.pts = self.G.route(d.room, (d.x, d.y), self.G.nearest_cell(d.room, (r.x, r.y)))
-                            d.scan_until = -1.0      # Marker: letzter Abschnitt
-                    step = DRONE_SPEED * DT
+                            d.last_leg = True
+                    step = DRONE_SPEED * d.speed * DT
                     while d.pts and step > 0:
                         px, py = d.pts[0]
                         dist = math.hypot(px - d.x, py - d.y)
@@ -809,13 +961,11 @@ class Round:
                             d.y += (py - d.y) * step / dist
                             step = 0
                     if not d.pts:
-                        if d.scan_until == -1.0:
+                        if d.last_leg:
                             d.scan_until = self.t + DRONE_SCAN
                         elif d.rooms:
                             d.room = d.rooms.pop(0)
                             d.floor = self.L.rooms[d.room].floor
-                    elif d.scan_until == -1.0:
-                        d.scan_until = None
             # Sehen: Gegner im selben Raum werden nach kurzer Zeit erkannt und ans Team gemeldet.
             # Geparkte Drohnen sind Kameras für tote Mitspieler (jeder schaut auf eine, sagt je nach Rang an).
             watcher = None
@@ -830,7 +980,7 @@ class Round:
                 if watcher is not None:
                     p_see *= watcher.brain.p.callout_rate
                 for e in self.enemies(d.owner):
-                    if e.room == d.room and self.t - d.seen.get(e.id, -9) > 4 and self.rng.random() < p_see:
+                    if e.room == d.room and self.t - d.seen.get(e.id, -1e9) > 4 and self.rng.random() < p_see:
                         d.seen[e.id] = self.t
                         info = EnemyInfo(e.id, d.room, self.t, "intel")
                         if d.owner.alive:
@@ -843,7 +993,8 @@ class Round:
             # Abschießen: Verteidiger im Raum bemerken die Drohne (gute schneller) und zerstören sie
             for g in self.enemies(d.owner):
                 if g.room == d.room and not g.contacts and not g.down and self.t >= g.blinded_until \
-                        and self.rng.random() < (0.08 if d.parked else 0.28) * g.brain.p.spot * DT:
+                        and g.channel == 0.0 and self.t >= g.prep_wait \
+                        and self.rng.random() < (0.08 if d.parked else 0.14 if self.t < 0 else 0.28) * g.brain.p.spot * DT:
                     d.alive = False
                     self.events.append({"t": round(self.t, 2), "type": "drone_destroyed", "by": g.id,
                                         "drone": d.id, "owner": d.owner.id, "room": d.room})
@@ -871,7 +1022,7 @@ class Round:
             p = o.brain.p
             p_see = 1 - math.exp(-(0.8 + 1.2 * p.spot) * DT)
             for e in atks:
-                if e.room != cam["room"] or self.t - cam["seen"].get(e.id, -9) < 4 or e.room in self.smoke \
+                if e.room != cam["room"] or self.t - cam["seen"].get(e.id, -1e9) < 4 or e.room in self.smoke \
                         or self.rng.random() >= p_see:
                     continue
                 cam["seen"][e.id] = self.t
@@ -1512,7 +1663,8 @@ class Round:
 
     def _barricade(self, defs):
         """Jeder Verteidiger hat 2 Barrikaden. Gute Teams verbarrikadieren die Türen und Fenster
-        der Site zuerst, schwache vergessen welche."""
+        der Site zuerst, schwache vergessen welche. Gibt die geplanten Barrikaden zurück; gebaut
+        werden sie in der Vorbereitungsphase von Hand."""
         site = set(self.site["rooms"])
         near = set(site)
         for r in site:
@@ -1529,9 +1681,7 @@ class Round:
             cands.append((prio + self.rng.random() * 0.5, l.key, seg))
         cands.sort(reverse=True)
         skill = sum(d.brain.skill for d in defs) / max(1, len(defs))
-        for _, key, seg in cands[: 2 * len(defs)]:
-            if self.rng.random() < 0.55 + 0.45 * skill:
-                self.barricades[key] = seg
+        return [(key, seg) for _, key, seg in cands[: 2 * len(defs)] if self.rng.random() < 0.55 + 0.45 * skill]
 
     def _try_breach(self, a: Agent, link, nxt: str):
         if a.team != "attack" or link.kind not in ("soft_wall", "hatch"):
@@ -1874,6 +2024,8 @@ class Round:
                       "props": [vars(p) for p in self.L.props.values()],
                       "drone_holes": [list(k) for k in sorted(self.L.drone_holes)],
                       "cameras": [{k: c[k] for k in ("id", "room", "x", "y", "floor")} for c in self.cams],
+                      # Vorbereitungsphase: t von -45 bis 0; agents = [id, x, y, z, Raum, Tätigkeit] der Verteidiger
+                      "prep": {"duration": PREP_TIME, "frames": self.prep_frames},
                       "frames": self.frames, "events": self.events}
         return RoundResult(winner, reason, round(self.t, 2), self.site["name"], self.planted, self.kills,
                            [(a.id, a.team, self.ranks[a.team], a.kills, a.alive) for a in self.agents],

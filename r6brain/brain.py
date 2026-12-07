@@ -204,6 +204,25 @@ class Brain:
             return self._setup_defend(site_rooms)
         return self._setup_attack(intel or [], site_rooms)
 
+    def prep_drone(self) -> dict:
+        """Vorbereitungsphase der Angreifer: wohin die eigene Drohne fährt. Gute Teams teilen die
+        möglichen Sites unter sich auf und fahren zügig, schwache fahren spät los, bleiben hängen
+        und suchen öfter alle dasselbe ab. Gibt Start-Spawn, Räume in Suchreihenfolge, Verzögerung
+        (s) und Tempo-Faktor zurück. [S]"""
+        trng = random.Random(self.team_rng.random())     # gleicher Team-Plan, ohne den Team-Zufall zu verschieben
+        sites = list(self.L.sites)
+        trng.shuffle(sites)
+        spawns = self.L.spawns()
+        team_spawn = trng.choice(spawns)
+        coordinated = self.rng.random() < 0.15 + self.p.teamplay
+        start = self.slot % len(sites) if coordinated else self.rng.randrange(len(sites))
+        order = sites[start:] + sites[:start]
+        rooms = [r for s in order for r in s["rooms"]]
+        q = self.p.intel
+        return {"spawn": team_spawn if coordinated else self.rng.choice(spawns), "rooms": rooms,
+                "wait": self.rng.uniform(0.0, 3.0) + self.rng.uniform(0.0, 40.0) * (1.0 - q) ** 1.5,
+                "speed": 0.4 + 0.6 * q}
+
     # ------------------------------------------------------------------ Tick
     def act(self, obs: Observation) -> Action:
         a = Action()
