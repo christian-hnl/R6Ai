@@ -95,6 +95,8 @@ class Action:
     peek: list[tuple] = field(default_factory=list)      # nur setup(): kleine Schusslöcher (Sicht, kein Durchgang)
     watch: str | None = None         # beim Halten: Nachbarraum, auf dessen Durchgang vorgezielt wird
     at_spawn: bool = False           # Angreifer drohnt noch am Spawn (abseits, von drinnen nicht zu sehen)
+    face: str | None = None          # dorthin schauen, auch im Laufen: Nachbarraum (dessen Durchgang) oder der eigene
+                                     # Raum (umsehen). Gesehen wird nur, was im Sichtfeld liegt.
     look: float | None = None        # beim Laufen: Blick so viele Grad neben der Laufrichtung (Umschauen)
     still: bool = False              # beim Halten: bewusst stillstehen (keine Korrekturschritte, lautlos)
     open_wall: dict | None = None    # Loch machen: {"link": [a, b], "how": "shoot"|"melee"} oder

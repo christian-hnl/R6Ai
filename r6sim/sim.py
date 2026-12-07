@@ -47,6 +47,12 @@ DOWN_SPEED = 0.5        # Kriechen am Boden [S]
 CAM_SWITCH = 3.0        # so lange bleibt ein Beobachter auf einer Kamera [S]
 CAM_AWAY = 0.5          # vom Kamerabild zurück zur Waffe: so viel später schussbereit [S]
 DOWN_OVERKILL = 30      # so viel Schaden über null hinaus: sofort tot statt am Boden [S]
+# Sichtfeld: volle Wahrnehmung bis FOV_FULL Grad neben der Blickrichtung, danach fällt sie bis FOV_EDGE
+# auf FOV_RIM ab, dahinter sieht man nichts (Bildschirm rund 100 Grad breit, Rand nur beiläufig) [S]
+FOV_FULL, FOV_EDGE, FOV_RIM = 50.0, 80.0, 0.25
+FOV_KEEP = 1.0          # so lange bleibt ein Kontakt bestehen, nachdem er aus dem Bild gewandert ist [S]
+TURN_FLICK = 9.0        # schnelle Drehung aufs Ziel (rad/s) [S]
+TURN_SCAN = 2.2         # ruhiges Umsehen im eigenen Raum (rad/s) [S]
 
 
 @dataclass
@@ -123,6 +129,8 @@ class Agent:
     revive_t: float = 0.0
     reviving: int | None = None
     observing: bool = False     # schaut gerade auf die Kameras
+    face: str | None = None     # dorthin schaut der Agent bewusst (Action.face)
+    scan_dir: int = 1
 
     def gun(self):
         return WEAPONS[self.weapon if self.hand == "primary" else "pistol"]
@@ -890,13 +898,33 @@ class Round:
                             o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard"))
                     break
 
+    def _off_axis(self, a: Agent, x: float, y: float) -> float:
+        """Winkel (Grad) zwischen der Blickrichtung und dem Punkt."""
+        if abs(x - a.x) < 1e-6 and abs(y - a.y) < 1e-6:
+            return 0.0
+        d = (math.atan2(y - a.y, x - a.x) - a.yaw + math.pi) % (2 * math.pi) - math.pi
+        return abs(math.degrees(d))
+
+    def _fov(self, a: Agent, e: Agent) -> float:
+        """Sichtfeld: 1 in der Bildmitte, zum Rand hin weniger, hinter dem Rücken 0."""
+        off = self._off_axis(a, e.x, e.y)
+        if off <= FOV_FULL:
+            return 1.0
+        if off >= FOV_EDGE:
+            return 0.0
+        return 1.0 - (1.0 - FOV_RIM) * (off - FOV_FULL) / (FOV_EDGE - FOV_FULL)
+
     def _aim_yaw(self, a: Agent, act: Action, px: float, py: float):
         tx = ty = None
+        scan = False
+        face = act.face if act.face is not None else (a.watch if a.holding else None)
         if act.engage is not None and act.engage in a.contacts:
             e = self.agents[act.engage]
             tx, ty = e.x, e.y
-        elif a.holding and a.watch:
-            tx, ty = self.G.waypoints(a.room, a.watch)[0]
+        elif face is not None and face == a.room:
+            scan = True         # Geräusch im eigenen Raum, Richtung unklar: umsehen
+        elif face is not None and face in self.L.rooms:
+            tx, ty = self.G.waypoints(a.room, face)[0]
         elif a.moving and math.hypot(a.x - px, a.y - py) > 0.15:
             # Blick in Laufrichtung, aber nur bei echtem Laufen: das Zappeln beim Stehen (_jitter)
             # ließ den Blick sonst ständig in zufällige Richtungen drehen
@@ -910,12 +938,15 @@ class Round:
                 look = self._look_around(a, heading)
                 if look:
                     tx, ty = look
-        if tx is not None and (abs(tx - a.x) > 1e-6 or abs(ty - a.y) > 1e-6):
+        a.face = face
+        if scan:
+            a.yaw = (a.yaw + a.scan_dir * TURN_SCAN * DT + math.pi) % (2 * math.pi) - math.pi
+        elif tx is not None and (abs(tx - a.x) > 1e-6 or abs(ty - a.y) > 1e-6):
             want = math.atan2(ty - a.y, tx - a.x)
             diff = (want - a.yaw + math.pi) % (2 * math.pi) - math.pi
             if act.engage is not None:
                 # Flick aufs Ziel: schnell, gute Spieler fast ohne Nachkorrektur
-                lim = 9.0 * DT
+                lim = TURN_FLICK * DT
                 step = diff
             else:
                 # sonst weich: höchstens ~270 Grad pro Sekunde und zum Ende hin langsamer (kein Ruck)
@@ -945,37 +976,47 @@ class Round:
                 if not self._hidden(a, e) and self._los(a.room, e.room) and self.G.los(
                         (a.x, a.y), a.room, a.floor, (e.x, e.y), e.room, e.floor, self._open(),
                         self._bars(), self.D, EYE.get(a.stance, 1.6), EYE.get(e.stance, 1.6)):
-                    if e.id not in a.contacts:
-                        known = a.brain.known.get(e.id)
-                        # Pre-Aim: wer den Winkel hält, aus dem der Gegner kommt, ist schneller
-                        expected = bool(a.holding and (
-                            (known and known.room in (e.room, *self.L.neighbors(e.room)))
-                            or (a.watch is not None and e.room in (a.watch, a.room)
-                                and (e.room != a.room or e.prev_room == a.watch))))
-                        # Prefire: wer den Raum gerade gedrohnt/gecallt bekommen hat, geht mit dem
-                        # Fadenkreuz schon auf der Position rein (je besser, desto verlässlicher)
-                        if (not expected and not a.holding and known and known.room == e.room
-                                and self.t - known.t < 6 and self.rng.random() < 0.25 + a.brain.p.crosshair):
-                            expected = True
-                        # Angreifer gehen mit vorgezielten Standard-Winkeln auf die Site (sie wissen, dass dort wer sitzt)
-                        if (not expected and a.team == "attack" and e.room in a.brain.site
-                                and self.rng.random() < 0.15 + 0.9 * a.brain.p.crosshair):
-                            expected = True
-                        # auf Distanz (z. B. durchs Fenster ins dunkle Haus) sieht man schlechter
-                        dist = math.dist((a.x, a.y), (e.x, e.y))
-                        far = min(1.0, max(0.2, 1.3 - dist / 20.0))
-                        if self.L.rooms[a.room].outside != self.L.rooms[e.room].outside:
-                            far *= 0.5   # Hell/Dunkel-Kontrast und kleine Fensteröffnung [S]
-                        if a.observing:
-                            far *= 0.3   # Blick auf dem Kamerabild
-                        if self.rng.random() < far * a.brain.human.spot_chance(
-                                DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
-                                self.t < a.blinded_until, e.room in self.smoke):
-                            # Peeker's Advantage: wer in den Winkel schwingt, ist einen Moment früher dran
-                            peek = PEEK_ADV if e.moving and not a.moving else 0.0
-                            a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected) + peek
-                                                + self._ads(a) + (CAM_AWAY if a.observing else 0.0),
-                                                "shots": 0, "expected": expected}
+                    fov = self._fov(a, e)
+                    if e.id in a.contacts:
+                        # wer aus dem Bild wandert (man dreht sich weg, er läuft hinter einen), ist bald weg
+                        c = a.contacts[e.id]
+                        if fov > 0.0:
+                            c["seen"] = self.t
+                        elif self.t - c.get("seen", self.t) > FOV_KEEP:
+                            a.contacts.pop(e.id)
+                    elif fov <= 0.0:
+                        pass        # freie Sichtlinie, aber hinter dem Rücken: nur noch zu hören
+                    else:
+                            known = a.brain.known.get(e.id)
+                            # Pre-Aim: wer den Winkel hält, aus dem der Gegner kommt, ist schneller
+                            expected = bool(a.holding and (
+                                (known and known.room in (e.room, *self.L.neighbors(e.room)))
+                                or (a.watch is not None and e.room in (a.watch, a.room)
+                                    and (e.room != a.room or e.prev_room == a.watch))))
+                            # Prefire: wer den Raum gerade gedrohnt/gecallt bekommen hat, geht mit dem
+                            # Fadenkreuz schon auf der Position rein (je besser, desto verlässlicher)
+                            if (not expected and not a.holding and known and known.room == e.room
+                                    and self.t - known.t < 6 and self.rng.random() < 0.25 + a.brain.p.crosshair):
+                                expected = True
+                            # Angreifer gehen mit vorgezielten Standard-Winkeln auf die Site (sie wissen, dass dort wer sitzt)
+                            if (not expected and a.team == "attack" and e.room in a.brain.site
+                                    and self.rng.random() < 0.15 + 0.9 * a.brain.p.crosshair):
+                                expected = True
+                            # auf Distanz (z. B. durchs Fenster ins dunkle Haus) sieht man schlechter
+                            dist = math.dist((a.x, a.y), (e.x, e.y))
+                            far = min(1.0, max(0.2, 1.3 - dist / 20.0))
+                            if self.L.rooms[a.room].outside != self.L.rooms[e.room].outside:
+                                far *= 0.5   # Hell/Dunkel-Kontrast und kleine Fensteröffnung [S]
+                            if a.observing:
+                                far *= 0.3   # Blick auf dem Kamerabild
+                            if self.rng.random() < far * fov * a.brain.human.spot_chance(
+                                    DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
+                                    self.t < a.blinded_until, e.room in self.smoke):
+                                # Peeker's Advantage: wer in den Winkel schwingt, ist einen Moment früher dran
+                                peek = PEEK_ADV if e.moving and not a.moving else 0.0
+                                a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected) + peek
+                                                    + self._ads(a) + (CAM_AWAY if a.observing else 0.0),
+                                                    "shots": 0, "expected": expected, "seen": self.t}
                 else:
                     a.contacts.pop(e.id, None)
             for cid in list(a.contacts):
@@ -1355,6 +1396,13 @@ class Round:
             if off > 2.2 and self.rng.random() > 0.15:
                 continue            # über die Schulter nach hinten schauen nur selten
             cands.append(q)
+        if entered and not self.L.rooms[a.room].outside and self.rng.random() < 0.3 + 0.6 * skill:
+            # Ecken checken: beim Reinkommen kurz in die Raumteile neben der Laufrichtung schauen,
+            # die man sonst im Rücken ließe
+            for q in self._probes(a.room):
+                off = abs((math.atan2(q[1] - a.y, q[0] - a.x) - heading + math.pi) % (2 * math.pi) - math.pi)
+                if math.hypot(q[0] - a.x, q[1] - a.y) > 1.5 and math.radians(FOV_FULL) < off < 2.4:
+                    cands.append(q)
         if not cands:
             return None
         a.look_pt = self.rng.choice(cands)
@@ -1683,8 +1731,11 @@ class Round:
                     if self.G.los((e.x, e.y), e.room, e.floor, (a.x, a.y), a.room, a.floor,
                                   self._open(), self._bars(), self.D,
                                   EYE.get(e.stance, 1.6), EYE.get(a.stance, 1.6)):
-                        e.contacts[a.id] = {"react": self.t + e.brain.human.reaction_time() + 0.1,
-                                            "shots": 0, "expected": False}
+                        # getroffen: zum Schützen drehen (Trefferanzeige); von hinten kostet das Zeit
+                        turn = math.radians(self._off_axis(e, a.x, a.y)) / TURN_FLICK
+                        e.yaw = math.atan2(a.y - e.y, a.x - e.x)
+                        e.contacts[a.id] = {"react": self.t + e.brain.human.reaction_time() + 0.1 + turn,
+                                            "shots": 0, "expected": False, "seen": self.t}
                     else:
                         # getroffen ohne Sicht (Wallbang): nur Richtung/Raum, wie die Trefferanzeige
                         e.heard.append(EnemyInfo(a.id, a.room, self.t, "hit"))
