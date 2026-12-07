@@ -148,12 +148,13 @@ def test_agents_never_walk_through_walls():
                 px, py, pr, pf = prev[a.id]
                 prev[a.id] = (a.x, a.y, a.room, a.floor)
                 steps += 1
-                if not ch.rooms[a.room].outside and not G.inside(a.room, a.x, a.y):
+                if a.transit is None and not ch.rooms[a.room].outside and not G.inside(a.room, a.x, a.y):
                     near_portal = any(math.dist((p["x"], p["y"]), (a.x, a.y)) < 0.6
                                       for k, p in G.portals.items() if a.room in k)
                     outside += not near_portal
-                if pf != a.floor or math.dist((px, py), (a.x, a.y)) < 0.05:
-                    continue
+                climbing = a.transit is not None and a.transit[2][2] != a.transit[3][2]
+                if pf != a.floor or climbing or math.dist((px, py), (a.x, a.y)) < 0.05:
+                    continue    # Etagenwechsel (Treppe, Leiter, am Seil die Fassade hoch) ist kein Lauf durch die Wand
                 segs = G.room_segs.get(pr, []) + (G.room_segs.get(a.room, []) if a.room != pr else [])
                 for x0, y0, x1, y1, kind, lk, _ in segs:
                     if kind == "soft_wall" and lk in r.destroyed:

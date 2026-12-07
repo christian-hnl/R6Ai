@@ -57,6 +57,8 @@ DOWN_OVERKILL = 30      # so viel Schaden über null hinaus: sofort tot statt am
 # auf FOV_RIM ab, dahinter sieht man nichts (Bildschirm rund 100 Grad breit, Rand nur beiläufig) [S]
 FOV_FULL, FOV_EDGE, FOV_RIM = 50.0, 80.0, 0.25
 FOV_KEEP = 1.0          # so lange bleibt ein Kontakt bestehen, nachdem er aus dem Bild gewandert ist [S]
+TRANSIT_SPEED = 3.0     # so schnell geht es höchstens über Leiter, Seil oder Stufe (m/s im Grundriss) [S]
+TRANSIT_FLOOR = 1.2     # und so lange dauert jede Etage Höhenunterschied mindestens (s) [S]
 TURN_FLICK = 9.0        # schnelle Drehung aufs Ziel (rad/s) [S]
 TURN_SCAN = 2.2         # ruhiges Umsehen im eigenen Raum (rad/s) [S]
 
@@ -140,6 +142,7 @@ class Agent:
     tasks: list = field(default_factory=list)   # Vorbereitungsphase: (Art, Schlüssel/Raum) der Reihe nach
     prep_goal: str | None = None
     prep_wait: float = 0.0
+    transit: tuple | None = None   # (t0, t1, (x, y, Etage) von, (x, y, Etage) nach, Zielraum, Link): Leiter, Seil, Stufe
     face: str | None = None     # dorthin schaut der Agent bewusst (Action.face)
     scan_dir: int = 1
 
@@ -1372,6 +1375,23 @@ class Round:
     def _move(self, a: Agent, act: Action):
         a.moving = False
         a.relocating = False
+        if a.transit:
+            # auf der Leiter, am Seil oder über eine Stufe: Position wandert stetig zum Einstieg,
+            # statt am Durchgang zu springen
+            t0, t1, p0, p1, nxt, link = a.transit
+            u = min(1.0, max(0.0, (self.t - t0) / max(t1 - t0, DT)))
+            a.x, a.y = p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u
+            a.moving = True
+            if u >= 1.0:
+                a.transit = None
+                self._enter(a, nxt, link, (p1[0], p1[1]), 0.0)
+                if a.wp:
+                    a.wp.pop(0)
+                if len(a.wp) <= 1:
+                    a.stair = None
+                if not a.wp:
+                    a.wp_room = None
+            return
         if a.down:
             # am Boden: nur kriechen, sonst nichts
             act.hold = act.plant = act.defuse = False
@@ -1443,6 +1463,24 @@ class Round:
                 self.defused = True
             return
         a.channel = 0.0
+        if a.stair and a.wp_switch == 3 and a.wp_room and len(a.wp) in (2, 3) and self._on_stair(a):
+            # mitten auf der Treppe: wer hält, bleibt auf den Stufen stehen; wer woandershin will, geht die
+            # Treppe erst zu Ende (vorher lief man von der halben Treppe quer in den Raum und die Höhe sprang)
+            if act.hold:
+                return
+            i = act.path.index(a.room) if act.path and a.room in act.path else -1
+            onward = len(a.wp) == 3 and i >= 0 and i + 1 < len(act.path) and act.path[i + 1] == a.wp_room
+            if not onward:
+                step = SPEED.get(act.speed, 2.8) * BUILDS[a.build].speed * DT
+                if self._walk(a, a.wp[0][0], a.wp[0][1], step, direct=True):
+                    if len(a.wp) == 3 and a.room != a.wp_room:
+                        link = self.L.link(a.room, a.wp_room)
+                        self._enter(a, a.wp_room, link, (a.x, a.y), CROSS_COST.get(link.kind, 0.3) * 0.6)
+                    a.wp.pop(0)
+                    a.moving = True
+                    if len(a.wp) <= 1:
+                        a.stair = None
+                return
         if act.hold or not act.path or a.room not in act.path:
             self._drift(a, act.cover if act.hold else None, act.speed_ms, act.look)
             return
@@ -1454,6 +1492,9 @@ class Round:
         link = self.L.link(a.room, nxt)
         if link is None:
             return
+        if a.wp_room == nxt and a.stair and a.wp_switch == 3 and len(a.wp) in (2, 3) and not self._on_stair(a):
+            a.wp_room = None    # zwischendurch von der Treppe weggegangen: Weg neu ansetzen, nicht quer zurück auf die Stufen
+            a.stair = None
         if a.wp_room != nxt:
             pts = self.G.waypoints(a.room, nxt)
             if link.kind == "soft_wall" and link.key in self.destroyed:
@@ -1478,6 +1519,7 @@ class Round:
         tx, ty = a.wp[0]
         # auf der Treppe selbst geradeaus (der Lauf liegt in beiden Räumen)
         crossing = a.wp_switch == 3 and len(a.wp) in (2, 3)
+        x0, y0 = a.x, a.y
         if not self._walk(a, tx, ty, speed, direct=crossing):
             a.cover = None
             return
@@ -1499,25 +1541,27 @@ class Round:
                 a.busy_until = self.t + 1.2
                 self._noise(a, a.room, 2)
                 return
-            a.prev_room = a.room
-            a.room, a.floor = nxt, self.L.rooms[nxt].floor
+            nf = self.L.rooms[nxt].floor
             # einen Schritt in den neuen Raum hinein, nicht auf der Wandlinie stehen bleiben
-            if a.wp_switch == 2:
-                a.x, a.y = self.G.nearest_cell(nxt, (a.x, a.y))
-            a.route_key = None
-            a.busy_until = self.t + CROSS_COST.get(link.kind, 0.3) * 0.6
-            if self.L.rappel(link):
-                # Abseilen: dauert und ist zu hören (Seil, Fenster)
-                a.busy_until += 3.5
-                for e in self.enemies(a):
-                    if e.room in self.L.hops(nxt, 1):
-                        e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
-            if a.team == "attack" and link.key in self.wires:
-                # Stacheldraht: bremst und macht Lärm
-                a.busy_until += 1.5
-                self._noise(a, nxt, 2, 0.7)
-            if a.team == "attack" and self.defuser_room == nxt and not a.down:
-                a.has_defuser, self.defuser_room = True, None
+            into = self.G.nearest_cell(nxt, (a.x, a.y)) if a.wp_switch == 2 else (a.x, a.y)
+            gap = math.hypot(into[0] - a.x, into[1] - a.y)
+            cross = CROSS_COST.get(link.kind, 0.3) * 0.6
+            if a.wp_switch == 2 and (gap > 0.8 or nf != a.floor):
+                # der Einstieg liegt nicht direkt hier (Leiter, Abseilen, Geländestufe): hinübersteigen.
+                # Bis man drüben ankommt, ist man noch im alten Raum (am Seil hängt man draußen).
+                dur = cross
+                if self.L.rappel(link):
+                    # Abseilen: dauert und ist zu hören (Seil, Fenster)
+                    dur += 3.5
+                    for e in self.enemies(a):
+                        if e.room in self.L.hops(nxt, 1):
+                            e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
+                dur = max(dur, gap / TRANSIT_SPEED + abs(nf - a.floor) * TRANSIT_FLOOR)
+                a.busy_until = self.t + dur
+                a.transit = (self.t, a.busy_until, (a.x, a.y, a.floor), (into[0], into[1], nf), nxt, link)
+                a.moving = True
+                return
+            self._enter(a, nxt, link, into, cross)
         a.wp.pop(0)
         a.moving = True
         if len(a.wp) <= 1:
@@ -1526,7 +1570,24 @@ class Round:
             a.wp_room = None
         elif self.t >= a.busy_until:
             # Wegpunkt erreicht kostet keinen Tick: gleich weiter zum nächsten (sonst stockt der Lauf an jedem Punkt)
-            self._walk(a, a.wp[0][0], a.wp[0][1], speed, direct=a.wp_switch == 3 and len(a.wp) in (2, 3))
+            # aber nur mit dem Rest des Schritts, sonst wäre man an jedem Wegpunkt doppelt so schnell
+            rest = speed - math.hypot(a.x - x0, a.y - y0)
+            if rest > 0.05:
+                self._walk(a, a.wp[0][0], a.wp[0][1], rest, direct=a.wp_switch == 3 and len(a.wp) in (2, 3))
+
+    def _enter(self, a: Agent, nxt: str, link, into, busy: float):
+        """Raumwechsel: ab jetzt steht der Agent im neuen Raum."""
+        a.prev_room = a.room
+        a.room, a.floor = nxt, self.L.rooms[nxt].floor
+        a.x, a.y = into
+        a.route_key = None
+        a.busy_until = self.t + busy
+        if a.team == "attack" and link.key in self.wires:
+            # Stacheldraht: bremst und macht Lärm
+            a.busy_until += 1.5
+            self._noise(a, nxt, 2, 0.7)
+        if a.team == "attack" and self.defuser_room == nxt and not a.down:
+            a.has_defuser, self.defuser_room = True, None
 
     def _look_around(self, a: Agent, heading: float):
         """Umschauen beim Laufen: Türen, Fenster und Treppen des Raums kurz checken, besonders
@@ -1631,15 +1692,29 @@ class Round:
 
     def _floor_z(self, a: Agent):
         """Etage für die Darstellung; auf der Treppe anteilig zwischen den Etagen."""
+        if a.transit and a.alive:
+            t0, t1, p0, p1 = a.transit[:4]
+            u = min(1.0, max(0.0, (self.t - t0) / max(t1 - t0, DT)))
+            return round(p0[2] + (p1[2] - p0[2]) * u, 2)
         st = a.stair
         # nur auf dem Lauf selbst (zwischen unterem und oberem Ende), nicht schon auf dem Weg dorthin:
         # sonst schwebte ein Bot, der hinter dem Treppenende steht, eine Etage zu hoch
         if not st or not a.alive or not (a.wp_switch == 3 and len(a.wp) in (2, 3)):
             return a.floor
+        if not self._on_stair(a):
+            return a.floor      # von der Treppe weggegangen (z. B. ins Gefecht): steht auf seiner Etage
         (x0, y0, f0), (x1, y1, f1) = st
         L2 = (x1 - x0) ** 2 + (y1 - y0) ** 2 or 1.0
         u = max(0.0, min(1.0, ((a.x - x0) * (x1 - x0) + (a.y - y0) * (y1 - y0)) / L2))
         return round(f0 + (f1 - f0) * u, 2)
+
+    def _on_stair(self, a: Agent) -> bool:
+        """Steht der Agent wirklich auf dem Treppenlauf (zwischen den Enden, nicht daneben)?"""
+        (x0, y0, _), (x1, y1, _) = a.stair
+        L2 = (x1 - x0) ** 2 + (y1 - y0) ** 2 or 1.0
+        u = ((a.x - x0) * (x1 - x0) + (a.y - y0) * (y1 - y0)) / L2
+        off = abs((a.x - x0) * (y1 - y0) - (a.y - y0) * (x1 - x0)) / math.sqrt(L2)
+        return -0.1 <= u <= 1.1 and off <= 1.0
 
     def _jitter(self, a: Agent):
         """Kleine Körperbewegung beim Stehen, aber nie in die Wand hinein."""
@@ -1677,6 +1752,15 @@ class Round:
             f = min(1.0, step / d) if d > 0 else 1.0
             a.x += (px - a.x) * f
             a.y += (py - a.y) * f
+            if not direct:
+                # Möbelkante gestreift (der letzte Abschnitt zu einem Punkt neben einem Möbel): herausschieben
+                for x0, y0, x1, y1 in self.G.prop_rects.get(a.room, ()):
+                    if x0 < a.x < x1 and y0 < a.y < y1:
+                        dx, dy = min(a.x - x0, x1 - a.x), min(a.y - y0, y1 - a.y)
+                        if dx <= dy:
+                            a.x = x0 - 0.01 if a.x - x0 < x1 - a.x else x1 + 0.01
+                        else:
+                            a.y = y0 - 0.01 if a.y - y0 < y1 - a.y else y1 + 0.01
             a.moving = True
             return False
 

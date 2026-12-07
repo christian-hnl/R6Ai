@@ -56,7 +56,7 @@
   {"a": "besprechung", "b": "archiv", "kind": "door"},
   {"a": "bad", "b": "dach", "kind": "window"},
   {"a": "dach", "b": "archiv", "kind": "hatch", "oneway": true},
-  {"a": "dach", "b": "parkplatz", "kind": "ladder"},
+  {"a": "dach", "b": "gasse", "kind": "ladder"},
   {"a": "archiv", "b": "buero", "kind": "hatch", "oneway": true}
  ],
  "sites": [

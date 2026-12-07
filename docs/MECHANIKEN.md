@@ -35,9 +35,9 @@ oder wäre eine Inhaltskopie)
 | Sprint, Laufen, Gehen, Schleichen | ✅ | `SPEED`, `LOUD` | – |
 | Hocken, Liegen, Lehnen | ✅ | `Action.stance`, `Action.lean`, wirkt auf Treffer und Entdecken | Lehnen verschiebt die Sichtlinie nicht geometrisch |
 | Körperbau: schnell und dünn bis langsam und zäh [P] | ✅ neu | `weapons.BUILDS` (100/110/125 HP [P], Tempo- und Lärmfaktor [S]) | – |
-| Abseilen (Rappel) | 🟡 | Zeit- und Lärmkosten für Fenster im Obergeschoss | kein Hängen am Fenster, kein Kopfüber-Peek |
+| Abseilen (Rappel) | 🟡 | Zeit- und Lärmkosten für Fenster im Obergeschoss; man steigt stetig die Fassade hoch und ist bis zum Einstieg draußen (`Agent.transit`) | kein Hängen am Fenster, kein Kopfüber-Peek |
 | Über Hindernisse/Fenster springen (Vault) | 🟡 | Kosten pro Durchgang (`CROSS_COST`) | – |
-| Leitern, Luken fallen lassen | ✅ | `oneway`-Links | – |
+| Leitern, Luken fallen lassen | ✅ | `oneway`-Links; Leitern, Luken und Geländestufen werden stetig überwunden (`Agent.transit`, `TRANSIT_SPEED`, `TRANSIT_FLOOR` [S]), niemand springt mehr von Punkt zu Punkt | – |
 | Bewegungsgeräusche, Stillstehen | ⛔ | Thread „Zerstörbare Wände und Bewegungssounds“ | – |
 
 ## 3. Waffen und Schaden
@@ -176,6 +176,11 @@ Replay: `prep` (`duration`, `frames` mit t von -45 bis 0: Verteidiger `[id, x, y
 Drohnen), Ereignis `prep` zusätzlich `undone` (nicht geschaffte Aufgaben) und `drones_lost`, `setup.site_found`;
 Ereignisse aus der Vorbereitung stehen bei `t` 0 und tragen die echte Zeit in `prep_t`. Scorecard: 79 von 94
 (vorher 81, Unterschied liegt im Rauschen von rund ±4 Punkten Angriffs-Winrate je Zelle).
+
+**Positionssprünge (2026-12-07):** Bots sprangen an Leitern, beim Abseilen, an der Stufe Campfire/Patio, mitten auf
+Treppen und (seit dem Bewegungsnetz) an Wegpunkten: 101 Sprünge in 20 Gold-Runden je Map, jetzt 0
+(`tests/test_jumps.py`). Die Dachleiter im Lagerhaus hing an einem 28 m entfernten Außenbereich und führt jetzt
+von der Gasse aufs Dach. Wer auf der Treppe hält, bleibt auf den Stufen stehen. Replay unverändert.
 
 ## Quellen zum Nachprüfen der [P]-Regeln
 
