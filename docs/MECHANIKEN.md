@@ -1,6 +1,6 @@
 # Spielmechaniken: Vorbild gegen Simulator (Lückenanalyse)
 
-Stand: 2026-12-06. Diese Liste vergleicht die Mechaniken des Vorbilds (taktischer 5-gegen-5-Shooter
+Stand: 2026-12-07. Diese Liste vergleicht die Mechaniken des Vorbilds (taktischer 5-gegen-5-Shooter
 mit Bombe, Zerstörung und Aufklärung) mit dem, was `r6sim` heute abbildet, und legt fest, in welcher
 Reihenfolge der Rest gebaut wird.
 
@@ -53,7 +53,7 @@ oder wäre eine Inhaltskopie)
 | Anlegen (ADS), Sprint-Verzögerung | ✅ neu | `Round._ads`: aus dem Laufen/Sprint später schussbereit | Hüftfeuer als eigene Wahl fehlt |
 | Rückstoß | 🟡 | Trefferchance fällt in langen Salven, je Waffe anders (`Weapon.recoil`) | kein Muster, kein Gegenziehen |
 | Schrot | 🟡 | ein Schuss, Schaden und Trefferchance stark distanzabhängig | keine einzelnen Kugeln |
-| Durchschuss durch weiche Wände/Barrikaden | 🟡 | `_wallbangs`, jetzt mit Schadensfaktor je Waffe [S] | nur Raum-zu-Raum mit frischer Info; kein Durchschuss durch Körper oder Möbel |
+| Durchschuss durch weiche Wände, Böden, Decken, Barrikaden, Luken | ✅ neu | echte Schussbahn `Destruction.trace`: jede Fläche kostet Schaden je nach Material und Waffe (`MATERIALS`, `Weapon.wall`, `PENETRATION`) [S], harte und verstärkte Flächen halten; KI entscheidet über `Action.wallbang` | kein Durchschuss durch Körper oder Möbel |
 | Schalldämpfer, Visiere, Aufsätze | ❌ | – | Paket 5 (Schalldämpfer wirkt auf Hören, das ist trainingsrelevant) |
 | Nahkampf | 🟡 | nur zum Löcher schlagen in der Vorbereitung | kein Nahkampf-Kill |
 
@@ -71,11 +71,18 @@ oder wäre eine Inhaltskopie)
 | Mechanik | Status | Im Simulator | Lücke |
 |---|---|---|---|
 | Weiche Wände sprengen, Luken, Verstärken (10 pro Team) | ✅ | `destroyed`, `reinforced`, `_try_breach` | – |
-| Barrikaden an Türen/Fenstern | ✅ | `barricades` | Barrikaden wieder aufbauen fehlt |
-| Rotations- und Schusslöcher | ✅ | `Action.destroy`, `Action.peek` | – |
-| Harte Durchbrüche und deren Abwehr (Strom, Störer) | 🟡 | `hard_breach` ohne Gegenmittel | Paket 4 |
-| Feinere Wandzerstörung (Löcher schießen, Teilflächen) | ⛔ | Thread „Zerstörbare Wände und Bewegungssounds“ | – |
-| Böden/Decken von oben oder unten öffnen (vertikales Spiel) | ❌ | nur Luken | Paket 6 |
+| Teilweise Zerstörung: Einschusslöcher, Nahkampf, Granate, Ladung, jedes Loch mit Lage und Größe | ✅ | `r6sim/destruction.py` (`Hole`), Sicht und Schüsse nur durchs Loch, Durchsteigen erst ab Mindestgröße | Holzständer in der Wand bleiben nicht einzeln stehen |
+| Rotations- und Schusslöcher (Murder-Holes) | ✅ | `Action.destroy`, `Action.peek`, im Spiel `Action.open_wall` | – |
+| Schrotflinte öffnet Wände schnell | ✅ neu | `_open_wall` mit Schrot: nach wenigen Schüssen ein Durchstieg [S] | Bots nutzen es nur beim Sichtloch |
+| Wallbangs: Schadensreduktion nach Material, mehrere Flächen hintereinander | ✅ neu | `Destruction.trace`, `pierce_factor`; Wand 1,0 · Barrikade 0,5 · Luke 1,2 · Boden 1,5 (Dicke [S]); 1 bis 3 Flächen je Waffenklasse [S] | – |
+| Nachziehen hinter die Wand, Zurückschießen bei Treffer durch die Wand | ✅ neu | `Brain._wallbang` (Rate nach Rang-Wert `wallbang`), Trefferlage aus der echten Schussbahn | – |
+| Böden/Decken von oben oder unten durchschießen (Vertikalspiel) | ✅ neu | Schussbahn über eine Etage, Einschüsse werden zu Bodenlöchern mit Sichtlinie; `Action.open_wall {"floor": …}` | Böden lassen sich nicht zum Durchsteigen öffnen (wie im Vorbild: Balken bleiben), harte Böden nur per Map-Schlüssel `hard_floor` |
+| Luken: sprengen, verstärken, weiche Luke zerschießen | ✅ | `hatch`-Links, `HATCH_BREAK_HITS` [S] | von unten öffnen nur per Beschuss |
+| Barrikaden an Türen/Fenstern | ✅ | `barricades`; Einschüsse machen Sichtlöcher (`BAR_PEEK_HITS`), viele Einschüsse oder eine Granate zerstören sie, Nahkampf wie bisher | – |
+| Barrikade wieder aufbauen | ✅ neu | `Action.barricade` (2,5 s [S], hörbar), Verteidiger tun es je nach Rang, wenn es ruhig ist | Angreifer verbarrikadieren nicht |
+| Sprengladung: Wirkung hinter der Wand nach Abstand, auch auf Mitspieler | ✅ neu | `_breach_blast` (`BREACH_DMG`, `BREACH_REACH`) [S]; Ansetzen ist nebenan zu hören | Ladung lässt sich nicht abschießen |
+| Harter Durchbruch | 🟡 | `hard_breach`: 3,5 s, die ganze Zeit laut, wenig Druck dahinter | Abwehr (Strom, Störer) fehlt: Paket 4 |
+| Schall durch Öffnungen | ✅ neu | `Round._hear`: offene Türen und Löcher tragen weiter, verstärkte und harte Wände dämpfen, auch nach oben und unten; Schritte nebenan leiser hinter verstärkten Wänden (`_muffle`) [S] | Richtung bleibt der Raum, nicht die Öffnung |
 
 ## 6. Aufklärung
 
@@ -153,6 +160,12 @@ Replay: Ereignisse `down`, `revive`, `reload`; `kill.weapon` kann `bleed` sein; 
 
 **Paket 2/3:** `Observation.cameras`, `Action.observe`. Replay: `cameras` (ID, Raum, Position),
 Ereignisse `cam_spot`, `camera_destroyed`, pro Frame `observing`.
+
+**Zerstörung (Thread „Zerstörung und Wallbangs“, 2026-12-07):** `Observation.barricades`;
+`Action.wallbang` (`{"id", "room", "sure"}`: ohne Sicht dorthin schießen, wo man den Gegner vermutet),
+`Action.barricade` (Link-Key einer Tür/eines Fensters am eigenen Raum). Replay: `wallbang` mit Schussbahn
+(`x, y, z` nach `x2, y2, z2`, `through`: durchschlagene Flächen, `n`: Kugeln), `kill.through` (Kill durch
+eine Fläche), `barricade.how` (`melee`/`shot`/`blast`), `barricade_hole`, `barricade_up`.
 
 ## Quellen zum Nachprüfen der [P]-Regeln
 

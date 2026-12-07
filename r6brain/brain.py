@@ -133,6 +133,10 @@ class Brain:
         self.tried_open: set = set()               # Wände/Böden, an denen man schon ein Loch versucht hat
         self.redrive_t = -1.0
         self.still_pick = (False, -1.0, None)      # (still?, bis wann, Raum)
+        self.bar_start: set | None = None          # Barrikaden zu Rundenbeginn (Verteidiger)
+        self.bar_tried: set = set()
+        self.wb_last: tuple = (-1, -99.0)          # letzter Schuss durch die Wand: (Gegner, Zeit)
+        self.bar_doing: tuple | None = None
         self.vertical_room: str | None = None      # Raum über der Site (Vertikalspiel von oben)
         self.vertical_below: str | None = None
         self.staged = False
@@ -289,7 +293,92 @@ class Brain:
             a.watch = w
         if a.hold and not a.plant and not a.defuse:
             self._stillness(obs, a)
+        self._rebarricade(obs, a)
+        self._wallbang(obs, a)
         return a
+
+    # ------------------------------------------------------------ Zerstörung nutzen
+    WB_SURE = {"seen": 0.9, "intel": 0.8, "hit": 0.5, "heard": 0.55, "callout": 0.3}
+
+    def _wallbang(self, obs: Observation, a: Action):
+        """Durch Wand, Boden oder Decke schießen, wenn man weiß, wo jemand steht, ihn aber nicht sieht.
+        Drei Anlässe: der Gegner ist eben hinter einer weichen Wand verschwunden (nachziehen), man
+        wird selbst durch die Wand getroffen (zurückschießen), oder frische Info von Drohne, Kamera,
+        Schritten oder Ansage (selten, je nach Rang). Ob die Kugel durchkommt, entscheidet die Engine;
+        hier zählt nur, was der Spieler sieht: weiche Wand, Barrikade, Raum darüber oder darunter."""
+        if (a.engage is not None or obs.visible_enemies or obs.reloading or obs.ammo <= 0 or a.plant
+                or a.defuse or a.open_wall or a.barricade or a.revive is not None or obs.blinded
+                or obs.me.downed):
+            return
+        me = obs.me.room
+        r0 = self.L.rooms[me]
+        best = None
+        for e in self.known.values():
+            age = obs.t - e.t
+            if age > 3.0 or e.room == me or e.room in obs.smoked:
+                continue
+            r = self.L.rooms[e.room]
+            link = self.L.link(me, e.room)
+            if link is not None:
+                soft = link.kind == "soft_wall" and link.key not in obs.reinforced and link.key not in obs.destroyed
+                if not (soft or link.key in obs.barricades or (link.kind == "hatch" and link.key not in obs.reinforced
+                                                               and link.key not in obs.destroyed)):
+                    continue
+            elif abs(r.floor - r0.floor) == 1:
+                if math.hypot(r.x - r0.x, r.y - r0.y) > 9.0 or r.outside or r0.outside:
+                    continue
+            elif r.floor != r0.floor or math.hypot(r.x - r0.x, r.y - r0.y) > 12.0 or self.L.hops(me, 2).get(e.room) != 2:
+                continue
+            if best is None or e.t > best.t:
+                best = e
+        if best is None:
+            return
+        age = obs.t - best.t
+        if best.source == "seen" and age < 1.2:
+            rate = 0.5 * self.p.wallbang          # nachziehen: der Gegner ist gerade erst hinter die Wand
+        elif best.source == "hit":
+            rate = 0.2 * self.p.wallbang
+        else:
+            rate = 0.10 * self.p.wallbang
+        if self.wb_last[0] == best.id and obs.t - self.wb_last[1] < 2.5:
+            rate = max(rate, 0.5)                 # einmal angefangen, wird die Stelle weiter beharkt
+        if self.util_rng.random() >= rate:
+            return
+        self.wb_last = (best.id, obs.t)
+        sure = self.WB_SURE.get(best.source, 0.4) * max(0.3, 1.0 - age / 6.0)
+        a.wallbang = {"id": best.id, "room": best.room, "sure": round(sure, 2)}
+        a.note = (a.note + " | schießt durch die Wand nach " + self.L.rooms[best.room].name).strip(" |")
+
+    def _rebarricade(self, obs: Observation, a: Action):
+        """Verteidiger bauen eine eingeschlagene Barrikade am eigenen Raum wieder auf, wenn es ruhig ist
+        (bremst den nächsten Angreifer und macht ihn hörbar). Schwache Spieler denken selten daran."""
+        if self.team != "defend" or obs.planted:
+            return
+        if self.bar_start is None:
+            self.bar_start = set(obs.barricades)
+        if self.bar_doing and self.bar_doing in obs.barricades:
+            self.bar_tried.add(self.bar_doing)    # steht wieder: fertig
+        if not a.hold or a.engage is not None or a.open_wall or obs.t < 15:
+            return
+        me = obs.me.room
+        gone = [k for k in self.bar_start if me in k[:2] and k not in obs.barricades and k not in self.bar_tried]
+        if not gone:
+            return
+        near = self.L.hops(me, 1)
+        if any(e.room in near and obs.t - e.t < 15 for e in self.known.values()):
+            return
+        key = gone[0]
+        if self.bar_doing and key != self.bar_doing:
+            return                                # eine pro Runde reicht, sonst baut man nur noch
+        if key != self.bar_doing:
+            if self.util_rng.random() > 0.05 + 0.3 * self.skill:
+                self.bar_tried.add(key)
+                return
+            self.bar_doing = key
+        a.barricade = key
+        a.hold = True
+        a.still = False
+        a.note = "baut die Barrikade wieder auf"
 
     def _cameras(self, obs: Observation, a: Action):
         """Verteidiger schauen beim Halten zwischendurch auf die Kameras, solange es ruhig ist:

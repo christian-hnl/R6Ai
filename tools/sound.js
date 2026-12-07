@@ -277,6 +277,7 @@ export function createSound() {
       if (e.type === 'kill') S.hit(at(e.victim) || p, e.hs);
       else if (e.type === 'wallbang') S.shot(p, W(e.by), 0);
       else if (e.type === 'barricade') S.wood(p, 3);
+      else if (e.type === 'barricade_up') S.wood(p, 2);
       else if (e.type === 'breach' && e.how === 'melee') S.wood(p, 5);
       else if (e.type === 'breach') {
         const charged = R.events.some(g => g.type === 'gadget' && g.by === e.by && (g.gadget === 'breach' || g.gadget === 'hard_breach') && e.t - g.t < 5 && e.t >= g.t);

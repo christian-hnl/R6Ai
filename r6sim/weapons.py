@@ -47,6 +47,9 @@ WEAPONS = {w.id: w for w in (
     Weapon("pistol", "Pistole P9", "pistol", 42, 330, 15, 1.6, 0.20, 12, 22, 0.6, recoil=0.6),
 )}
 
+# So viele weiche Flächen (Wand, Boden, Barrikade, Luke) durchschlägt eine Kugel höchstens [S]
+PENETRATION = {"dmr": 3, "lmg": 3, "assault_rifle": 2, "smg": 2, "pistol": 1, "shotgun": 1}
+
 SWAP_TIME = 0.55          # Waffenwechsel [S]
 SPRINT_OUT = 0.25         # aus dem Sprint zusätzlich bis zum ersten Schuss [S]
 LIMB_SHARE = 0.3          # Anteil der Körpertreffer, die nur Arm oder Bein treffen [S]

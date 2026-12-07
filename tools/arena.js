@@ -265,21 +265,33 @@ function buildState() {
     if (e.type === 'gadget' && e.gadget === 'breach' && Array.isArray(e.target) && !S.reinforced.has(pairKey(...e.target)) && !geoHole.has(pairKey(...e.target))) wallGone(pairKey(...e.target), e.t + 0.5);
   }
   // Barrikaden an Türen (bis sie eingeschlagen oder gesprengt werden)
-  const barrEnd = {};
+  // Eine Barrikade kann zerschossen (Löcher, man sieht durch), eingeschlagen und wieder aufgebaut werden:
+  // pro Tür mehrere Zeitabschnitte.
+  const barrSpans = [], barrOpen = {};
+  for (const [a, b] of prep.barricades || []) barrOpen[pairKey(a, b)] = { a, b, from: 0, holes: null };
   for (const e of ev) {
-    const tg = (e.type === 'barricade' || (e.type === 'gadget' && e.gadget === 'breach')) && Array.isArray(e.target) ? pairKey(...e.target) : null;
-    if (tg && barrEnd[tg] == null) barrEnd[tg] = e.t;
+    if (!Array.isArray(e.target)) continue;
+    const key = pairKey(...e.target), cur = barrOpen[key];
+    if ((e.type === 'barricade' || (e.type === 'gadget' && e.gadget === 'breach')) && cur) { barrSpans.push({ ...cur, to: e.t }); delete barrOpen[key]; }
+    else if (e.type === 'barricade_hole' && cur && cur.holes == null) cur.holes = e.t;
+    else if (e.type === 'barricade_up' && !cur) barrOpen[key] = { a: e.target[0], b: e.target[1], from: e.t, holes: null };
   }
-  for (const [a, b] of prep.barricades || []) {
+  for (const cur of Object.values(barrOpen)) barrSpans.push({ ...cur, to: Infinity });
+  for (const { a, b, from, to: end, holes } of barrSpans) {
     const o = openingOf(a, b); if (!o) continue;
-    const key = pairKey(a, b), end = barrEnd[key] ?? Infinity;
+    const key = pairKey(a, b) + (from ? '@' + from : '');
     const g = new THREE.Group();
+    if (holes != null) for (let i = 0; i < 4; i++) {   // Einschusslöcher: durch die Bretter kann man jetzt sehen
+      const hw = 0.14 + hash(key + 'h' + i) * 0.16;
+      const hl = panel({ ...o, x: o.x + (o.along === 'x' ? (hash(key + 'hx' + i) - 0.5) * o.w * 0.7 : 0), y: o.y + (o.along === 'y' ? (hash(key + 'hx' + i) - 0.5) * o.w * 0.7 : 0), w: hw }, 0.09, MAT.hole, hw, o.z + 0.7 + hash(key + 'hz' + i) * 1.0);
+      add(hl, holes, end, 'hole');
+    }
     for (let i = 0; i < 5; i++) {
       const pl = panel({ ...o, w: o.w * 0.98 }, 0.05, MAT.plank, 0.32, o.z + 0.25 + i * 0.42);
       pl.rotation.z += (hash(key + i) - 0.5) * 0.04;
       g.add(pl);
     }
-    add(g, 0, end, 'barricade');
+    add(g, from, end, 'barricade');
     // Splitter kurz nach dem Einschlagen
     if (end < Infinity) for (let i = 0; i < 4; i++) {
       const sp = panel({ ...o, w: o.w * 0.35 }, 0.05, MAT.plank, 0.18, o.z);
@@ -538,7 +550,7 @@ function updateOverlays(t, pos, ov, sel, cut) {
     }
     for (const e of F.replay.events) {
       if (r > 70 || e.t > t || t - e.t > 1.5) continue;
-      if (!['gadget', 'breach', 'barricade', 'kill', 'wallbang', 'hole'].includes(e.type)) continue;
+      if (!['gadget', 'breach', 'barricade', 'barricade_up', 'kill', 'wallbang', 'hole'].includes(e.type)) continue;
       const p = e.room ? roomPos(e.room) : e.wall ? roomPos(e.wall[0]) : null; if (!p) continue;
       const ph = (t - e.t) / 1.5, ring = ringAt(r++); ring.visible = true;
       ring.position.set(p.x, -p.y, p.z + 0.08); ring.scale.setScalar(0.5 + ph * 22);
@@ -795,6 +807,16 @@ function render(st) {
     P.set([s.x + Math.cos(yaw) * 0.8, s.y + Math.sin(yaw) * 0.8, s.z + 1.3, tg.x, tg.y, tg.z + 1.2], n * 6);
     C.set([1, 1, 0.85, col.r, col.g, col.b], n * 6);
     n++;
+  }
+  // Schüsse durch Wand, Boden oder Decke: Bahn vom Schützen bis zur vermuteten Stelle
+  if (flick) for (const e of F.replay.events) {
+    if (e.type !== 'wallbang' || e.x == null || e.t > t || t - e.t > 0.6 || n >= 58) continue;
+    for (let i = 0; i < 2; i++) {
+      const j = i ? 0.25 : -0.25;
+      P.set([e.x, -e.y, e.z, e.x2 + j * hash(e.t + 'a' + i), -e.y2 + j * hash(e.t + 'b' + i), e.z2 + j], n * 6);
+      C.set([1, 1, 0.85, 1, 0.55, 0.2], n * 6);
+      n++;
+    }
   }
   tracerGeo.setDrawRange(0, n * 2);
   tracerGeo.attributes.position.needsUpdate = tracerGeo.attributes.color.needsUpdate = true;
