@@ -52,11 +52,7 @@ PENETRATION = {"dmr": 3, "lmg": 3, "assault_rifle": 2, "smg": 2, "pistol": 1, "s
 
 SWAP_TIME = 0.55          # Waffenwechsel [S]
 SPRINT_OUT = 0.25         # aus dem Sprint zusätzlich bis zum ersten Schuss [S]
-LIMB_SHARE = 0.3          # Anteil der Körpertreffer, die nur Arm oder Bein treffen [S]
-LIMB_FACTOR = 0.75        # Schaden an Arm/Bein [S]
-HS_CAL = 0.58             # Anteil der Kopftreffer des Zielmodells, die wirklich den Kopf treffen: mit
-                          # mehr Lebenspunkten und Am-Boden-Liegen wäre der Headshot-Anteil der Kills
-                          # sonst weit über dem Zielband der Recherche (kalibriert) [S]
+LIMB_FACTOR = 0.75        # Schaden an Arm/Bein [S]; welche Zone getroffen ist, bestimmt r6sim/aim.py
 RESERVE_MAGS = 5          # Ersatzmagazine für die Hauptwaffe [S]
 
 

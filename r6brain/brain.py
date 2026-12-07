@@ -92,6 +92,7 @@ class Brain:
         self.speed_pick = (None, -1.0)   # gewähltes Lauftempo bleibt ein paar Sekunden gleich
         self.sprint_roll = self.rng.random()
         self.watch_pick = (None, -1.0, None, -1.0)
+        self.aim_choice: dict[int, str] = {}     # pro Gegner: auf Kopf oder Körper zielen
         self.hw_play: bool | None = None        # spielt diese Runde den harten Durchbruch im Team
         self.hw_wait = 25.0                      # so lange wartet man an der Wand aufeinander (s)
         self.hw_given_up: set = set()
@@ -1048,6 +1049,14 @@ class Brain:
         # erst die, die noch schießen können; wer am Boden liegt, kommt danach dran
         tgt = min(targets, key=lambda e: (e.downed, 0 if e.room == obs.me.room else 1))
         a.engage = tgt.id
+        if tgt.id not in self.aim_choice:
+            # Kopf oder Körper: pro Gegner einmal entschieden. Gute Spieler zielen öfter auf den Kopf,
+            # auf Distanz oder mit wenig Munition lohnt eher der Körper. Gelernt wird die Tendenz.
+            ph = max(0.03, min(0.9, 1.8 * (self.p.crosshair - 0.15)))
+            far = (tgt.dist or 0.0) > 14.0
+            self.aim_choice[tgt.id] = self._decide("aim", ["head", "body"], [ph, 1 - ph], obs,
+                                                   (far, tgt.room == obs.me.room, obs.ammo / max(1, obs.mag)))
+        a.aim = self.aim_choice[tgt.id]
         if tgt.id not in self.contact:
             # Pro Kontakt einmal entscheiden: stehen und schießen oder weiterlaufen/chasen
             # Verteidiger laufen selten nach draußen hinterher (dort sind sie offen für den ganzen Spawn)

@@ -44,16 +44,18 @@ oder wäre eine Inhaltskopie)
 
 | Mechanik | Status | Im Simulator | Lücke |
 |---|---|---|---|
-| Kopftreffer tötet sofort [P] | ✅ | `HumanModel.shot` → `hs` | – |
+| Kopftreffer tötet sofort [P] | ✅ | Trefferzone Kopf im Zielmodell (`r6sim/aim.py`) | – |
 | Schaden pro Waffe, Feuerrate | ✅ neu | `weapons.WEAPONS` (6 Klassen, alle Werte [S]) | – |
 | Schadensabfall über Distanz | ✅ neu | `Weapon.falloff` | – |
-| Arm/Bein weniger Schaden | ✅ neu | `LIMB_FACTOR` 0,75 [S] | keine Trefferzonen-Geometrie |
+| Arm/Bein weniger Schaden | ✅ | Trefferzone Beine, `LIMB_FACTOR` 0,75 [S] | Arme sind keine eigene Zone |
 | Magazin, Nachladen, Ersatzmagazine | ✅ neu | `Agent.ammo`, `Action.reload`, automatisches Nachladen bei leerem Magazin | Nachladen lässt sich nicht mittendrin abbrechen und fortsetzen |
 | Zweitwaffe, Waffenwechsel | ✅ neu | Pistole, `Action.weapon`, `SWAP_TIME` [S] | – |
 | Anlegen (ADS), Sprint-Verzögerung | ✅ neu | `Round._ads`: aus dem Laufen/Sprint später schussbereit | Hüftfeuer als eigene Wahl fehlt |
-| Rückstoß | 🟡 | Trefferchance fällt in langen Salven, je Waffe anders (`Weapon.recoil`) | kein Muster, kein Gegenziehen |
-| Schrot | 🟡 | ein Schuss, Schaden und Trefferchance stark distanzabhängig | keine einzelnen Kugeln |
+| Rückstoß | ✅ neu | jeder Schuss hebt das Fadenkreuz (`RECOIL_KICK` mal `Weapon.recoil`), der Spieler zieht je nach Können einen Teil gegen (`aim.control`), lange Salven streuen mehr [S] | kein festes Muster je Waffe |
+| Schrot | 🟡 | ein Schuss mit breiter Garbe (`SHOT_CONE`), Schaden stark distanzabhängig, Kopf tötet nur ganz nah | keine einzelnen Kugeln |
 | Durchschuss durch weiche Wände, Böden, Decken, Barrikaden, Luken | ✅ neu | echte Schussbahn `Destruction.trace`: jede Fläche kostet Schaden je nach Material und Waffe (`MATERIALS`, `Weapon.wall`, `PENETRATION`) [S], harte und verstärkte Flächen halten; KI entscheidet über `Action.wallbang` | kein Durchschuss durch Körper oder Möbel |
+| Fadenkreuz und Trefferzonen | ✅ neu | `r6sim/aim.py`: jeder Schuss hat einen Einschlagpunkt aus Zielpunkt (Kopf oder Körper, `Action.aim`), Zielfehler (groß nach einem Schwenk, klein beim Vorzielen, wird nachgeführt), Rückstoß und Streuung (Laufen, Sprint, Blendung). Getroffen ist, was dort vom Gegner zu sehen ist: Haltung, Deckung und Lehnen ändern die Fläche; Entfernung wirkt über den Winkelfehler. Alle Zahlen [S], auf die bisherigen Trefferquoten der Rang-Profile bei 8 m eingestellt | Winkelfehler sind bewusst groß (sie stehen für alles Unsaubere im echten Gefecht); kein Zielen auf bewegte Ziele mit Vorhalt |
+| Zeitauflösung im Gefecht | ✅ neu | jeder Schuss hat seinen Zeitpunkt (Reaktionszeit und Feuerrate ungerundet), Sichtkontakt entsteht irgendwann im Tick; wer zuerst trifft, gewinnt; Trade nur innerhalb `TRADE_WINDOW` 30 ms [S] | Bewegung und Wahrnehmung laufen weiter in Ticks von 0,25 s |
 | Schalldämpfer, Visiere, Aufsätze | ❌ | – | Paket 5 (Schalldämpfer wirkt auf Hören, das ist trainingsrelevant) |
 | Nahkampf | 🟡 | nur zum Löcher schlagen in der Vorbereitung | kein Nahkampf-Kill |
 
@@ -133,20 +135,19 @@ oder wäre eine Inhaltskopie)
 5. **Paket 5: Aufsätze und Schild** (Schalldämpfer, Visier-Zoom, Schild in der Hand).
 6. **Paket 6: Vertikales Spiel** (Böden/Decken), abgestimmt mit dem Zerstörungs-Thread.
 
-## Kalibrierung nach Paket 1
+## Kalibrierung
 
-Mit mehr Lebenspunkten, Schadensabfall und Am-Boden-Liegen verschieben sich die Kennzahlen der
-Scorecard (`python -m r6sim.bench --per-map`). Nachgestellt wurde nur im Simulator, die
-Rang-Profile im Brain sind unverändert:
+Stellschrauben im Simulator (die Rang-Profile im Brain bleiben unverändert):
 
-- `weapons.HS_CAL`: nur ein Teil der Kopftreffer des Zielmodells trifft wirklich den Kopf. Ohne
-  diesen Faktor lag der Headshot-Anteil der Kills 15 Punkte über dem Zielband.
-- Schrotflinte nur noch bei höchstens einem Verteidiger; sie verlor sonst fast jedes Duell auf
-  Distanz (K/D 0,49). Die KI greift mit ihr auf Distanz zur Pistole.
-- „Erstes Gefecht“ in der Scorecard ist jetzt der erste Spieler am Boden oder tot (vorher: erster
-  Kill), weil ein Gefecht mit DBNO oft erst Sekunden später mit einem Kill endet.
+- `aim.SIGMA_LO` / `aim.SIGMA_HI`: Gesamtfehler des Zielens für die schwächste und stärkste Zielgenauigkeit.
+  Eingestellt so, dass im Stand auf 8 m die Trefferquoten der Profile herauskommen (Copper rund 24 %,
+  Champion rund 40 %).
+- `aim.BODY_AIM` und die Kopfbreite in `aim.BODY`: bestimmen den Headshot-Anteil der Kills. Wie oft ein
+  Spieler auf den Kopf zielt, entscheidet die KI (`aim`, Vorgabe nach Rang-Wert `crosshair`).
+- Schrotflinte nur bei höchstens einem Verteidiger; sie verliert sonst fast jedes Duell auf Distanz.
+- „Erstes Gefecht“ in der Scorecard ist der erste Spieler am Boden oder tot.
 
-Die gelernten Gewichte (`policy_weights.json`, `tactic_weights.json`) wurden nicht neu trainiert.
+Früher gab es stattdessen `weapons.HS_CAL` und `LIMB_SHARE` (Würfeln pro Schuss); beide sind entfallen.
 
 ## Schnittstelle (neu in Paket 1)
 
@@ -187,6 +188,11 @@ von der Gasse aufs Dach. Wer auf der Treppe hält, bleibt auf den Stufen stehen.
 Verteidiger 0 Störsender, 1 Strom, 2 Sprengfalle, 3 Betäubungsfalle (je 2); Angreifer 2 harter Durchbruch (2),
 3 EMP (2). Replay: Ereignisse `device` (`kind`, Position), `device_destroyed`, `breach_denied` (`how`), `trap`;
 `prep.devices`. Gelernte Entscheidung `emp` (`throw`/`keep`).
+
+**Kampfmodell (2026-12-07):** `Action.aim` (`head`/`body`), gelernte Entscheidung `aim`. Replay unverändert.
+Scorecard mit dem neuen Kampfmodell: 78 von 94 (Lagerhaus 41, Chalet 37; vorher 79, Unterschied im Rauschen),
+Headshot-Anteil in 15 von 16 Rang/Map-Kombinationen im Zielband, ohne dass er noch direkt eingestellt wird: Er
+ergibt sich aus Zielpunkt, Zielfehler und Trefferfläche. Gewichte noch nicht neu trainiert.
 
 ## Quellen zum Nachprüfen der [P]-Regeln
 

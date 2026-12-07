@@ -87,6 +87,8 @@ class Action:
     hold: bool = False               # stehen bleiben (Winkel halten)
     cover: str | None = None         # hinter diesem Objekt (Prop-ID im aktuellen Raum) Deckung nehmen
     engage: int | None = None        # auf diesen Gegner schießen
+    aim: str | None = None           # wohin man dabei zielt: "head" (tötet sofort, kleines Ziel) oder "body";
+                                     # None = Gewohnheit nach Rang
     plant: bool = False
     defuse: bool = False
     reload: bool = False             # Waffe in der Hand nachladen
