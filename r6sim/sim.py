@@ -30,7 +30,7 @@ STUN_TIME, STUN_SLOW = 2.5, 1.2   # Betäubungsfalle: so lange benommen, so lang
 DEVICE_DEFEND = {0: ("jammer", 2), 1: ("shock", 2), 2: ("trap", 2), 3: ("stun_trap", 2)}   # Platz im Team -> Gerät [S]
 GADGET_COUNT = {"frag": 1, "shield": 1, "c4": 1, "armor_cam": 1}     # Stückzahl des Zweit-Gadgets, sonst 2 [S]
 C4_DELAY = 1.6             # Wurfladung: werfen und zünden [S]
-C4_DMG, C4_FULL, C4_REACH, C4_COVER = 150, 1.5, 4.5, 0.5   # voller Schaden bis 1,5 m, nichts mehr ab 4,5 m; Deckung halbiert [S]
+C4_DMG, C4_FULL, C4_REACH, C4_COVER = 150, 1.3, 4.2, 0.5   # voller Schaden bis 1,3 m, nichts mehr ab 4,2 m; Deckung halbiert [S]
 C4_MISS = (1.0, 3.2)       # Wurffehler in Metern: bester und schlechtester Werfer [S]
 C4_DODGE = 2.5             # wer das Piepen bemerkt, ist so viele Meter weiter weg [S]
 MINE_ARM = 1.5             # Richtmine: so lange nach dem Legen noch nicht scharf [P]
@@ -801,7 +801,7 @@ class Round:
                 for g in [g for g in self.agents if g.alive and g.room == room]:
                     d = math.hypot(g.x - x, g.y - y)
                     if g.team != thrower.team and not g.down \
-                            and self.rng.random() < 0.3 + 0.55 * g.brain.p.spot:
+                            and self.rng.random() < 0.3 + 0.6 * g.brain.p.spot:
                         d += C4_DODGE       # hat das Piepen gehört und ist weggesprungen
                     if d >= C4_REACH:
                         continue

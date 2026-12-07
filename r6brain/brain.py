@@ -976,7 +976,7 @@ class Brain:
     def _c4(self, obs: Observation, a: Action):
         """Wurfladung der Verteidiger: in den Nachbarraum, wenn dort geplantet wird oder Gegner sicher
         drin sind. Nie in den eigenen Raum und nie auf Mitspieler. Wann genau, ist eine gelernte
-        Entscheidung; die Gewohnheit: beim Plant fast immer, bei zwei Gegnern meist, bei einem selten. [S]"""
+        Entscheidung; die Gewohnheit: beim Plant fast immer, bei zwei Gegnern oft, bei einem selten. [S]"""
         if not obs.gadgets.get("c4") or obs.me.downed:
             return
         me = obs.me
@@ -984,14 +984,14 @@ class Brain:
         mates = {m.room for m in obs.teammates if m.alive}
         cnt: dict[str, int] = {}
         for e in self.known.values():
-            if e.room in nb and e.room not in mates and not e.downed and obs.t - e.t <= 2.5:
+            if e.room in nb and e.room not in mates and not e.downed and obs.t - e.t <= 2.0:
                 cnt[e.room] = cnt.get(e.room, 0) + 1
         plant = obs.plant_heard if obs.plant_heard in nb and obs.plant_heard not in mates else None
         room = plant or (max(sorted(cnt), key=cnt.get) if cnt else None)
-        if room is None or not self._every("c4", obs.t, 1.5 if plant else 4.0):
+        if room is None or not self._every("c4", obs.t, 1.5 if plant else 6.0):
             return
         n = cnt.get(room, 0)
-        p = (0.9 if plant else 0.6 if n >= 2 else 0.12) * min(1.0, self.p.gadget_use / 0.55)
+        p = (0.9 if plant else 0.4 if n >= 2 else 0.04) * min(1.0, self.p.gadget_use / 0.55)
         if self._decide("c4", ["throw", "keep"], [p, 1 - p], obs,
                         (bool(plant), min(1.0, n / 3), obs.planted)) == "throw":
             a.gadget = {"type": "c4", "room": room}

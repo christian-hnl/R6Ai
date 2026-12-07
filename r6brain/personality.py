@@ -12,7 +12,7 @@ from dataclasses import dataclass, asdict
 
 ROLES = ["entry", "support", "flex", "anchor", "roamer"]
 # Zweit-Gadget: jeder Spieler nimmt eines mit. Wie oft welches gewählt wird, ist geschätzt [S].
-ATTACK_GADGETS = {"flash": 0.33, "smoke": 0.2, "frag": 0.3, "claymore": 0.17}
+ATTACK_GADGETS = {"flash": 0.36, "smoke": 0.22, "frag": 0.32, "claymore": 0.10}
 DEFEND_GADGETS = {"wire": 0.22, "shield": 0.14, "impact": 0.22, "c4": 0.2, "alarm": 0.11, "armor_cam": 0.11}
 
 
