@@ -140,18 +140,38 @@ def default_tactic() -> TacticNet | None:
 
 
 # ------------------------------------------------------------------ PPO
+def advantages(values: np.ndarray, R: np.ndarray, ep: np.ndarray, lam: float = 0.9) -> np.ndarray:
+    """Vorteil je Entscheidung mit GAE über die Entscheidungsfolge eines Bots in einer Runde.
+
+    Statt jeder Entscheidung nur das Rundenergebnis gutzuschreiben (sehr verrauscht: zehn Bots, viele
+    Entscheidungen, ein Ergebnis), zählt vor allem, wie sich die geschätzte Siegchance bis zu den nächsten
+    Entscheidungen desselben Bots verändert: delta_i = V(nächste Lage) - V(Lage), am Ende Ergebnis - V.
+    lam = 1 wäre wieder das reine Rundenergebnis minus V."""
+    adv = np.zeros(len(values))
+    run = 0.0
+    for i in range(len(values) - 1, -1, -1):
+        last = i == len(values) - 1 or ep[i + 1] != ep[i]
+        delta = (R[i] if last else values[i + 1]) - values[i]
+        run = delta if last else delta + lam * run
+        adv[i] = run
+    return adv
+
+
 def ppo_update(net: TacticNet, samples: list[tuple], epochs: int = 4, lr: float = 3e-4, clip: float = 0.2,
-               batch: int = 512, l2_shift: float = 0.02, seed: int = 0) -> dict:
+               batch: int = 512, l2_shift: float = 0.004, seed: int = 0, explore: float = 0.0,
+               lam: float = 0.9) -> dict:
     """Ein PPO-Schritt auf gesammelten Entscheidungen.
 
-    samples: (name, options, priors, x, opt_feats, gewählt, p_alt, rationalität, ergebnis ±1)
+    samples: (name, options, priors, x, opt_feats, gewählt, p_alt, rationalität, ergebnis ±1, folge-id),
+    in zeitlicher Reihenfolge je Folge (ein Bot in einer Runde). explore: Anteil zufälliger Wahl beim
+    Sammeln; p_alt enthält ihn, also muss ihn auch die neue Wahrscheinlichkeit enthalten.
     """
     rng = np.random.default_rng(seed)
-    # Wert-Netz zuerst schätzen lassen (Vorteil = Ergebnis - erwarteter Ausgang)
     V = np.array([value_row(s[0], s[3]) for s in samples])
     R = np.array([s[8] for s in samples], dtype=np.float64)
+    ep = np.array([s[9] if len(s) > 9 else i for i, s in enumerate(samples)])
     vpred = np.tanh(net.val.forward(V)[:, 0])
-    adv = R - vpred
+    adv = advantages(vpred, R, ep, lam)
     adv = (adv - adv.mean()) / (adv.std() + 1e-8)
     by_k: dict[int, list[int]] = {}
     for i, s in enumerate(samples):
@@ -164,7 +184,7 @@ def ppo_update(net: TacticNet, samples: list[tuple], epochs: int = 4, lr: float 
         groups[k] = (np.array(idx), rows, lp, np.array([samples[i][7] for i in idx]),
                      np.array([samples[i][5] for i in idx]), np.array([samples[i][6] for i in idx]))
     stats = {"clipped": 0, "n": 0, "kl_prior": 0.0, "vloss": 0.0}
-    for ep in range(epochs):
+    for ep_i in range(epochs):
         for k, (idx, rows, lp, rat, act, oldp) in groups.items():
             order = rng.permutation(len(idx))
             for s in range(0, len(idx), max(1, batch // k)):
@@ -176,23 +196,24 @@ def ppo_update(net: TacticNet, samples: list[tuple], epochs: int = 4, lr: float 
                 logits = lp[j] + rat[j][:, None] * MAX_SHIFT * th
                 pi = softmax(logits)
                 pa = pi[np.arange(n), act[j]]
-                ratio = pa / np.maximum(oldp[j], 1e-6)
+                pmix = (1 - explore) * pa + explore / k
+                ratio = pmix / np.maximum(oldp[j], 1e-6)
                 A = adv[idx[j]]
                 active = ~(((A > 0) & (ratio > 1 + clip)) | ((A < 0) & (ratio < 1 - clip)))
                 onehot = np.zeros_like(pi)
                 onehot[np.arange(n), act[j]] = 1
-                # d(-ratio*A)/dlogit = -A * ratio * (onehot - pi)
-                gl = -(A * ratio * active)[:, None] * (onehot - pi)
+                # d(-ratio*A)/dlogit = -A * (1-explore) * pa / p_alt * (onehot - pi)
+                gl = -(A * (1 - explore) * pa / np.maximum(oldp[j], 1e-6) * active)[:, None] * (onehot - pi)
                 gth = gl * rat[j][:, None] * MAX_SHIFT + l2_shift * 2 * MAX_SHIFT * th * MAX_SHIFT
                 gf = (gth * (1 - th ** 2)).reshape(n * k, 1) / n
                 net.pol.adam(net.pol.backward(hs, gf), lr=lr)
-                if ep == epochs - 1:
+                if ep_i == epochs - 1:
                     stats["clipped"] += int((~active).sum())
                     stats["n"] += n
                     p0 = softmax(lp[j])
                     stats["kl_prior"] += float((pi * (np.log(pi + 1e-9) - np.log(p0 + 1e-9))).sum())
     # Wert-Netz: Ergebnis vorhersagen (MSE auf tanh-Ausgabe)
-    for ep in range(epochs):
+    for ep_i in range(epochs):
         order = rng.permutation(len(V))
         for s in range(0, len(V), batch):
             j = order[s:s + batch]
@@ -200,7 +221,7 @@ def ppo_update(net: TacticNet, samples: list[tuple], epochs: int = 4, lr: float 
             y = np.tanh(out[:, 0])
             g = (2 * (y - R[j]) * (1 - y ** 2))[:, None] / len(j)
             net.val.adam(net.val.backward(hs, g), lr=lr * 3)
-            if ep == epochs - 1:
+            if ep_i == epochs - 1:
                 stats["vloss"] += float(((y - R[j]) ** 2).sum())
     stats["kl_prior"] /= max(1, stats["n"])
     stats["vloss"] /= max(1, len(V))

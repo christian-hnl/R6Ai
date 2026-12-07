@@ -1,18 +1,18 @@
 """Wie menschlich bewegen sich die Bots? Vergleich mit echten Runden.
 
     python -m r6sim.humanlike                     # Bots mit Bewegungsnetz gegen die Menschen-Referenz
-    python -m r6sim.humanlike --compare           # zusätzlich: alte Markov-Kette ohne Netz
+    python -m r6sim.humanlike --compare           # zusätzlich: Bots ohne Netz (Regeln + alte Markov-Kette)
     python -m r6sim.humanlike --human replays/human   # Referenz direkt aus den Rohdaten statt aus motion_human.json
 
-Gemessen wird genau wie beim Lernen (r6data/train_motion.py): pro Spieler und Sekunde die Tempo-Klasse
-(nur unterwegs) und wie weit der Blick von der Laufrichtung abweicht (nur beim Laufen). Verglichen werden
-die Verteilungen mit der Jensen-Shannon-Divergenz (0 = identisch, 1 = völlig verschieden) und die
-mittlere Blickabweichung in Grad.
+Gemessen wird genau wie beim Lernen (r6data/train_motion.py), pro Spieler und Sekunde: Tempo in m/s
+(insgesamt, unterwegs und am Ort), wie weit der Blick beim Laufen von der Laufrichtung abweicht und wie
+stark der Blick gedreht wird. Verglichen werden die Verteilungen mit der Jensen-Shannon-Divergenz
+(0 = identisch, 1 = völlig verschieden).
 """
 from __future__ import annotations
 
 import argparse
-import math
+import json
 import os
 from multiprocessing import Pool
 from pathlib import Path
@@ -20,8 +20,8 @@ from pathlib import Path
 import r6brain  # noqa: F401  (setzt BLAS-Threads, bevor NumPy lädt)
 import r6brain.brain as brain_mod
 from r6brain import RANKS, Layout
-from r6brain.motion import CLASSES, N_LOOK, default_motion
-from r6data.train_motion import load_dir, round_rows
+from r6brain.motion import default_motion
+from r6data.train_motion import hists, load_dir, round_rows
 from r6sim.sim import DT, simulate_round
 
 import numpy as np
@@ -46,7 +46,6 @@ def to_rows(res, layout_path: str) -> list:
 def _job(args):
     use_motion, path, seeds = args
     brain_mod.USE_MOTION = bool(use_motion)
-    brain_mod.USE_MOTION_LOOK = use_motion == "look"
     L = Layout.load(path)
     rows = []
     for s in seeds:
@@ -55,13 +54,9 @@ def _job(args):
     return rows
 
 
-def hist(rows) -> tuple[np.ndarray, np.ndarray, float]:
-    yc = np.array([r[1] for r in rows])
-    yl = np.array([r[2] for r in rows])
-    looks = np.array([r[3] for r in rows if not math.isnan(r[3])])
-    fc = np.bincount(yc[yc >= 0], minlength=len(CLASSES)).astype(float)
-    fl = np.bincount(yl[yl >= 0], minlength=N_LOOK).astype(float)
-    return fc / max(1, fc.sum()), fl / max(1, fl.sum()), float(looks.mean()) if len(looks) else float("nan")
+KEYS = ("speed_all", "speed_travel", "speed_hold", "look", "turn")
+LABEL = {"speed_all": "Tempo gesamt", "speed_travel": "Tempo unterwegs", "speed_hold": "Tempo am Ort",
+         "look": "Blick", "turn": "Drehung"}
 
 
 def js(p, q) -> float:
@@ -71,7 +66,7 @@ def js(p, q) -> float:
     return float(0.5 * (p * np.log2(p / m)).sum() + 0.5 * (q * np.log2(q / m)).sum())
 
 
-def measure(use_motion: bool, rounds: int, pool: Pool, seed: int = 4242) -> list:
+def measure(use_motion, rounds: int, pool: Pool, seed: int = 4242) -> list:
     per = max(1, rounds // (len(MAPS) * 4))
     jobs = [(use_motion, m, [seed + mi * 10000 + p * per + i for i in range(per)]) for mi, m in enumerate(MAPS)
             for p in range(4)]
@@ -81,13 +76,24 @@ def measure(use_motion: bool, rounds: int, pool: Pool, seed: int = 4242) -> list
     return rows
 
 
-def report(name: str, rows, ref_t, ref_l, ref_mean) -> dict:
-    t, l, mean = hist(rows)
-    out = {"tempo_js": round(js(t, ref_t), 4), "look_js": round(js(l, ref_l), 4), "look_mean_deg": round(mean, 1),
-           "tempo": t.round(3).tolist(), "look": l.round(3).tolist()}
-    print(f"{name:<22} Tempo JS {out['tempo_js']:.3f}  Blick JS {out['look_js']:.3f}  "
-          f"Blick im Mittel {mean:5.1f}° (Mensch {ref_mean:5.1f}°)")
-    print(f"{'':<22} Tempo {dict(zip(CLASSES, out['tempo']))}")
+def compare(rows, ref: dict) -> dict:
+    """Abstand der Bot-Verteilungen zu den Menschen (Jensen-Shannon je Größe, 0 = gleich)."""
+    h = hists(rows)
+    out = {k: round(js(h[k], ref[k]), 4) for k in KEYS}
+    out["mittel"] = round(float(np.mean([out[k] for k in KEYS])), 4)
+    out["look_mean_deg"] = h["look_mean_deg"]
+    out["travel_share"] = h["travel_share"]
+    out["run_share"] = round(float(sum(h["speed_travel"][-3:])), 3)     # ab 3,5 m/s unterwegs
+    out["still_share"] = h["speed_all"][0]
+    out["hists"] = h
+    return out
+
+
+def report(name: str, rows, ref: dict) -> dict:
+    out = compare(rows, ref)
+    print(f"{name:<24} " + "  ".join(f"{LABEL[k]} {out[k]:.3f}" for k in KEYS) + f"  | Mittel {out['mittel']:.3f}")
+    print(f"{'':<24} Blick im Mittel {out['look_mean_deg']:.0f}°, rennt {100 * out['run_share']:.0f} % der Sekunden "
+          f"unterwegs, steht still {100 * out['still_share']:.0f} %, unterwegs {100 * out['travel_share']:.0f} %")
     return out
 
 
@@ -95,22 +101,25 @@ def main():
     ap = argparse.ArgumentParser(description="Bewegung der Bots gegen echte Runden messen")
     ap.add_argument("--rounds", type=int, default=80)
     ap.add_argument("--human", help="Ordner mit echten Runden (sonst Referenz aus motion_human.json)")
-    ap.add_argument("--compare", action="store_true", help="auch ohne Bewegungsnetz (alte Markov-Kette) und mit "
-                                                          "Blick aus dem Netz messen")
+    ap.add_argument("--compare", action="store_true", help="auch ohne Bewegungsnetz (alte Markov-Kette) messen")
+    ap.add_argument("--json", help="Ergebnis als JSON speichern")
     args = ap.parse_args()
     if args.human:
-        rows = [r for v in load_dir(Path(args.human)).values() for r in v]
-        ref_t, ref_l, ref_mean = hist(rows)
+        ref = hists([r for v in load_dir(Path(args.human)).values() for r in v])
     else:
-        m = default_motion()
-        ref = m.meta["human"]
-        ref_t, ref_l, ref_mean = np.array(ref["tempo"]), np.array(ref["look"]), ref.get("look_mean_deg", float("nan"))
-    print(f"{'Mensch (Referenz)':<22} Tempo {dict(zip(CLASSES, np.round(ref_t, 3).tolist()))}")
+        ref = default_motion().meta["human"]
+    print("Abstand zu echten Runden (Jensen-Shannon, 0 = gleich verteilt wie Menschen)")
+    print(f"{'Mensch (Referenz)':<24} Blick im Mittel {ref['look_mean_deg']:.0f}°, rennt "
+          f"{100 * sum(ref['speed_travel'][-3:]):.0f} % der Sekunden unterwegs, steht still "
+          f"{100 * ref['speed_all'][0]:.0f} %, unterwegs {100 * ref['travel_share']:.0f} %")
+    res = {}
     with Pool(os.cpu_count()) as pool:
         if args.compare:
-            report("Bots ohne Netz", measure(False, args.rounds, pool), ref_t, ref_l, ref_mean)
-            report("Netz: Tempo + Blick", measure("look", args.rounds, pool), ref_t, ref_l, ref_mean)
-        report("Netz: Tempo (Standard)", measure(True, args.rounds, pool), ref_t, ref_l, ref_mean)
+            res["ohne_netz"] = report("Bots ohne Netz", measure(False, args.rounds, pool), ref)
+        res["netz"] = report("Bots mit Bewegungsnetz", measure(True, args.rounds, pool), ref)
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(res, f, indent=1)
 
 
 if __name__ == "__main__":
