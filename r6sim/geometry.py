@@ -180,14 +180,35 @@ class MapGeometry:
         """Punkte, über die man von Raum a nach Raum b kommt (Tür, Treppenenden, Luke)."""
         p = self.portals.get(tuple(sorted((a, b))))
         if p is None:
-            # ohne gebauten Durchgang: Punkt im eigenen Raum, der dem Nachbarraum am nächsten ist
-            rb = self.rooms[b]
-            return [self.nearest_cell(a, (rb["x"], rb["y"]))]
+            # ohne gebauten Durchgang (Leiter, offener Übergang): die Stelle, an der sich die beiden
+            # Räume am nächsten kommen, nicht die Richtung zur Raummitte (das ließ Bots meterweit springen)
+            return [self.closest(a, b)[0]]
         if p["kind"] == "stairs":
             if p["low_room"] == a:
                 return [p["low"], p["high"]]
             return [p["high"], p["low"]]
         return [(p["x"], p["y"])]
+
+    def closest(self, a: str, b: str) -> tuple:
+        """Begehbares Punktepaar (in a, in b) mit dem kleinsten Abstand im Grundriss."""
+        cache = self.__dict__.setdefault("_closest", {})
+        if (a, b) not in cache:
+            ca, cb = self.cells.get(a), self.cells.get(b)
+            if not ca or not cb:
+                ra, rb = self.rooms[a], self.rooms[b]
+                pa = self.nearest_cell(a, (rb["x"], rb["y"]))
+                cache[(a, b)] = (pa, self.nearest_cell(b, pa))
+            else:
+                # erst grob (jede 3. Zelle), dann um den Treffer herum genau: reicht und bleibt schnell
+                def best(xs, ys):
+                    return min(((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2, p, q) for p in xs for q in ys)
+                _, p0, q0 = best(ca[::3] or ca, cb[::3] or cb)
+                na = [p for p in ca if abs(p[0] - p0[0]) + abs(p[1] - p0[1]) < 4.0]
+                nb = [q for q in cb if abs(q[0] - q0[0]) + abs(q[1] - q0[1]) < 4.0]
+                _, pa, pb = best(na, nb)
+                cache[(a, b)] = (pa, pb)
+            cache[(b, a)] = cache[(a, b)][::-1]
+        return cache[(a, b)]
 
     # ------------------------------------------------------------ Laufen im Raum
     def nearest_cell(self, room: str, p) -> tuple:
