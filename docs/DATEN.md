@@ -42,7 +42,7 @@ Noch unrealistisch: kurze Runden (~45 s Action) und wenige Plants (9–25 %).
 schreibt nach `replays/human/` (nicht eingecheckt): pro Runde eine JSON mit Positionen, Blickrichtung und Kills
 sowie `samples.jsonl` mit „Situation → was hat der Mensch getan“ für r6brain. Ohne Namen und Konto-IDs.
 
-Stand 07.12.2026: 43 Runden, 8 Matches, 7 Maps, rund 40.000 Beispiele (Spieler mal Sekunde). In 33 Runden sind
+Stand 07.12.2026: 51 Runden, 9 Matches, rund 48.000 Beispiele (Spieler mal Sekunde). In den meisten Runden sind
 alle Spieler zugeordnet. Grenzen: kein Rang in den Daten, keine Schüsse, Gadgets oder Plants.
 Das Format kann sich mit jeder Siege-Season ändern. Siege behält nur die letzten Matches: wer mehr Daten
 sammeln will, importiert nach jeder Session neu (`python -m r6data`), die alten Runden bleiben in `replays/human`.
@@ -58,3 +58,18 @@ Rhythmus für alle Ränge gleich. Noch nicht gelernt: Wege, Zielräume und Zeitp
 zusammengefasste Häufigkeiten): Tempo in m/s, Stehenbleiben, Blick und Drehung pro Sekunde. Es steuert die
 Bewegung der Bots direkt. Aus den Daten geeicht sind auch die Lauftempi des Simulators (Sprint 4,2 bis 4,7 m/s).
 Details und Messung im Simulator: `docs/LERNEN.md`.
+
+### Automatischer Import nach jedem Spielabend
+Siege speichert jede Runde selbst als `.rec` unter `…\Tom Clancy's Rainbow Six Siege\MatchReplay\Match-…\`
+(Einstellung „Match Replay“ muss an sein) und löscht ältere Matches nach einiger Zeit wieder. Deshalb gilt:
+
+- **Dauerhafter Speicher** ist `C:\Users\chris\Desktop\GameDesign\r6-trainingsdaten\` auf dem PC: Runden-JSONs,
+  `samples.jsonl`, `summary.json`, `imported.json` (Merkliste: welche `Match-…/…-Rxx.rec` schon verarbeitet ist)
+  und unter `rohdaten\` eine Kopie jeder Original-Replay-Datei, damit ein besserer Parser sie später neu lesen kann.
+- `python -m r6data <MatchReplay> --out replays/human --new-only` verarbeitet nur Runden, die noch nicht in
+  `imported.json` stehen, hängt an `samples.jsonl` an und schreibt `summary.json` fort. Unlesbare Runden (z. B.
+  eine gerade laufende) werden nicht gemerkt und beim nächsten Lauf erneut versucht.
+- Ein geplanter Claude-Task (täglich abends) holt die neuen Replays vom PC, importiert sie, sichert alles zurück
+  in den GameDesign-Ordner, trainiert `python -m r6data.train_motion replays/human` neu und übernimmt das
+  neue `r6brain/motion_human.json` per PR nach `main`, wenn die Tests grün sind. Der PC muss dafür an sein und
+  die Claude-Desktop-App laufen; verpasste Abende holt der nächste Lauf nach, solange Siege die Replays noch hat.

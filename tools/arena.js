@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 const FLOOR_H = 3.5, EYE = 1.62;
 const TEAM_COL = [0xff8a2a, 0x2fc6ff];
 const DRONE_TIME = 3.0, SMOKE_TIME = 12.0, FLASH_DELAY = 1.0, FRAG_DELAY = 1.6;
-const MOVE_COL = { sprint: 0xff5a5a, run: 0xff5a5a, walk: 0xf2f4f7, sneak: 0x7f9cff, careful: 0x7f9cff, hold: 0x6b7584 };
+const MOVE_COL = { sprint: 0xff5a5a, run: 0xff5a5a, walk: 0xf2f4f7, sneak: 0x7f9cff, careful: 0x7f9cff, hold: 0x6b7584, still: 0x4a5160, open: 0xffb347 };
 const pairKey = (a, b) => [a, b].sort().join('|');
 const hash = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) / 4294967296; };
 const KIND_COL = {
@@ -257,26 +257,41 @@ function buildState() {
     }
     return true;
   };
+  // Neuere Replays melden jedes Loch mit Lage und Größe (Simulator r6sim/destruction.py): dann bleibt
+  // die Wand stehen und nur das Loch wird gezeigt. Ältere Replays: ganze Wand weg wie bisher.
+  const geoHole = new Set(ev.filter(e => e.type === 'hole' && e.x != null && e.link).map(e => pairKey(...e.link)));
   for (const e of ev) {
-    if (e.type === 'breach' && e.wall) wallGone(pairKey(...e.wall), e.t);
-    if (e.type === 'gadget' && e.gadget === 'breach' && Array.isArray(e.target) && !S.reinforced.has(pairKey(...e.target))) wallGone(pairKey(...e.target), e.t + 0.5);
+    if (e.type === 'breach' && e.wall && !geoHole.has(pairKey(...e.wall))) wallGone(pairKey(...e.wall), e.t);
+    if (e.type === 'gadget' && e.gadget === 'breach' && Array.isArray(e.target) && !S.reinforced.has(pairKey(...e.target)) && !geoHole.has(pairKey(...e.target))) wallGone(pairKey(...e.target), e.t + 0.5);
   }
   // Barrikaden an Türen (bis sie eingeschlagen oder gesprengt werden)
-  const barrEnd = {};
+  // Eine Barrikade kann zerschossen (Löcher, man sieht durch), eingeschlagen und wieder aufgebaut werden:
+  // pro Tür mehrere Zeitabschnitte.
+  const barrSpans = [], barrOpen = {};
+  for (const [a, b] of prep.barricades || []) barrOpen[pairKey(a, b)] = { a, b, from: 0, holes: null };
   for (const e of ev) {
-    const tg = (e.type === 'barricade' || (e.type === 'gadget' && e.gadget === 'breach')) && Array.isArray(e.target) ? pairKey(...e.target) : null;
-    if (tg && barrEnd[tg] == null) barrEnd[tg] = e.t;
+    if (!Array.isArray(e.target)) continue;
+    const key = pairKey(...e.target), cur = barrOpen[key];
+    if ((e.type === 'barricade' || (e.type === 'gadget' && e.gadget === 'breach')) && cur) { barrSpans.push({ ...cur, to: e.t }); delete barrOpen[key]; }
+    else if (e.type === 'barricade_hole' && cur && cur.holes == null) cur.holes = e.t;
+    else if (e.type === 'barricade_up' && !cur) barrOpen[key] = { a: e.target[0], b: e.target[1], from: e.t, holes: null };
   }
-  for (const [a, b] of prep.barricades || []) {
+  for (const cur of Object.values(barrOpen)) barrSpans.push({ ...cur, to: Infinity });
+  for (const { a, b, from, to: end, holes } of barrSpans) {
     const o = openingOf(a, b); if (!o) continue;
-    const key = pairKey(a, b), end = barrEnd[key] ?? Infinity;
+    const key = pairKey(a, b) + (from ? '@' + from : '');
     const g = new THREE.Group();
+    if (holes != null) for (let i = 0; i < 4; i++) {   // Einschusslöcher: durch die Bretter kann man jetzt sehen
+      const hw = 0.14 + hash(key + 'h' + i) * 0.16;
+      const hl = panel({ ...o, x: o.x + (o.along === 'x' ? (hash(key + 'hx' + i) - 0.5) * o.w * 0.7 : 0), y: o.y + (o.along === 'y' ? (hash(key + 'hx' + i) - 0.5) * o.w * 0.7 : 0), w: hw }, 0.09, MAT.hole, hw, o.z + 0.7 + hash(key + 'hz' + i) * 1.0);
+      add(hl, holes, end, 'hole');
+    }
     for (let i = 0; i < 5; i++) {
       const pl = panel({ ...o, w: o.w * 0.98 }, 0.05, MAT.plank, 0.32, o.z + 0.25 + i * 0.42);
       pl.rotation.z += (hash(key + i) - 0.5) * 0.04;
       g.add(pl);
     }
-    add(g, 0, end, 'barricade');
+    add(g, from, end, 'barricade');
     // Splitter kurz nach dem Einschlagen
     if (end < Infinity) for (let i = 0; i < 4; i++) {
       const sp = panel({ ...o, w: o.w * 0.35 }, 0.05, MAT.plank, 0.18, o.z);
@@ -299,11 +314,11 @@ function buildState() {
   }
   // Löcher (Rotation, Murder, Drohne, Vault, Luke, Boden), falls der Simulator sie meldet
   // Löcher, die Verteidiger in der Vorbereitung mit Impacts machen (prep.holes): Rotationsloch bzw. offene Luke
-  const prepHoles = (prep.holes || []).map(k => ({ t: 0, type: 'hole', link: k, kind: idx.hatch[pairKey(...k)] ? 'hatch' : 'rotation', prep: true }));
+  const prepHoles = (prep.holes || []).filter(k => !geoHole.has(pairKey(...k))).map(k => ({ t: 0, type: 'hole', link: k, kind: idx.hatch[pairKey(...k)] ? 'hatch' : 'rotation', prep: true }));
   for (let e of ev.concat(prepHoles)) if (e.type === 'hole') {
     const key = e.link ? pairKey(...e.link) : null;
     if ((e.kind === 'hatch' || e.kind === 'floor') && key && idx.hatch[key]) { S.hatchOff.push({ key, t: e.t }); }
-    if (e.kind === 'full' && key) { wallGone(key, e.t); continue; }
+    if (e.kind === 'full' && key && e.x == null) { wallGone(key, e.t); continue; }
     let o;
     if (e.x != null) {
       let along;
@@ -327,12 +342,29 @@ function buildState() {
     if (e.kind === 'hatch' || e.kind === 'floor') {
       const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, e.d ?? o.w, 0.34), MAT.hole); m.position.set(o.x, -o.y, (e.z0 ?? o.z) + 0.02);
       add(m, e.t, Infinity, 'hole');
+      if (e.kind === 'floor' && e.t > 0) {   // Splitter auf dem Boden darunter
+        for (let i = 0; i < 3; i++) {
+          const rb = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 0.05), MAT.holeEdge);
+          rb.position.set(o.x + (hash(e.hid + 'a' + i) - 0.5) * 1.2, -(o.y + (hash(e.hid + 'b' + i) - 0.5) * 1.2), (e.z0 ?? 0) - 3.5 + 0.05);
+          add(rb, e.t, Infinity, 'rubble');
+        }
+      }
     } else {
       const m = panel(o, 0.36, MAT.hole); add(m, e.t, Infinity, 'hole');
       const rim = panel({ ...o, w: o.w + 0.08 }, 0.38, MAT.holeRim, o.h + 0.08, o.z - 0.04); rim.renderOrder = -1;
       add(rim, e.t, e.t + 2.5, 'rim');
       const edge = panel({ ...o, w: o.w + 0.12 }, 0.33, MAT.holeEdge, o.h + 0.12, o.z - 0.06); edge.renderOrder = -2;
       add(edge, e.t, Infinity, 'hole');
+      if (e.x != null && (e.kind === 'full' || e.kind === 'blast' || e.kind === 'melee') && e.t > 0) {   // Trümmer am Fuß der Wand
+        const n = e.kind === 'full' ? 6 : 3;
+        for (let i = 0; i < n; i++) {
+          const r = hash(e.hid + 'r' + i), r2 = hash(i + 'q' + e.hid), side = r2 < 0.5 ? -1 : 1;
+          const rb = new THREE.Mesh(new THREE.BoxGeometry(0.15 + r * 0.3, 0.15 + r2 * 0.3, 0.08 + r * 0.15), MAT.rubble);
+          const dx = o.along === 'x' ? (r - 0.5) * o.w : side * (0.3 + r * 0.6), dy = o.along === 'y' ? (r - 0.5) * o.w : side * (0.3 + r2 * 0.6);
+          rb.position.set(o.x + dx, -(o.y + dy), (e.z0 ?? 0) - (e.kind === 'full' ? 0 : 0.2) + 0.06);
+          rb.rotation.z = r * 3; add(rb, e.t, Infinity, 'rubble');
+        }
+      }
     }
   }
   // Rauch, Flash, Frag
@@ -518,7 +550,7 @@ function updateOverlays(t, pos, ov, sel, cut) {
     }
     for (const e of F.replay.events) {
       if (r > 70 || e.t > t || t - e.t > 1.5) continue;
-      if (!['gadget', 'breach', 'barricade', 'kill', 'wallbang', 'hole'].includes(e.type)) continue;
+      if (!['gadget', 'breach', 'barricade', 'barricade_up', 'kill', 'wallbang', 'hole'].includes(e.type)) continue;
       const p = e.room ? roomPos(e.room) : e.wall ? roomPos(e.wall[0]) : null; if (!p) continue;
       const ph = (t - e.t) / 1.5, ring = ringAt(r++); ring.visible = true;
       ring.position.set(p.x, -p.y, p.z + 0.08); ring.scale.setScalar(0.5 + ph * 22);
@@ -775,6 +807,16 @@ function render(st) {
     P.set([s.x + Math.cos(yaw) * 0.8, s.y + Math.sin(yaw) * 0.8, s.z + 1.3, tg.x, tg.y, tg.z + 1.2], n * 6);
     C.set([1, 1, 0.85, col.r, col.g, col.b], n * 6);
     n++;
+  }
+  // Schüsse durch Wand, Boden oder Decke: Bahn vom Schützen bis zur vermuteten Stelle
+  if (flick) for (const e of F.replay.events) {
+    if (e.type !== 'wallbang' || e.x == null || e.t > t || t - e.t > 0.6 || n >= 58) continue;
+    for (let i = 0; i < 2; i++) {
+      const j = i ? 0.25 : -0.25;
+      P.set([e.x, -e.y, e.z, e.x2 + j * hash(e.t + 'a' + i), -e.y2 + j * hash(e.t + 'b' + i), e.z2 + j], n * 6);
+      C.set([1, 1, 0.85, 1, 0.55, 0.2], n * 6);
+      n++;
+    }
   }
   tracerGeo.setDrawRange(0, n * 2);
   tracerGeo.attributes.position.needsUpdate = tracerGeo.attributes.color.needsUpdate = true;

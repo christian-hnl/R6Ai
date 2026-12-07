@@ -75,14 +75,36 @@ Rundenlänge, Plant-Versuche, Headshot-Anteil, erster Kill, K/D gegen den Rang d
 
 ### Mechaniken im Simulator
 
-- **Zerstörung:** weiche Wände aufsprengen (Sprengladung, Hard Breach gegen verstärkte Wände) oder
-  einschlagen, Rotationslöcher der Verteidiger (Impact), Schusslöcher (Sicht ohne Durchgang),
-  Barrikaden, Luken (zu Rundenbeginn geschlossen, verstärkbar, zum Aufsprengen).
+- **Zerstörung (`r6sim/destruction.py`):** weiche Wände und Böden bekommen echte Löcher mit Lage, Breite
+  und Höhe. Kugeln machen kleine Einschüsse (viele an einer Stelle ein Sichtloch, nie einen Durchgang),
+  Nahkampf reißt pro Schlag mehr heraus (ab ~4 Schlägen durchsteigbar), Granaten machen große Löcher und
+  öffnen Luken, Sprengladung/Hard Breach öffnen ~2 m. Sicht und Schüsse gehen nur durchs Loch, als
+  Linie von Auge zu Auge (stehen 1,6 m, hocken 1,1 m, liegen 0,35 m): wer hinter einem Kopfhöhen-Loch
+  liegt, bleibt unsichtbar. Durchgehen erst ab Kriechgröße, der Weg führt genau durchs Loch. Bodenlöcher
+  (Granaten, Vertikalspiel von oben) geben Sicht zwischen den Etagen. Verstärkte Wände halten alles
+  außer Hard Breach. Dazu Rotationslöcher der Verteidiger (Impact), Schusslöcher, Barrikaden, Luken.
+- **Zeit nutzen:** Angreifer stehen nicht bis zur Uhr am Spawn: Drohne weiterfahren, zum Eingang
+  vorrücken, dort Sichtlöcher schießen und dann rein. Vor dem Execute öffnen gute Spieler Wände zur Site
+  oder schießen von oben ein Loch in den Boden (Vertikalspiel).
+- **Stillstehen:** Beim Halten eines Winkels stehen Bots oft bewusst still (Bewegungsart `still`): keine
+  Korrekturschritte, keine Geräusche. Kleine Korrekturen beim Halten sind leise (wie vorsichtiges
+  Gehen), Kriechen im Liegen ebenso.
 - **Setup der Verteidiger:** Das Team teilt 10 Verstärkungen auf (2 pro Spieler): zuerst Site-Wände nach
   außen, dann Luken über der Site, dann Wände der Ankerräume; Wände zwischen zwei Site-Räumen bleiben offen.
   Anker öffnen Rotationslöcher per Impact oder Nahkampf. Schwache Teams lassen Verstärkungen liegen.
 - **Breacher:** Angreifer mit Sprengladung oder Hard Breach planen einen eigenen Eingang durch eine Site-Wand
   (Hard Breach für verstärkte Wände). Gute Teams öffnen die Site fast immer, schwache laufen durch die Tür.
+- **Waffen:** eigene, generische Waffen (`r6sim/weapons.py`: Sturmgewehr, MP, Schrotflinte, lMG,
+  Schützengewehr, Pistole) mit Schaden, Feuerrate, Magazin, Nachladen, Anlegen aus dem Laufen und
+  Schadensabfall über Distanz. Bots laden nach, greifen bei leerem Magazin zur Pistole und haben je
+  nach Rolle einen leichten, mittleren oder schweren Körperbau (100/110/125 Lebenspunkte, Tempo).
+- **Am Boden:** ein tödlicher Körpertreffer wirft einen Spieler einmal pro Runde nur zu Boden; er
+  kriecht, verblutet ohne Hilfe und kann von einem Mitspieler wiederbelebt werden.
+- **Kameras:** feste Kameras der Verteidiger (`cameras` in der Map-Datei oder feste Auswahl). Wer lebt,
+  schaut beim Halten zwischendurch drauf und ist dabei verwundbar; Tote schauen weiter zu und sagen an
+  (Angreifer über geparkte Drohnen). Angreifer schießen Kameras ab.
+- **Match:** `r6sim/match.py` spielt ein ganzes Match mit Seitenwechsel, Sieg bei 4 und Verlängerung.
+- Die ganze Liste, was vom Vorbild schon abgebildet ist und was noch fehlt: `docs/MECHANIKEN.md`.
 - **Abseilen:** Fenster im Obergeschoss sind von außen nur per Abseilen erreichbar (kostet Zeit, ist hörbar).
 - **Drohnen:** fahren wirklich vom Spieler Raum für Raum zum Ziel, passen unter Tür-Barrikaden und
   durch Drohnenlöcher, melden gesehene Gegner ans Team und können abgeschossen werden.

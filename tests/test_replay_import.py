@@ -61,3 +61,34 @@ def test_viewer_replay_maps_players_to_rooms():
     rep = to_replay(build_round(_parsed()), Layout.load("maps/chalet_approx.json"))
     assert rep["frames"][0]["agents"][0][5] in {r["id"] for r in rep["rooms"]}
     assert rep["frames"][-1]["agents"][1][7] == 0           # Opfer bleibt tot liegen
+
+
+def test_import_only_new_rounds(tmp_path, monkeypatch):
+    import sys
+
+    import r6data.__main__ as cli
+    src, out = tmp_path / "MatchReplay", tmp_path / "out"
+    for name in ("Match-A/Match-A-R01.rec", "Match-A/Match-A-R02.rec"):
+        (src / name).parent.mkdir(parents=True, exist_ok=True)
+        (src / name).write_bytes(b"x")
+    calls = []
+
+    def fake_parse(path):
+        calls.append(path)
+        rnd = _parsed()
+        rnd["round"] = int(path[-6:-4]) - 1
+        return rnd
+    monkeypatch.setattr(cli, "parse", fake_parse)
+
+    def run():
+        monkeypatch.setattr(sys, "argv", ["r6data", str(src), "--out", str(out), "--new-only"])
+        cli.main()
+    run()
+    assert len(calls) == 2 and len(json.loads((out / "imported.json").read_text())) == 2
+    lines = (out / "samples.jsonl").read_text().count("\n")
+    (src / "Match-B").mkdir()
+    (src / "Match-B" / "Match-B-R01.rec").write_bytes(b"x")
+    run()                                                    # nur die neue Runde, alte Beispiele bleiben
+    assert len(calls) == 3 and calls[-1].endswith("Match-B-R01.rec")
+    assert (out / "samples.jsonl").read_text().count("\n") == lines * 3 // 2
+    assert json.loads((out / "summary.json").read_text())["rounds"] == 3

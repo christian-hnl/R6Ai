@@ -195,7 +195,7 @@ eingeschaltetem Blick-Netz ergab 75 von 94.
 
 ### Bewegungsnetz v2: stufenlos und in jeder Lage (`r6brain/motion.py`)
 
-Daten: 43 eigene Runden aus 8 Matches (8 neue vom 6. Dezember dazu), rund 40.000 Beispiele. Zwei Netze, zusammen
+Daten: 51 eigene Runden aus 9 Matches, rund 48.000 Beispiele (Spieler mal Sekunde). Zwei Netze, zusammen
 rund 25.000 Gewichte:
 
 - **Tempo in m/s** (kein Klassen-Raster mehr), auch am Ort: steht der Spieler still oder bewegt er sich ein Stück?
@@ -212,9 +212,9 @@ Kreuzvalidierung über ganze Matches (Fehler auf ungesehenen Matches, kleiner is
 
 | | Netz | Markov-Kette | reine Häufigkeit |
 |---|---|---|---|
-| Tempo | **1,601** | 1,658 | 2,160 |
-| Blick | **1,742** | 1,837 | 1,999 |
-| Drehung | **1,238** | 1,435 | 1,627 |
+| Tempo | **1,600** | 1,661 | 2,163 |
+| Blick | **1,731** | 1,833 | 1,999 |
+| Drehung | **1,233** | 1,435 | 1,628 |
 
 Messung im Simulator (`python -m r6sim.humanlike --compare --rounds 160 --human replays/human`, Abstand der
 Verteilungen zu den echten Runden, Jensen-Shannon, 0 = gleich):
@@ -224,15 +224,19 @@ Verteilungen zu den echten Runden, Jensen-Shannon, 0 = gleich):
 | main vor dieser Arbeit (80 Runden) | 0,075 | 0,109 | 0,043 | 0,045 | 0,002 | 0,055 |
 | jetzt ohne Netz (nur Regeln) | 0,088 | 0,132 | 0,044 | 0,050 | 0,002 | 0,063 |
 | **jetzt mit Bewegungsnetz** | **0,024** | **0,042** | **0,007** | **0,009** | 0,008 | **0,018** |
+| zusammen mit dem neuen main (Zerstörung, Stillstehen), ohne Netz | 0,062 | 0,069 | 0,084 | 0,095 | 0,014 | 0,065 |
+| **zusammen mit dem neuen main, mit Netz (51 Runden)** | **0,025** | **0,022** | **0,016** | **0,011** | 0,009 | **0,017** |
 
 Der Abstand zu echten Runden ist also auf rund ein Drittel gefallen. Ehrlich, was noch nicht passt:
 
-- Bots **rennen unterwegs in 8 % der Sekunden** (ab 3,5 m/s), Menschen in 22 %. Das Netz will öfter rennen, aber
+- Bots **rennen unterwegs in 11 % der Sekunden** (ab 3,5 m/s), Menschen in 23 %. Das Netz will öfter rennen, aber
   die Regeln unterbrechen Laufwege häufiger als Menschen (warten, lauschen, Gefechte), und nach jedem Stopp
   startet das Netz langsam.
-- Bots **stehen in 37 % der Sekunden still**, Menschen in 28 %; unterwegs sind sie 36 % der Zeit, Menschen 44 %.
-- Der Blick weicht im Mittel 61° von der Laufrichtung ab (Mensch 54°, mit dem Blick-Netz aus PR 18 waren es 78°).
+- Bots **stehen in 42 % der Sekunden still**, Menschen in 28 %; unterwegs sind sie 34 % der Zeit, Menschen 45 %.
+- Der Blick weicht im Mittel 59° von der Laufrichtung ab (Mensch 54°, mit dem Blick-Netz aus PR 18 waren es 78°).
 - Die Messung vergleicht Verteilungen, nicht ob eine einzelne Bewegung taktisch sinnvoll ist.
+- Mit Netz entscheidet das Netz, wann ein Bot am Ort still steht; die Rang-Regel dafür (gute Spieler stehen
+  öfter still) gilt nur noch ohne Netz, weil die Replays keinen Rang enthalten.
 
 ### Wie viel hängt an jeder Entscheidung? (`python -m r6sim.impact`)
 
@@ -275,24 +279,24 @@ des Rangs) hält die Bots aber absichtlich nahe an menschlichen Gewohnheiten.
 
 ### Scorecard
 
-`python -m r6sim.bench --per-map --rounds 120` (gleiche Seeds wie vorher):
+`python -m r6sim.bench --per-map --rounds 120` (gleiche Seeds):
 
 | | Lagerhaus | Chalet | Summe |
 |---|---|---|---|
-| main vor PR 18 | 39 von 47 | 31 von 47 | 70 von 94 |
-| PR 18 | 42 von 47 | 36 von 47 | 78 von 94 |
-| jetzt | 39 von 47 | 34 von 47 | **73 von 94** |
+| PR 18 (alter Simulator) | 42 von 47 | 36 von 47 | 78 von 94 |
+| aktueller main ohne diese Arbeit (mit Zerstörung, Waffen, Stillstehen) | 33 von 47 | 40 von 47 | 73 von 94 |
+| **jetzt (main plus diese Arbeit)** | 38 von 47 | 37 von 47 | **75 von 94** |
 
-Ehrlich: Die Scorecard ist gegenüber PR 18 um 5 Punkte **gefallen** (ein Teil davon ist Rauschen, einzelne Werte
-schwanken bei 120 Runden um ±4,5 pp). Besser: Der Angriff gewinnt jetzt in 14 von 16 Rang/Map-Kombinationen im
-Zielband, auf Chalet in allen 8 (bei PR 18 lagen dort 4 Ränge darunter); die Rundenlänge passt weiter in allen 16.
-Schlechter: Auf Chalet ist der Headshot-Anteil in 6 Rängen 1 bis 2 Punkte zu hoch, und Bronze bis Emerald
-versuchen zu oft zu planten (seit dem Tempo-Fix kommen Angreifer öfter rechtzeitig an die Site). Die Scorecard
-misst Rundenstatistik, nicht Bewegung; die Regel-Parameter dahinter wurden für das neue Tempo noch nicht nachgestellt.
+Ehrlich: 75 gegen 73 ist **kein messbarer Unterschied** (einzelne Werte schwanken bei 120 Runden um ±4,5 pp).
+Die Scorecard misst Rundenstatistik, nicht Bewegung; die neue Bewegung hat sie also nicht verschlechtert, aber
+auch nicht verbessert. Rundenlänge und erstes Gefecht passen in allen 16 Rang/Map-Kombinationen. Außerhalb:
+Plant-Versuche bei Bronze bis Gold zu häufig, die Angriffs-Siegquote in 8 von 16 Kombinationen knapp daneben.
+Das Taktik-Netz wurde vor dem Zusammenführen trainiert und gemessen; seine +2,2 pp gelten für den Simulator
+ohne die neuen Mechaniken (Zerstörung, Waffenmodell) und sind dort noch nicht nachgemessen.
 
 ### Was als Nächstes am meisten bringt
 
-1. **Mehr eigene Replays.** 43 Runden reichen für Tempo und Blick, nicht für Wege und Positionen: Dafür müsste
+1. **Mehr eigene Replays.** 51 Runden reichen für Tempo und Blick, nicht für Wege und Positionen: Dafür müsste
    man die Maps kennen (nur Chalet ist nachgebaut, davon gibt es 6 echte Runden). Jede Session auf Chalet hilft
    am meisten. Siege behält nur die letzten Matches, also regelmäßig `python -m r6data` laufen lassen.
 2. **Wege und Positionen imitieren** (wo halten Menschen, welche Räume betreten sie wann), sobald genug

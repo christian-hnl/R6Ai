@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 
-from .blockout import CELL, Builder
+from .blockout import CELL, FLOOR_H, Builder
 
 
 def _cross(ax, ay, bx, by, cx, cy):
@@ -222,6 +222,10 @@ class MapGeometry:
         if room not in self.cells:
             return [q]
         a, b = self.nearest_cell(room, p), self.nearest_cell(room, q)
+        if self.rooms[room].get("outside") and math.dist(b, q) > 1.0:
+            # Ziel liegt außerhalb des eigenen Außenbereichs (z. B. Fenster im Obergeschoss an einer
+            # anderen Hausseite): draußen ums Haus herum, über die Zellen aller Außenbereiche
+            b = min(self._path_cells(room), key=lambda c: (c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2)
         start = [] if self.inside(room, *p) and math.dist(a, p) < 0.3 else [a]
         if self._clear_body(a, q, room) and self._clear_body(a, b, room):
             return start + [q]
@@ -232,7 +236,25 @@ class MapGeometry:
             if len(cache) > 20000:
                 cache.clear()      # vorher leeren: sonst fehlte der gerade berechnete Weg (KeyError in langen Läufen)
             path = cache[key] = self._grid_path(room, a, b)
-        return start + list(path) + [q]
+        last = path[-1] if path else a
+        # das letzte Stück nur gehen, wenn es frei ist: nie geradeaus durch eine Wand zum Ziel
+        if math.dist(last, q) < 1.0 or self._clear_body(last, q, room):
+            return start + list(path) + [q]
+        return start + list(path) if (start or path) else [a]
+
+    def _path_cells(self, room: str) -> set:
+        """Zellen für die Wegsuche: drinnen die des Raums, draußen die aller Außenbereiche der Etage
+        (man läuft ums Haus, auch wenn der eigene Außenbereich dort endet)."""
+        cache = self.__dict__.setdefault("_pathcells", {})
+        if room not in cache:
+            r = self.rooms[room]
+            if r.get("outside"):
+                rnd = lambda c: (round(c[0], 3), round(c[1], 3))
+                cache[room] = {rnd(c) for o in self.rooms.values()
+                               if o.get("outside") and o["floor"] == r["floor"] for c in self.cells.get(o["id"], ())}
+            else:
+                cache[room] = {(round(c[0], 3), round(c[1], 3)) for c in self._cellset(room)}
+        return cache[room]
 
     def _clear_body(self, p, q, room: str, r: float = 0.25) -> bool:
         """Freie Linie mit Körperbreite: auch links und rechts versetzt keine Wand."""
@@ -248,11 +270,10 @@ class MapGeometry:
 
     def _grid_path(self, room: str, a, b) -> list:
         import heapq
-        S = self._cellset(room)
+        S = self._path_cells(room)
         steps = [(CELL, 0, 1.0), (-CELL, 0, 1.0), (0, CELL, 1.0), (0, -CELL, 1.0),
                  (CELL, CELL, 1.414), (CELL, -CELL, 1.414), (-CELL, CELL, 1.414), (-CELL, -CELL, 1.414)]
         rnd = lambda c: (round(c[0], 3), round(c[1], 3))
-        S = {rnd(c) for c in S}
         a, b = rnd(a), rnd(b)
         dist, prev, pq = {a: 0.0}, {}, [(0.0, a)]
         while pq:
@@ -272,7 +293,10 @@ class MapGeometry:
                     dist[n], prev[n] = nd, c
                     heapq.heappush(pq, (nd, n))
         if b not in dist:
-            return [b]
+            # nicht erreichbar: so nah heran wie möglich, statt geradeaus durch die Wand
+            b = min(dist, key=lambda c: (c[0] - b[0]) ** 2 + (c[1] - b[1]) ** 2)
+            if b == a:
+                return []
         path = [b]
         while path[-1] != a:
             path.append(prev[path[-1]])
@@ -298,13 +322,22 @@ class MapGeometry:
             return (p["x"], p["y"] - h, p["x"], p["y"] + h)
         return (p["x"] - h, p["y"], p["x"] + h, p["y"])
 
-    def clear(self, p1, r1: str, p2, r2: str, destroyed: set, blockers=()) -> bool:
-        """Freie Linie zwischen zwei Positionen (gleiche Etage). Intakte Wände blockieren,
-        zerstörte weiche Wände nicht. Fenster- und Türöffnungen sind Lücken in den Segmenten."""
+    def clear(self, p1, r1: str, p2, r2: str, destroyed: set, blockers=(), dest=None,
+              h1: float = 1.6, h2: float = 1.6) -> bool:
+        """Freie Linie zwischen zwei Positionen (gleiche Etage). Intakte Wände blockieren.
+        Fenster- und Türöffnungen sind Lücken in den Segmenten. Weiche Wände: mit `dest`
+        (r6sim.destruction) nur durch ein echtes Loch auf der Linie (Augenhöhen h1, h2),
+        ohne `dest` ist eine Wand in `destroyed` ganz offen."""
         segs = self.room_segs.get(r1, []) + (self.room_segs.get(r2, []) if r2 != r1 else [])
         for x0, y0, x1, y1, kind, lk, _ in segs:
             if kind == "soft_wall" and lk in destroyed:
-                continue
+                if dest is None or lk not in dest.walls:
+                    continue
+                if not segments_intersect(p1, p2, (x0, y0), (x1, y1)):
+                    continue
+                if dest.see_through(lk, p1, p2, h1, h2):
+                    continue
+                return False
             if segments_intersect(p1, p2, (x0, y0), (x1, y1)):
                 return False
         for x0, y0, x1, y1 in blockers:
@@ -312,7 +345,19 @@ class MapGeometry:
                 return False
         return True
 
-    def los(self, p1, r1: str, f1: int, p2, r2: str, f2: int, destroyed: set, blockers=()) -> bool:
+    def los(self, p1, r1: str, f1: int, p2, r2: str, f2: int, destroyed: set, blockers=(), dest=None,
+            h1: float = 1.6, h2: float = 1.6) -> bool:
+        if f1 != f2 and dest is not None and abs(f1 - f2) == 1 and dest.floor_holes:
+            # Vertikalspiel: durch ein Loch im Boden des oberen Raums
+            (pu, ru, hu, pl, rl, hl, fu) = ((p1, r1, h1, p2, r2, h2, f1) if f1 > f2 else
+                                            (p2, r2, h2, p1, r1, h1, f2))
+            if (ru, rl) in dest.vert:
+                zl = hl - FLOOR_H
+                if dest.see_floor(pu, hu, ru, pl, zl, fu):
+                    c = dest.floor_cross(pu, hu, pl, zl)
+                    if self.clear(pu, ru, c, ru, destroyed, (), dest, hu, 0.0) and \
+                            self.clear(c, rl, pl, rl, destroyed, (), dest, FLOOR_H, hl):
+                        return True
         if f1 != f2:
             # zwischen Etagen nur über den direkten Durchgang und nur nahe daran
             # (Treppe, Luke, Galerie); nie durch Decken oder Böden
@@ -325,7 +370,7 @@ class MapGeometry:
                 return math.dist(p1, e1) < 6.0 and math.dist(p2, e2) < 6.0
             if p["kind"] in ("door", "window"):
                 # Gelände mit Höhenversatz (z. B. Tür zum Hang): wie auf einer Ebene
-                return self.clear(p1, r1, p2, r2, destroyed, blockers)
+                return self.clear(p1, r1, p2, r2, destroyed, blockers, dest, h1, h2)
             c = (p["x"], p["y"])
             return math.dist(p1, c) < 6.0 and math.dist(p2, c) < 6.0
-        return self.clear(p1, r1, p2, r2, destroyed, blockers)
+        return self.clear(p1, r1, p2, r2, destroyed, blockers, dest, h1, h2)

@@ -17,6 +17,8 @@ class AgentView:
     moving: bool = False
     has_defuser: bool = False
     pos: tuple | None = None         # (x, y) in Metern, falls die Engine sie liefert (eigene/Mitspieler)
+    downed: bool = False             # am Boden (kampfunfähig, verblutet, kann wiederbelebt werden)
+    max_hp: int = 100                # je nach Körperbau
 
 
 @dataclass
@@ -25,6 +27,8 @@ class EnemyInfo:
     room: str
     t: float            # Zeitpunkt der Info (Spielzeit)
     source: str         # seen | heard | callout | intel
+    downed: bool = False        # nur bei "seen": Gegner liegt am Boden
+    dist: float | None = None   # nur bei "seen": Entfernung in Metern
 
 
 @dataclass
@@ -53,6 +57,17 @@ class Observation:
     plant_heard: str | None = None                 # Verteidiger: Raum, in dem gerade geplantet wird (gehört)
     defuse_heard: str | None = None                # Angreifer: Raum, in dem gerade defused wird (gehört)
     mate_planting: str | None = None               # Angreifer: Raum, in dem ein Mitspieler gerade plantet (Ansage)
+    weapon: str = "primary"                        # Waffe in der Hand: primary | secondary
+    weapon_class: str = "assault_rifle"            # Art der Waffe in der Hand (assault_rifle, smg, shotgun, lmg, dmr, pistol)
+    ammo: int = 30                                 # Schuss im Magazin der Waffe in der Hand
+    mag: int = 30                                  # Magazingröße der Waffe in der Hand
+    primary_ammo: int = 30                         # Schuss im Magazin der Hauptwaffe
+    reloading: bool = False
+    cameras: int = 0                               # Verteidiger: so viele eigene Kameras laufen noch
+    opened: set = field(default_factory=set)       # Wände mit Loch (Link-Keys) und ("floor", Raum) für Bodenlöcher
+    barricades: set = field(default_factory=set)   # Türen/Fenster mit Barrikade (Link-Keys): Verteidiger alle eigenen,
+                                                   # Angreifer nur die am eigenen Raum
+    my_drones: list = field(default_factory=list)  # Räume, in denen eigene Drohnen gerade stehen/fahren
 
 
 @dataclass
@@ -69,6 +84,10 @@ class Action:
     engage: int | None = None        # auf diesen Gegner schießen
     plant: bool = False
     defuse: bool = False
+    reload: bool = False             # Waffe in der Hand nachladen
+    weapon: str | None = None        # auf "primary" oder "secondary" wechseln (None = behalten)
+    revive: int | None = None        # diesen Mitspieler (am Boden) wiederbeleben
+    observe: bool = False            # Verteidiger, nur beim Halten: auf die Kameras schauen (dabei fast blind)
     callouts: list[EnemyInfo] = field(default_factory=list)
     # nur in setup()
     reinforce: list[tuple] = field(default_factory=list)
@@ -78,4 +97,11 @@ class Action:
     watch: str | None = None         # beim Halten: Nachbarraum, auf dessen Durchgang vorgezielt wird
     at_spawn: bool = False           # Angreifer drohnt noch am Spawn (abseits, von drinnen nicht zu sehen)
     look: float | None = None        # beim Laufen: Blick so viele Grad neben der Laufrichtung (Umschauen)
+    still: bool = False              # beim Halten: bewusst stillstehen (keine Korrekturschritte, lautlos)
+    open_wall: dict | None = None    # Loch machen: {"link": [a, b], "how": "shoot"|"melee"} oder
+                                     # {"floor": Raum darunter, "how": "shoot"} (Vertikalspiel)
+    wallbang: dict | None = None     # ohne Sicht durch Wand, Boden oder Decke schießen, dorthin, wo man den Gegner
+                                     # vermutet: {"id": Gegner, "room": Raum, "sure": 0..1 (wie genau man die Stelle kennt)}
+    barricade: tuple | None = None   # Barrikade an dieser Tür/diesem Fenster (Link-Key am eigenen Raum) neu aufbauen
+    drone_to: str | None = None      # eigene geparkte Drohne weiter in diesen Raum fahren
     note: str = ""                   # Debug: was denkt der Bot gerade

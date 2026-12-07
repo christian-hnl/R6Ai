@@ -11,6 +11,10 @@ from r6brain.personality import Personality, sample_personality
 from r6brain.layout import CROSS_COST
 from r6sim.geometry import MapGeometry
 from r6sim.blockout import FLOOR_H
+from r6sim.weapons import (BUILDS, HS_CAL, LIMB_FACTOR, LIMB_SHARE, RESERVE_MAGS, SPRINT_OUT, SWAP_TIME, WEAPONS,
+                           build_for, primary_for)
+from r6sim.destruction import (BAR_BREAK_HITS, BAR_PEEK_HITS, HATCH_BREAK_HITS, Destruction, pierce_factor)
+from r6sim.weapons import PENETRATION
 
 DT = 0.25
 ROUND_TIME = 180.0
@@ -21,7 +25,16 @@ FUSE_TIME = 45.0
 # dort niemand; vorher 5,6/4,5, effektiv kamen die Bots aber nur auf rund 70 % davon, siehe _walk)
 SPEED = {"sprint": 4.6, "run": 3.9, "walk": 2.8, "careful": 1.7, "sneak": 1.1}
 LOUD = {"sprint": 3.2, "run": 2.2, "walk": 0.7, "careful": 0.12, "sneak": 0.05}
+PRONE_LOUD = 0.06          # Kriechen im Liegen: leise, aber nicht lautlos
+HOLD_LOUD = 0.12           # kleine Korrekturen beim Halten (langsam, wie careful)
 PRONE_SPEED = 0.7
+WALLBANG_RANGE = 16.0      # weiter schießt niemand blind durch Wände [S]
+WB_BODY = 0.38             # so nah muss die Kugel an der Körpermitte vorbei, um zu treffen (m) [S]
+WB_HEAD = 0.07             # Anteil der Treffer durch die Wand, die den Kopf erwischen [S]
+BREACH_DMG, BREACH_REACH = 90, 3.0   # Sprengladung: Schaden direkt an der Wand, Reichweite dahinter [S]
+HARD_DMG, HARD_REACH = 45, 1.5       # Hard Breach brennt sich durch: wenig Druck [S]
+BARRICADE_TIME = 2.5       # Barrikade aufbauen [S]
+EYE = {"stand": 1.6, "crouch": 1.1, "prone": 0.35}   # Augenhöhe über dem Boden (Sichtlinien durch Löcher)
 FLASH_DELAY, FLASH_TIME = 1.0, 2.5
 FRAG_DELAY = 1.6
 SMOKE_TIME = 12.0
@@ -29,8 +42,13 @@ DRONE_TIME = 3.0
 DRONE_SPEED = 5.0
 PEEK_ADV = 0.08
 DRONE_SCAN = 2.0
-BODY_DMG = 34
-RPS = 9.0
+DOWN_HP = 20            # so viel bleibt am Boden und nach dem Wiederbeleben [P]
+BLEED_TIME = 25.0       # am Boden bis zum Verbluten [S]
+REVIVE_TIME = 3.0       # Wiederbeleben dauert so lange, der Helfer ist dabei wehrlos [S]
+DOWN_SPEED = 0.5        # Kriechen am Boden [S]
+CAM_SWITCH = 3.0        # so lange bleibt ein Beobachter auf einer Kamera [S]
+CAM_AWAY = 0.5          # vom Kamerabild zurück zur Waffe: so viel später schussbereit [S]
+DOWN_OVERKILL = 30      # so viel Schaden über null hinaus: sofort tot statt am Boden [S]
 
 
 @dataclass
@@ -59,6 +77,8 @@ class Agent:
     prev_room: str | None = None
     arrive_at: float = 0.0      # Angreifer: Anmarsch vom (weiter entfernten) Spawn
     breaching: tuple | None = None
+    breach_how: str = ""        # charge | hard | melee
+    still: bool = False         # steht bewusst still (Winkel halten, lauschen): keine Schritte, lautlos
     channel: float = 0.0
     contacts: dict = field(default_factory=dict)   # enemy_id -> {"react": t, "shots": n, "expected": bool}
     damaged_by: int | None = None
@@ -88,6 +108,28 @@ class Agent:
     next_look: float = 0.0
     look_room: str | None = None
     yaw: float = 0.0            # Blickrichtung (Radiant, atan2(dy, dx) im Grundriss)
+    # Waffen: Hauptwaffe und Pistole, je eigenes Magazin (r6sim/weapons.py)
+    weapon: str = "assault_rifle"
+    build: str = "medium"
+    max_hp: int = 100
+    hand: str = "primary"
+    ammo: dict = field(default_factory=dict)       # primary/secondary -> Schuss im Magazin
+    reserve: int = 0                               # Ersatzmagazine der Hauptwaffe
+    fire_ready: float = 0.0                        # Waffenwechsel läuft bis
+    reload_until: float | None = None
+    shots_total: int = 0
+    # Am Boden (DBNO): einmal pro Runde, verblutet ohne Hilfe
+    down: bool = False
+    was_down: bool = False
+    downed_by: int | None = None
+    downed_at: float = -1.0
+    bleed_until: float = 0.0
+    revive_t: float = 0.0
+    reviving: int | None = None
+    observing: bool = False     # schaut gerade auf die Kameras
+
+    def gun(self):
+        return WEAPONS[self.weapon if self.hand == "primary" else "pistol"]
 
 
 @dataclass
@@ -120,6 +162,7 @@ class RoundResult:
     replay: dict | None = None
     plant_possible: bool = False   # Defuser-Träger stand ohne Gegner im Blick in der Site
     plant_tried: bool = False      # und hat zum Planten angesetzt
+    first_contact: float | None = None   # erstes entschiedenes Gefecht: erster Spieler am Boden oder tot
 
 
 class Round:
@@ -134,14 +177,20 @@ class Round:
         self.destroyed: set = set()
         self.reinforced: set = set()
         self.barricades: dict = {}      # Link-Key -> Segment (Holzbarrikade an Tür/Fenster)
-        self.peek: set = set()          # Schusslöcher: Sicht ja, Durchgang nein
+        self.peek: set = set()          # Wände mit Löchern, durch die man nur sieht (kein Durchgang)
+        self.D = Destruction(layout, self.G)   # echte Löcher in weichen Wänden und Böden
+        self.bar_hits: dict = {}        # Barrikade -> Einschüsse
+        self.bar_open: set = set()      # Barrikaden mit so vielen Einschüssen, dass man durchsieht
+        self.shot_hits: dict = {}       # weiche Wand -> Treffer mit der Schrotflinte
         self.drones: list[Drone] = []
+        self.cams: list[dict] = []      # feste Kameras der Verteidiger
         self.planted = False
         self.plant_room: str | None = None
         self.plant_t = 0.0
         self.defuser_room: str | None = None
         self.site_found = False   # Angreifer haben die echte Site gefunden
         self.kills: list = []
+        self.first_contact: float | None = None
         self.events: list = []
         self.frames: list = []
         self.record = record
@@ -169,6 +218,10 @@ class Round:
                 ag = Agent(aid, team, slot, brain, "", 0, 0, 0, off)
                 ag.gadgets = self._loadout(team, slot, pers)
                 ag.weapon = self._weapon(team, slot, pers)
+                b = build_for(pers.role)
+                ag.build, ag.hp, ag.max_hp = b.id, b.hp, b.hp
+                ag.ammo = {"primary": WEAPONS[ag.weapon].mag, "secondary": WEAPONS["pistol"].mag}
+                ag.reserve = RESERVE_MAGS
                 self.agents.append(ag)
         self._setup()
 
@@ -188,15 +241,9 @@ class Round:
 
     @staticmethod
     def _weapon(team: str, slot: int, pers: Personality) -> str:
-        """Generische Hauptwaffe, nur für die Anzeige (Ego-Sicht im Dashboard); die Treffer-Mechanik
-        hängt am Rang, nicht an der Waffe. Feste Wahl aus Persönlichkeit und Rolle, ohne Zufall."""
-        if team == "attack":
-            if slot in (0, 3) and pers.aggression > 0.55:
-                return "smg"
-            return "assault_rifle"
-        if pers.role == "roamer" or pers.aggression > 0.6:
-            return "smg"
-        return "shotgun" if slot % 3 == 1 else "smg"
+        """Hauptwaffe (eigene, generische Waffen aus r6sim/weapons.py). Feste Wahl aus
+        Persönlichkeit und Rolle, ohne Zufall."""
+        return primary_for(team, slot, pers.role, pers.aggression, pers.patience)
 
     def _probes(self, room: str):
         cache = self.__dict__.setdefault("_probe_cache", {})
@@ -232,7 +279,7 @@ class Round:
         for o in avoid:
             of = self.L.rooms[o].floor
             for q in self._probes_from(room, o):
-                if self.G.los(pt, room, floor, q, o, of, self._open(), self.barricades.values()):
+                if self.G.los(pt, room, floor, q, o, of, self._open(), self._bars(), self.D):
                     n += 1
         return n
 
@@ -289,14 +336,27 @@ class Round:
         self._barricade(defs)
         for key in destroy:
             if key not in self.reinforced:
-                self.destroyed.add(key)
-                self._hole("rotation", key)
+                if key in self.D.walls:
+                    # Rotationsloch: ein Durchgang zum Durchkriechen, nicht die ganze Wand
+                    self._wall_hole(self.D.add(key, self._rand_u(key, 1.2), 0.0, 1.9, 1.2, "rotation"))
+                else:
+                    self.destroyed.add(key)
+                    self._hole("rotation", key)
         for key, by in peeks:
             if key not in self.reinforced and key not in self.destroyed:
-                self.peek.add(key)
-                self._hole("murder", key, by)
+                if key in self.D.walls:
+                    # Schussloch auf Kopfhöhe: schmale Sichtlinie
+                    self._wall_hole(self.D.add(key, self._rand_u(key, 0.5), 1.2, 1.7, 0.5, "murder"), by)
+                else:
+                    self.peek.add(key)
+                    self._hole("murder", key, by)
         for key in sorted(self.L.drone_holes):
             self._hole("drone", key)
+        for i, room in enumerate(self.L.cameras):
+            r = self.L.rooms[room]
+            x, y = self.G.nearest_cell(room, (r.x, r.y))
+            self.cams.append({"id": i, "room": room, "x": round(x, 2), "y": round(y, 2), "floor": r.floor,
+                              "alive": True, "seen": {}})
         prep = ({"t": 0, "type": "prep", "wires": [list(k) for k in sorted(self.wires)],
                             "barricades": [list(k) for k in self.barricades],
                             "holes": [list(k) for k in destroy],
@@ -328,7 +388,11 @@ class Round:
         return [o for o in self.agents if o.team == ag.team and o.id != ag.id]
 
     def view(self, ag: Agent) -> AgentView:
-        return AgentView(ag.id, ag.room, ag.hp, ag.alive, ag.moving, ag.has_defuser, (ag.x, ag.y))
+        return AgentView(ag.id, ag.room, ag.hp, ag.alive, ag.moving, ag.has_defuser, (ag.x, ag.y),
+                         ag.down, ag.max_hp)
+
+    def standing(self, team: str):
+        return [a for a in self.agents if a.team == team and a.alive and not a.down]
 
     def _near_rooms(self, room: str) -> set:
         """Räume, aus denen man Schritte hört: direkt verbunden (auch durch Wände/Böden)
@@ -340,15 +404,127 @@ class Round:
                 out.add(r.id)
         return out
 
+    def _muffle(self, src: str, dst: str) -> float:
+        """Wie viel von Schritten nebenan ankommt: durch offene Durchgänge und Löcher alles, durch eine
+        geschlossene weiche Fläche etwas weniger, durch verstärkte oder harte Wände deutlich weniger [S]."""
+        if src == dst:
+            return 1.0
+        d = self._hear(src, 1.5).get(dst)
+        if d is None:
+            return 0.85
+        return 1.0 if d <= self.SND_OPEN + 1e-6 else (0.85 if d <= self.SND_SOFT + 1e-6 else 0.6)
+
     # ---------------------------------------------------------------- Tick
     def _los(self, ra: str, rb: str) -> bool:
         if ra != rb and (ra in self.smoke or rb in self.smoke):
             return False
+        if self.D.vert and ((ra, rb) in self.D.vert or (rb, ra) in self.D.vert):
+            return True
         return self.L.los(ra, rb, self._open())
+
+    def _bars(self) -> list:
+        """Barrikaden, die die Sicht versperren (zerschossene lassen Blicke durch)."""
+        if not self.bar_open:
+            return list(self.barricades.values())
+        return [sg for k, sg in self.barricades.items() if k not in self.bar_open]
+
+    # Schall: offene Durchgänge und Löcher tragen weiter, verstärkte und harte Wände dämpfen stark [S]
+    SND_OPEN, SND_SOFT, SND_HARD = 0.8, 1.0, 1.5
+
+    def _link_sound(self, l) -> float:
+        k = l.key
+        if l.kind == "hard_wall" or k in self.reinforced:
+            return self.SND_HARD
+        if l.kind in ("soft_wall", "hatch"):
+            return self.SND_OPEN if (k in self.destroyed or k in self.peek) else self.SND_SOFT
+        if k in self.barricades or l.kind == "window":
+            return self.SND_SOFT
+        return self.SND_OPEN
+
+    def _hear(self, src: str, rng: float) -> dict:
+        """Räume, in denen ein Geräusch aus src mit Reichweite rng (in Räumen) ankommt, mit Schallweg.
+        Der Schall nimmt den leichtesten Weg: durch offene Türen und Löcher weiter als durch Wände,
+        auch nach oben und unten (durch ein Bodenloch besser als durch den Boden)."""
+        state = (len(self.destroyed), len(self.peek), len(self.barricades), len(self.reinforced),
+                 len(self.D.floor_holes))
+        cache = self.__dict__.setdefault("_hear_cache", {})
+        if cache.get("state") != state:
+            cache.clear()
+            cache["state"] = state
+        key = (src, rng)
+        if key in cache:
+            return cache[key]
+        if "vert" not in self.__dict__:
+            v = {}
+            for r in self.L.rooms:
+                for b in self.D.rooms_below(r):
+                    v.setdefault(r, []).append((b, r))
+                    v.setdefault(b, []).append((r, r))
+            self.vert = v
+        dist = {src: 0.0}
+        todo = [src]
+        while todo:
+            r = todo.pop()
+            d0 = dist[r]
+            nxt = [(self.L.other(l, r), self._link_sound(l)) for l in self.L.adj[r]]
+            nxt += [(o, self.SND_OPEN if (up, o if o != up else r) in self.D.vert else self.SND_SOFT)
+                    for o, up in self.vert.get(r, ())]
+            for o, c in nxt:
+                d = d0 + c
+                if d <= rng + 1e-6 and d < dist.get(o, 9e9):
+                    dist[o] = d
+                    todo.append(o)
+        cache[key] = dist
+        return dist
+
+    def _noise(self, a: Agent, src: str, rng: float, chance: float = 1.0, skip_contacts: bool = False):
+        """Lautes Ereignis von a im Raum src: jeder Gegner in Hörweite bekommt die Richtung (den Raum)."""
+        near = self._hear(src, rng)
+        for e in self.enemies(a):
+            if e.room in near and (not skip_contacts or a.id not in e.contacts)                     and (chance >= 1.0 or self.rng.random() < chance):
+                e.heard.append(EnemyInfo(a.id, src, self.t, "heard"))
+
+    def _opened(self) -> set:
+        cache = getattr(self, "_opened_cache", None)
+        n = (len(self.events), self.t)
+        if cache is None or cache[0] != n:
+            out = set(self.D.holes) | {("floor", h.room) for h in self.D.floor_holes}
+            self._opened_cache = cache = (n, out)
+        return cache[1]
 
     def _open(self) -> set:
         """Alles, wodurch man sehen kann: zerstörte Wände, offene Luken und Schusslöcher."""
         return self.destroyed | self.peek if self.peek else self.destroyed
+
+    def _rand_u(self, key, w: float) -> float:
+        L = self.D.length(key)
+        return L / 2 + self.rng.uniform(-1, 1) * max(0.0, (L - w) / 2 - 0.2)
+
+    def _wall_hole(self, h, by=None, t=None):
+        """Loch in einer weichen Wand eintragen: Wege und Sicht aktualisieren, Ereignis für den Viewer."""
+        key = h.key
+        if self.D.passable(key):
+            self.destroyed.add(key)
+            self.peek.discard(key)
+        elif key not in self.destroyed:
+            self.peek.add(key)
+        x, y = self.D.point(key, h.u)
+        z = self.D.walls[key][4] * FLOOR_H
+        self.events.append({"t": round(self.t if t is None else t, 2), "type": "hole", "by": by, "link": list(key),
+                            "kind": h.kind, "hid": h.hid, "x": round(x, 2), "y": round(y, 2),
+                            "z0": round(z + h.z0, 2), "z1": round(z + h.z1, 2), "w": round(h.w, 2),
+                            "orient": self.D.orient(key), "pass": int(key in self.destroyed)})
+
+    def _floor_hole(self, room: str, x: float, y: float, r: float, kind: str = "floor", by=None):
+        h = self.D.floor_hole(room, x, y, r, kind)
+        if h is None:
+            return None
+        z = self.L.rooms[room].floor * FLOOR_H
+        self.events.append({"t": round(self.t, 2), "type": "hole", "by": by, "kind": "floor", "cause": kind,
+                            "hid": h.hid, "room": room, "x": round(h.x, 2), "y": round(h.y, 2),
+                            "z0": round(z, 2), "z1": round(z, 2), "w": round(2 * h.r, 2), "d": round(2 * h.r, 2),
+                            "orient": "f"})
+        return h
 
     def _hole(self, kind: str, key, by=None):
         """Loch-Ereignis mit Weltkoordinaten (Meter) für den Viewer."""
@@ -403,13 +579,178 @@ class Round:
                         g.damaged_by = thrower.id if g.team != thrower.team else None
                         if g.hp <= 0:
                             self._kill(thrower, g, False, weapon="frag")
+                self._blast_room(room, thrower.id)
+
+    def _blast_room(self, room: str, by=None, power: float = 1.0):
+        """Granate im Raum: reißt Löcher in nahe weiche Wände, öffnet Luken im Boden und
+        beschädigt weiche Böden. Verstärkte Wände und Luken halten."""
+        occ = [g for g in self.agents if g.alive and g.room == room]
+        x, y = (occ[0].x, occ[0].y) if occ else self.G.spot(room, self.rng)
+        for l in self.L.adj[room]:
+            if l.key in self.reinforced:
+                continue
+            if l.kind == "soft_wall" and l.key in self.D.walls:
+                d = self.D.dist(l.key, (x, y))
+                if d < 2.5:
+                    self._wall_hole(self.D.blast(l.key, self.D.project(l.key, (x, y)), power * (1 - d / 3.5)), by)
+            elif l.kind == "hatch" and l.key not in self.destroyed:
+                p = self.G.portals.get(l.key)
+                upper = max((l.a, l.b), key=lambda r: self.L.rooms[r].floor)
+                if p and upper == room and math.hypot(p["x"] - x, p["y"] - y) < 2.5:
+                    self.destroyed.add(l.key)
+                    self._hole("hatch", l.key, by)
+        for key in [k for k in self.barricades if room in k[:2]]:
+            p = self.G.portals.get(key)
+            if p and math.hypot(p["x"] - x, p["y"] - y) < 2.5:
+                self._bar_break(key, by, "blast")
+        if self.D.rooms_below(room) and self.rng.random() < 0.5 * power:
+            self._floor_hole(room, x + self.rng.uniform(-0.5, 0.5), y + self.rng.uniform(-0.5, 0.5), 0.3, "blast", by)
+
+    def _bar_break(self, key, by=None, how: str = "melee"):
+        if self.barricades.pop(key, None) is not None:
+            self.bar_hits.pop(key, None)
+            self.bar_open.discard(key)
+            self.events.append({"t": self.t, "type": "barricade", "by": by, "target": list(key), "how": how})
+
+    def _pierce(self, a: Agent, surfaces, n: int):
+        """n Kugeln von a haben diese Flächen durchschlagen: Einschusslöcher in Wand und Boden,
+        Barrikaden und Luken nehmen Schaden."""
+        holes = {}
+        for s in surfaces:
+            if s.kind == "wall" and s.u is not None:
+                for _ in range(n):
+                    h = self.D.bullet(s.key, s.u + self.rng.gauss(0, 0.12), s.z + self.rng.gauss(0, 0.12))
+                    holes[h.hid] = h
+            elif s.kind == "floor":
+                for _ in range(min(n, 3)):
+                    self._floor_hole(s.key, s.x + self.rng.gauss(0, 0.1), s.y + self.rng.gauss(0, 0.1), 0.07,
+                                     "bullet", a.id)
+            elif s.kind == "barricade" and s.key in self.barricades:
+                was = self.bar_hits.get(s.key, 0)
+                self.bar_hits[s.key] = was + n
+                if was + n >= BAR_BREAK_HITS:
+                    self._bar_break(s.key, a.id, "shot")
+                elif was < BAR_PEEK_HITS <= was + n:
+                    self.bar_open.add(s.key)
+                    self.events.append({"t": self.t, "type": "barricade_hole", "by": a.id, "target": list(s.key)})
+            elif s.kind == "hatch" and s.key not in self.destroyed:
+                self.D.hatch_hits[s.key] = self.D.hatch_hits.get(s.key, 0) + n
+                if self.D.hatch_hits[s.key] >= HATCH_BREAK_HITS:
+                    self.destroyed.add(s.key)
+                    self._hole("hatch", s.key, a.id)
+        for h in holes.values():
+            self._wall_hole(h, a.id)
+
+    def _build_barricade(self, a: Agent, key) -> bool:
+        """Barrikade an einer Tür/einem Fenster des eigenen Raums neu aufbauen (dauert, ist zu hören)."""
+        key = tuple(key)
+        link = self.L.links.get(key)
+        seg = self.G.barricade_seg(key) if link else None
+        if (not link or link.kind not in ("door", "window") or key in self.barricades or seg is None
+                or a.room not in (link.a, link.b)):
+            return False
+        p = self.G.portals[key]
+        if math.hypot(p["x"] - a.x, p["y"] - a.y) > 1.6:
+            tx, ty = self.G.nearest_cell(a.room, (p["x"], p["y"]))
+            if math.hypot(tx - a.x, ty - a.y) < 0.3:
+                return False
+            self._walk(a, tx, ty, SPEED["walk"] * DT)
+            a._speed = "walk"
+            return True
+        self.barricades[key] = seg
+        self.bar_hits.pop(key, None)
+        self.bar_open.discard(key)
+        a.busy_until = self.t + BARRICADE_TIME
+        self.events.append({"t": self.t, "type": "barricade_up", "by": a.id, "target": list(key)})
+        self._noise(a, a.room, 1)
+        return True
+
+    def _open_wall(self, a: Agent, spec: dict) -> bool:
+        """Selbst ein Loch machen: in eine weiche Wand (Schüsse oder Nahkampf, für eine Sichtlinie)
+        oder von oben in den Boden (Vertikalspiel). True = der Agent ist damit beschäftigt."""
+        how = spec.get("how", "shoot")
+        if spec.get("floor"):
+            below = spec["floor"]
+            if (a.room, below) in self.D.vert or below not in self.D.rooms_below(a.room):
+                return False
+            cands = [q for q in (self.G.spot(a.room, self.rng) for _ in range(8))
+                     if self.D.room_below_at(a.room, *q) == below and math.dist(q, (a.x, a.y)) < 4.0]
+            if not cands:
+                return False
+            q = min(cands, key=lambda c: math.dist(c, (a.x, a.y)))
+            self._floor_hole(a.room, q[0], q[1], 0.3, "bullet" if how == "shoot" else "melee", a.id)
+            a.busy_until = self.t + 1.5
+            self.events.append({"t": self.t, "type": "open_wall", "by": a.id, "room": a.room, "below": below,
+                                "how": how})
+            self._noise(a, a.room, 1)
+            return True
+        key = tuple(spec.get("link") or ())
+        link = self.L.links.get(key)
+        if (not link or link.kind != "soft_wall" or key in self.reinforced or key not in self.D.walls
+                or a.room not in (link.a, link.b)):
+            return False
+        if self.D.dist(key, (a.x, a.y)) > 1.6:
+            # erst an die Wand herangehen
+            wx, wy = self.D.point(key, self.D.project(key, (a.x, a.y)))
+            tx, ty = self.G.nearest_cell(a.room, (wx, wy))
+            self._walk(a, tx, ty, SPEED["careful"] * DT)
+            a._speed = "careful"
+            return True
+        u = self.D.project(key, (a.x, a.y))
+        L = self.D.length(key)
+        u = max(0.4, min(L - 0.4, u))
+        if how == "melee":
+            h = self.D.melee(key, u, int(spec.get("hits", 2)))
+            a.busy_until = self.t + 0.55 * int(spec.get("hits", 2))
+            self._wall_hole(h, a.id)
+        else:
+            if a.reload_until is not None:
+                return True
+            if a.ammo[a.hand] <= 0:
+                self._reload(a)
+                return True
+            gun = a.gun()
+            if gun.pellets > 1:
+                # Schrot reißt große Stücke heraus: nach wenigen Schüssen kann man durchsteigen
+                n = min(2, a.ammo[a.hand])
+                self.shot_hits[key] = self.shot_hits.get(key, 0) + 2 * n
+                self._wall_hole(self.D.melee(key, u, min(6, self.shot_hits[key])), a.id)
+                a.busy_until = self.t + n * 60.0 / gun.rpm
+                how = "shotgun"
+            else:
+                n = min(8, a.ammo[a.hand])
+                z = EYE.get(a.stance, 1.6)
+                seen = {}
+                for _ in range(n):
+                    h = self.D.bullet(key, u + self.rng.gauss(0, 0.06), z + self.rng.gauss(0, 0.05))
+                    seen[h.hid] = h
+                for h in seen.values():
+                    self._wall_hole(h, a.id)
+                a.busy_until = self.t + 1.0
+            a.ammo[a.hand] -= n
+            a.shots_total += n
+        self.events.append({"t": self.t, "type": "open_wall", "by": a.id, "link": list(key), "how": how})
+        self._noise(a, a.room, 2)
+        return True
+
+    def _redrive(self, a: Agent, room: str):
+        """Eigene geparkte Drohne weiterfahren (statt nur am Spawn zu stehen)."""
+        for d in self.drones:
+            if d.alive and d.owner is a and d.parked and d.room != room:
+                route = self._drone_route(d.room, room)
+                if not route:
+                    return
+                d.rooms, d.pts, d.parked, d.scan_until = route[1:], [], False, None
+                self.events.append({"t": self.t, "type": "drone_move", "by": a.id, "drone": d.id, "room": room})
+                return
 
     # ---------------------------------------------------------------- Drohnen
     def _drone_pass(self, link, frm: str) -> bool:
         if link.oneway and frm != link.a:
             return False
         if link.kind in ("soft_wall", "hard_wall", "hatch"):
-            return link.key in self.destroyed or (link.kind != "hatch" and link.key in self.L.drone_holes)
+            return link.key in self.destroyed or (link.kind != "hatch" and (
+                link.key in self.L.drone_holes or self.D.drone_ok(link.key)))
         if link.kind == "window":
             return link.key not in self.barricades      # unter Tür-Barrikaden passt sie durch, Fenster nicht
         return link.kind != "ladder"
@@ -471,14 +812,25 @@ class Round:
                             d.floor = self.L.rooms[d.room].floor
                     elif d.scan_until == -1.0:
                         d.scan_until = None
-            # Sehen: Gegner im selben Raum werden nach kurzer Zeit erkannt und ans Team gemeldet
-            if not d.parked:
-                p_see = 1 - (1 - (0.45 + 0.5 * d.owner.brain.p.intel)) ** (DT / 1.5)
+            # Sehen: Gegner im selben Raum werden nach kurzer Zeit erkannt und ans Team gemeldet.
+            # Geparkte Drohnen sind Kameras für tote Mitspieler (jeder schaut auf eine, sagt je nach Rang an).
+            watcher = None
+            if d.parked:
+                dead = [m for m in self.agents if m.team == d.owner.team and not m.alive]
+                parked = [x for x in self.drones if x.alive and x.parked]
+                slot = int(self.t // CAM_SWITCH)
+                watcher = next((m for m in dead if parked[(slot + m.id) % len(parked)] is d), None)
+            if not d.parked or watcher is not None:
+                src = watcher or d.owner
+                p_see = 1 - (1 - (0.45 + 0.5 * src.brain.p.intel)) ** (DT / 1.5)
+                if watcher is not None:
+                    p_see *= watcher.brain.p.callout_rate
                 for e in self.enemies(d.owner):
                     if e.room == d.room and self.t - d.seen.get(e.id, -9) > 4 and self.rng.random() < p_see:
                         d.seen[e.id] = self.t
                         info = EnemyInfo(e.id, d.room, self.t, "intel")
-                        d.owner.heard.append(info)
+                        if d.owner.alive:
+                            d.owner.heard.append(info)
                         for m in self.mates(d.owner):
                             if m.alive:
                                 m.inbox.append(info)
@@ -486,11 +838,57 @@ class Round:
                     self.site_found = True
             # Abschießen: Verteidiger im Raum bemerken die Drohne (gute schneller) und zerstören sie
             for g in self.enemies(d.owner):
-                if g.room == d.room and not g.contacts and self.t >= g.blinded_until \
+                if g.room == d.room and not g.contacts and not g.down and self.t >= g.blinded_until \
                         and self.rng.random() < (0.08 if d.parked else 0.28) * g.brain.p.spot * DT:
                     d.alive = False
                     self.events.append({"t": round(self.t, 2), "type": "drone_destroyed", "by": g.id,
                                         "drone": d.id, "owner": d.owner.id, "room": d.room})
+                    for o in self.enemies(g):
+                        if o.room in self.L.hops(g.room, 1):
+                            o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard"))
+                    break
+
+    # ---------------------------------------------------------------- Kameras
+    def _cams_step(self):
+        """Feste Kameras der Verteidiger. Es schaut, wer tot ist (gibt Calls durch) oder wer lebt und
+        gerade bewusst aufs Kamerabild schaut. Jeder sieht nur eine Kamera gleichzeitig. Wer einen
+        Gegner markiert, zeigt ihn dem ganzen Team. Angreifer schießen Kameras ab, wenn sie sie bemerken."""
+        live = [c for c in self.cams if c["alive"]]
+        if not live:
+            return
+        defs = [a for a in self.agents if a.team == "defend"]
+        atks = [a for a in self.agents if a.team == "attack" and a.alive and self.t >= a.arrive_at
+                and not a.at_spawn]
+        slot = int(self.t // CAM_SWITCH)
+        for o in defs:
+            if o.down or (o.alive and not o.observing):
+                continue
+            cam = live[(slot + o.id) % len(live)]
+            p = o.brain.p
+            p_see = 1 - math.exp(-(0.8 + 1.2 * p.spot) * DT)
+            for e in atks:
+                if e.room != cam["room"] or self.t - cam["seen"].get(e.id, -9) < 4 or e.room in self.smoke \
+                        or self.rng.random() >= p_see:
+                    continue
+                cam["seen"][e.id] = self.t
+                # Tote müssen es ansagen (je nach Rang), Lebende markieren direkt
+                if not o.alive and self.rng.random() >= p.callout_rate:
+                    continue
+                info = EnemyInfo(e.id, e.room, self.t, "intel")
+                for m in defs:
+                    if m.alive and not m.down:
+                        (m.heard if m is o else m.inbox).append(info)
+                self.events.append({"t": round(self.t, 2), "type": "cam_spot", "cam": cam["id"], "by": o.id,
+                                    "enemy": e.id, "room": e.room})
+        for c in live:
+            for g in atks:
+                if g.room == c["room"] and not g.contacts and not g.down and self.t >= g.blinded_until \
+                        and g.reload_until is None and g.ammo[g.hand] > 0 \
+                        and self.rng.random() < 0.22 * g.brain.p.spot * DT:
+                    c["alive"] = False
+                    g.ammo[g.hand] -= 1
+                    self.events.append({"t": round(self.t, 2), "type": "camera_destroyed", "by": g.id,
+                                        "cam": c["id"], "room": c["room"]})
                     for o in self.enemies(g):
                         if o.room in self.L.hops(g.room, 1):
                             o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard"))
@@ -533,6 +931,8 @@ class Round:
         alive = [a for a in self.agents if a.alive]
         self._effects()
         self._drones_step()
+        self._cams_step()
+        self._bleed()
         perc = {}
         pos0 = {a.id: (a.x, a.y) for a in alive}
         alive = [a for a in alive if a.alive]
@@ -540,11 +940,15 @@ class Round:
         for a in alive:
             if self.t < a.arrive_at:
                 continue
+            if a.down:
+                a.contacts.clear()
+                continue
             for e in self.enemies(a):
                 if self.t < e.arrive_at:
                     continue
-                if not self._hidden(a, e) and self._los(a.room, e.room) and self.G.los((a.x, a.y), a.room, a.floor, (e.x, e.y), e.room,
-                                                            e.floor, self._open(), self.barricades.values()):
+                if not self._hidden(a, e) and self._los(a.room, e.room) and self.G.los(
+                        (a.x, a.y), a.room, a.floor, (e.x, e.y), e.room, e.floor, self._open(),
+                        self._bars(), self.D, EYE.get(a.stance, 1.6), EYE.get(e.stance, 1.6)):
                     if e.id not in a.contacts:
                         known = a.brain.known.get(e.id)
                         # Pre-Aim: wer den Winkel hält, aus dem der Gegner kommt, ist schneller
@@ -566,12 +970,15 @@ class Round:
                         far = min(1.0, max(0.2, 1.3 - dist / 20.0))
                         if self.L.rooms[a.room].outside != self.L.rooms[e.room].outside:
                             far *= 0.5   # Hell/Dunkel-Kontrast und kleine Fensteröffnung [S]
+                        if a.observing:
+                            far *= 0.3   # Blick auf dem Kamerabild
                         if self.rng.random() < far * a.brain.human.spot_chance(
                                 DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
                                 self.t < a.blinded_until, e.room in self.smoke):
                             # Peeker's Advantage: wer in den Winkel schwingt, ist einen Moment früher dran
                             peek = PEEK_ADV if e.moving and not a.moving else 0.0
-                            a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected) + peek,
+                            a.contacts[e.id] = {"react": self.t + a.brain.human.reaction_time(expected) + peek
+                                                + self._ads(a) + (CAM_AWAY if a.observing else 0.0),
                                                 "shots": 0, "expected": expected}
                 else:
                     a.contacts.pop(e.id, None)
@@ -582,11 +989,14 @@ class Round:
         # 2) Entscheidungen
         actions: dict[int, Action] = {}
         tl = ROUND_TIME - self.t if not self.planted else FUSE_TIME - (self.t - self.plant_t)
+        bar_all = set(self.barricades)
         for a in alive:
             obs = Observation(
                 t=self.t, time_left=tl, team=a.team, slot=a.slot, me=self.view(a),
                 teammates=[self.view(m) for m in self.mates(a)],
-                visible_enemies=[EnemyInfo(cid, self.agents[cid].room, self.t, "seen") for cid in a.contacts],
+                visible_enemies=[EnemyInfo(cid, self.agents[cid].room, self.t, "seen", self.agents[cid].down,
+                                           round(math.dist((a.x, a.y), (self.agents[cid].x, self.agents[cid].y)), 1))
+                                 for cid in a.contacts],
                 heard=a.heard, callouts=a.inbox, damaged_by=a.damaged_by,
                 destroyed=self.destroyed, reinforced=self.reinforced, planted=self.planted,
                 plant_room=self.plant_room,
@@ -596,9 +1006,15 @@ class Round:
                 blinded=self.t < a.blinded_until, smoked=set(self.smoke),
                 wires=self.wires if a.team == "defend" else set(),
                 plant_heard=self.planting_room if a.team == "defend" and self.planting_room
-                and a.room in self.L.hops(self.planting_room, 3) else None,
+                and a.room in self._hear(self.planting_room, 3) else None,
                 defuse_heard=self.defusing_room if a.team == "attack" else None,
-                mate_planting=self.planting_room if a.team == "attack" else None)
+                mate_planting=self.planting_room if a.team == "attack" else None,
+                weapon=a.hand, weapon_class=a.gun().klass, ammo=a.ammo[a.hand], mag=a.gun().mag,
+                primary_ammo=a.ammo["primary"], reloading=a.reload_until is not None,
+                cameras=sum(c["alive"] for c in self.cams) if a.team == "defend" else 0,
+                opened=self._opened(),
+                barricades=bar_all if a.team == "defend" else {k for k in bar_all if a.room in k[:2]},
+                my_drones=[d.room for d in self.drones if d.alive and d.owner is a])
             if self.record and (a.contacts or a.heard):
                 perc[a.id] = {"seen": list(a.contacts), "heard": sorted({i.id for i in a.heard})}
             a.heard, a.inbox, a.damaged_by = [], [], None
@@ -620,6 +1036,7 @@ class Round:
         # 3) Bewegung, Plant, Defuse
         self.planting_room = self.defusing_room = None
         for a in alive:
+            self._hands(a, actions[a.id])
             self._move(a, actions[a.id])
         if not self.planted:
             if self.planting_room:
@@ -633,12 +1050,14 @@ class Round:
             if a.alive and a.moving:
                 for e in self.enemies(a):
                     if e.room in self._near_rooms(a.room) and e.id not in [c for c in e.contacts]:
-                        if self.rng.random() < e.brain.human.hear_chance(DT, LOUD.get(getattr(a, "_speed", "walk"), 0.7)
-                                                                         * (0.3 if a.stance == "prone" else 1.0)):
+                        loud = self._muffle(a.room, e.room) * (PRONE_LOUD if a.stance == "prone" else (HOLD_LOUD if a.holding and HOLD_LOUD is not None
+                                else LOUD.get(getattr(a, "_speed", "walk"), 0.7)) * BUILDS[a.build].loud)
+                        if self.rng.random() < e.brain.human.hear_chance(DT, loud):
                             e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
         for a in alive:
             if a.alive:
                 self._aim_yaw(a, actions[a.id], *pos0[a.id])
+        self._bleed()
         if self.record:
             # jeder Tick: zwischen zwei Frames läuft der Viewer gerade, also müssen die Ecken
             # (Türen, Treppen) als eigene Frames drin sein, sonst schneidet die Linie durch die Wand
@@ -651,6 +1070,10 @@ class Round:
                 "yaw": {g.id: round(g.yaw, 2) for g in self.agents if g.alive},
                 "drones": [[d.id, d.owner.id, round(d.x, 2), round(d.y, 2), d.floor, int(d.alive)]
                            for d in self.drones],
+                "down": [g.id for g in self.agents if g.alive and g.down],
+                "observing": [g.id for g in self.agents if g.alive and g.observing],
+                "ammo": {g.id: [g.hand, g.ammo[g.hand], int(g.reload_until is not None)]
+                         for g in self.agents if g.alive},
                 "perc": perc})
         self.t += DT
 
@@ -673,30 +1096,143 @@ class Round:
         self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": typ, "room": room,
                             "target": room})
 
+    def _ads(self, a: Agent) -> float:
+        """Zeit bis die Waffe im Anschlag ist: wer hält oder langsam geht, hat sie schon oben;
+        aus dem Laufen muss man anlegen, aus dem Sprint dauert es noch länger."""
+        if a.holding or not a.moving:
+            return 0.0
+        sp = getattr(a, "_speed", "walk")
+        if sp == "run":
+            return a.gun().ads_s
+        if sp == "sprint":
+            return a.gun().ads_s + SPRINT_OUT
+        return 0.0
+
+    def _hands(self, a: Agent, act: Action):
+        """Waffe wechseln und nachladen."""
+        if a.down:
+            a.reload_until = None
+            return
+        if act.weapon in ("primary", "secondary") and act.weapon != a.hand:
+            a.hand = act.weapon
+            a.reload_until = None            # Wechsel bricht das Nachladen ab
+            a.fire_ready = self.t + SWAP_TIME
+        if a.reload_until is not None:
+            if self.t >= a.reload_until:
+                a.reload_until = None
+                a.ammo[a.hand] = a.gun().mag
+                if a.hand == "primary":
+                    a.reserve -= 1
+            return
+        if act.reload and a.ammo[a.hand] < a.gun().mag:
+            self._reload(a)
+
+    def _reload(self, a: Agent):
+        if a.reload_until is not None or (a.hand == "primary" and a.reserve <= 0):
+            return
+        a.reload_until = max(self.t, a.fire_ready) + a.gun().reload_s
+        self.events.append({"t": self.t, "type": "reload", "by": a.id, "weapon": a.gun().klass})
+
+    def _bleed(self):
+        """Am Boden: verblutet ohne Hilfe. Steht im Team keiner mehr, sind auch die am Boden raus."""
+        for a in self.agents:
+            if a.alive and a.down and (self.t >= a.bleed_until or not self.standing(a.team)):
+                by = self.agents[a.downed_by] if a.downed_by is not None else a
+                self._kill(by, a, False, weapon="bleed")
+
+    def _down(self, by: Agent, e: Agent):
+        e.down, e.was_down, e.downed_by, e.downed_at = True, True, by.id, self.t
+        if self.first_contact is None:
+            self.first_contact = round(self.t, 2)
+        e.hp = DOWN_HP
+        e.bleed_until = self.t + BLEED_TIME
+        e.contacts.clear()
+        e.reload_until = None
+        e.breaching = None
+        e.channel = 0.0
+        e.stance, e.lean = "prone", 0
+        self.events.append({"t": self.t, "type": "down", "by": by.id, "victim": e.id, "room": e.room})
+        if e.has_defuser:
+            # der Defuser bleibt liegen, damit ihn ein Mitspieler aufnehmen kann [S]
+            e.has_defuser = False
+            self.defuser_room = e.room
+
+    def _revive(self, a: Agent, m: Agent) -> bool:
+        """Mitspieler am Boden aufheben: hingehen, dann REVIVE_TIME daneben knien. True = beschäftigt."""
+        if not (m.alive and m.down and m.team == a.team and m.room == a.room):
+            return False
+        a.stance, a.lean = "crouch", 0
+        if math.hypot(m.x - a.x, m.y - a.y) > 1.2:
+            a.revive_t = 0.0
+            self._walk(a, m.x, m.y, SPEED["run"] * BUILDS[a.build].speed * DT)
+            return True
+        a.reviving = m.id
+        a.revive_t += DT
+        a.move = "hold"
+        if a.revive_t >= REVIVE_TIME:
+            m.down, m.hp, m.downed_by = False, DOWN_HP, None
+            m.stance = "crouch"
+            a.revive_t, a.reviving = 0.0, None
+            self.events.append({"t": self.t, "type": "revive", "by": a.id, "target": m.id, "room": a.room})
+        return True
+
     def _move(self, a: Agent, act: Action):
         a.moving = False
         a.relocating = False
+        if a.down:
+            # am Boden: nur kriechen, sonst nichts
+            act.hold = act.plant = act.defuse = False
+            act.gadget = act.revive = act.cover = None
+            act.stance, act.lean, act.speed, act.speed_ms, act.look = "prone", 0, "careful", None, None
         a.holding = act.hold
+        a.observing = bool(act.observe and act.hold and a.team == "defend" and act.engage is None)
         a.watch = act.watch if act.hold else None
         a.at_spawn = act.at_spawn and self.L.rooms[a.room].outside
         a._speed = act.speed
         a.stance, a.lean = act.stance, act.lean
         a.gadget_hand = None
-        a.move = "hold" if act.hold or act.plant or act.defuse else act.speed
+        a.still = bool(act.still and act.hold)
+        a.move = ("still" if a.still else "hold") if act.hold or act.plant or act.defuse else act.speed
         if act.gadget:
             self._use_gadget(a, act.gadget)
+        if act.drone_to:
+            self._redrive(a, act.drone_to)
         if a.breaching:
             if self.t >= a.busy_until:
-                self.destroyed.add(a.breaching)
-                self.peek.discard(a.breaching)
-                self.events.append({"t": self.t, "type": "breach", "by": a.id, "wall": list(a.breaching)})
-                self._hole("hatch" if self.L.links[a.breaching].kind == "hatch" else "full", a.breaching, a.id)
-                for e in self.enemies(a):
-                    if e.room in self.L.hops(a.room, 2):
-                        e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+                key = a.breaching
+                self.events.append({"t": self.t, "type": "breach", "by": a.id, "wall": list(key),
+                                    "how": a.breach_how})
+                at = None
+                if key in self.D.walls:
+                    u = self.D.project(key, (a.x, a.y))
+                    h = self.D.full(key, u) if a.breach_how in ("charge", "hard") else self.D.melee(key, u, 5)
+                    self._wall_hole(h, a.id)
+                    self.destroyed.add(key)
+                    self.peek.discard(key)
+                    at = self.D.point(key, h.u)
+                else:
+                    self.destroyed.add(key)
+                    self.peek.discard(key)
+                    self._hole("hatch" if self.L.links[key].kind == "hatch" else "full", key, a.id)
+                    p = self.G.portals.get(key)
+                    at = (p["x"], p["y"]) if p and "x" in p else None
+                if a.breach_how in ("charge", "hard"):
+                    self._breach_blast(a, key, at)
+                self._noise(a, a.room, 2)
                 a.breaching = None
             return
         if self.t < a.busy_until:
+            return
+        a.reviving = None
+        if act.revive is not None and act.engage is None and self._revive(a, self.agents[act.revive]):
+            return
+        a.revive_t = 0.0
+        if act.barricade and not act.plant and not act.defuse and act.engage is None \
+                and self._build_barricade(a, act.barricade):
+            a.move = "open"
+            return
+        if act.open_wall and not act.plant and not act.defuse and self._open_wall(a, act.open_wall):
+            a.move = "open"
             return
         # Plant / Defuse
         if act.plant and a.has_defuser and a.room in self.site["rooms"] and not self.planted:
@@ -727,6 +1263,10 @@ class Round:
             return
         if a.wp_room != nxt:
             pts = self.G.waypoints(a.room, nxt)
+            if link.kind == "soft_wall" and link.key in self.destroyed:
+                hp = self.D.pass_point(link.key)
+                if hp:
+                    pts = [hp]      # genau durch das Loch, nicht durch die Wandmitte
             if len(pts) == 2:
                 # Treppe: Raumwechsel auf halber Höhe, dann weiter bis zum Treppenende
                 mid = ((pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2)
@@ -739,7 +1279,8 @@ class Round:
                 a.stair = None
             a.wp_room = nxt
         speed = SPEED.get(act.speed, 2.8) if act.speed_ms is None else min(act.speed_ms, SPEED["sprint"] + 0.3)
-        speed = (PRONE_SPEED if act.stance == "prone" else speed) * DT
+        speed = (DOWN_SPEED if a.down else PRONE_SPEED if act.stance == "prone"
+                 else speed * BUILDS[a.build].speed) * DT
         # Ziel: nächster Wegpunkt; im Raum über die begehbaren Zellen, um Ecken herum
         tx, ty = a.wp[0]
         # auf der Treppe selbst geradeaus (der Lauf liegt in beiden Räumen)
@@ -750,17 +1291,20 @@ class Round:
         # Wegpunkt erreicht
         if len(a.wp) == a.wp_switch and a.room != nxt:
             # am Durchgang: Wand/Treppe/Luke passieren
+            if link.kind == "soft_wall" and link.key in self.destroyed:
+                hp = self.D.pass_point(link.key)
+                if hp and math.hypot(hp[0] - a.x, hp[1] - a.y) > 0.8:
+                    a.wp[0] = hp     # Loch liegt woanders als geplant: dorthin, nicht durch die Wand
+                    a.route_key = None
+                    return
             if not self.L.passable(link, a.room, self.destroyed, a.team):
                 self._try_breach(a, link, nxt)
                 return
             if link.key in self.barricades:
                 # Barrikade einschlagen: dauert und ist laut
-                del self.barricades[link.key]
+                self._bar_break(link.key, a.id, "melee")
                 a.busy_until = self.t + 1.2
-                self.events.append({"t": self.t, "type": "barricade", "by": a.id, "target": list(link.key)})
-                for e in self.enemies(a):
-                    if e.room in self.L.hops(nxt, 2):
-                        e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+                self._noise(a, a.room, 2)
                 return
             a.prev_room = a.room
             a.room, a.floor = nxt, self.L.rooms[nxt].floor
@@ -778,10 +1322,8 @@ class Round:
             if a.team == "attack" and link.key in self.wires:
                 # Stacheldraht: bremst und macht Lärm
                 a.busy_until += 1.5
-                for e in self.enemies(a):
-                    if e.room in self.L.hops(nxt, 2) and self.rng.random() < 0.7:
-                        e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
-            if a.team == "attack" and self.defuser_room == nxt:
+                self._noise(a, nxt, 2, 0.7)
+            if a.team == "attack" and self.defuser_room == nxt and not a.down:
                 a.has_defuser, self.defuser_room = True, None
         a.wp.pop(0)
         a.moving = True
@@ -966,17 +1508,14 @@ class Round:
             return
         if link.key not in self.reinforced:
             a.breaching = link.key
+            a.breach_how = "melee"
             if a.gadgets.get("breach"):
+                a.breach_how = "charge"
                 # Sprengladung: schneller und gefährlich für Gegner direkt dahinter
                 a.gadgets["breach"] -= 1
                 a.gadget_hand = "breach"
                 a.busy_until = self.t + 1.5
-                for e in self.enemies(a):
-                    if e.room == nxt and self.rng.random() < 0.3:
-                        e.hp -= 50
-                        e.damaged_by = a.id
-                        if e.hp <= 0:
-                            self._kill(a, e, False, weapon="breach")
+                self._noise(a, a.room, 1)      # Ansetzen und Piepen hört man nebenan
                 self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": "breach",
                                     "room": nxt, "target": list(link.key)})
             else:
@@ -985,9 +1524,28 @@ class Round:
             a.gadgets["hard_breach"] -= 1
             a.gadget_hand = "hard_breach"
             a.breaching = link.key
+            a.breach_how = "hard"
             a.busy_until = self.t + 3.5
+            self._noise(a, a.room, 2)          # das Durchbrennen ist laut, lange bevor die Wand offen ist
             self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": "hard_breach",
                                 "room": nxt, "target": list(link.key)})
+
+    def _breach_blast(self, a: Agent, key, at):
+        """Die Ladung geht hoch: wer auf der anderen Seite nah an der Öffnung steht, wird verletzt
+        (auch Mitspieler). Der Zünder selbst steht seitlich in Deckung. Schaden nach Abstand [S]."""
+        link = self.L.links[key]
+        far = self.L.other(link, a.room)
+        top, reach = (BREACH_DMG, BREACH_REACH) if a.breach_how == "charge" else (HARD_DMG, HARD_REACH)
+        for g in self.agents:
+            if not g.alive or g is a or g.room != far:
+                continue
+            d = math.hypot(g.x - at[0], g.y - at[1]) if at else self.rng.uniform(0.5, 6.0)
+            if d >= reach:
+                continue
+            g.hp -= int(top * (1 - d / reach))
+            g.damaged_by = a.id if g.team != a.team else None
+            if g.hp <= 0:
+                self._kill(a, g, False, weapon="breach")
 
     def _cover_h(self, ag: Agent):
         if ag.moving:
@@ -1041,6 +1599,8 @@ class Round:
         """Am Ort: Platz im Raum bzw. hinter der Deckung einnehmen und kleine Bewegungen machen.
         v = Tempo aus dem Bewegungsnetz (m/s): 0 heißt wirklich still stehen, sonst bewegt sich der Bot in
         diesem Tempo ein Stück (Winkel wechseln). Ohne v: festes Gehtempo und ständiges leichtes Zappeln."""
+        if a.down:
+            return
         r = self.L.rooms[a.room]
         a.relocating = False
         prop = self.L.props.get(cover) if cover else None
@@ -1058,11 +1618,20 @@ class Round:
             else:
                 a.cover = prop.id
                 if v is None:
-                    self._jitter(a)
-                elif v >= 0.15:
+                    if not a.still:
+                        self._jitter(a)
+                elif v >= 0.15 and not a.still:
                     # das Netz will Bewegung: kurz neben die Deckung (rausschauen), danach wieder dahinter
                     nx, ny = self._micro_spot(a, (tx, ty), v, look, 1.2)
                     self._walk(a, nx, ny, v * DT)
+        elif a.still:
+            # bewusst stillstehen: genau hier bleiben, kein Korrekturschritt, kein Wackeln (lautlos)
+            a.cover = None
+            if a.hold_room != a.room or a.hold_home is None:
+                a.hold_home = (a.x, a.y)
+            a.hold_spot, a.hold_room = (a.x, a.y), a.room
+            a.next_reposition = max(a.next_reposition, self.t + 2.0)
+            a.next_micro = max(a.next_micro, self.t + 2.0)
         else:
             a.cover = None
             # eigener Platz im Raum; gute Spieler wechseln öfter den Winkel
@@ -1125,92 +1694,147 @@ class Round:
                     # das Netz will Bewegung: ein Stück neben dem Platz einen neuen Winkel nehmen
                     tx, ty = a.hold_spot = self._micro_spot(a, a.hold_home or a.hold_spot, v, look, 2.5)
                 self._walk(a, tx, ty, v * DT)
-        if a.team == "attack" and self.defuser_room == a.room and not a.has_defuser:
+        if a.team == "attack" and self.defuser_room == a.room and not a.has_defuser and not a.down:
             a.has_defuser, self.defuser_room = True, None
 
     def _combat(self, alive, actions):
-        dmg: list[tuple] = []
+        dmg: list[tuple] = []     # (Schütze, Ziel, hs|hit, Waffe, Entfernung, Faktor)
         for a in alive:
-            if not a.alive:
+            if not a.alive or a.down:
                 continue
             tid = actions[a.id].engage
             c = a.contacts.get(tid) if tid is not None else None
-            if not c or self.t < c["react"]:
+            if not c or self.t < c["react"] or self.t < a.fire_ready or a.reload_until is not None \
+                    or a.reviving is not None:
+                continue
+            gun = a.gun()
+            if a.ammo[a.hand] <= 0:
+                self._reload(a)       # leer geschossen: lädt von selbst nach (oder die KI wechselt zur Pistole)
                 continue
             e = self.agents[tid]
-            n = int(RPS * DT) + (1 if self.rng.random() < (RPS * DT) % 1 else 0)
+            rate = gun.rpm / 60.0 * DT
+            n = min(int(rate) + (1 if self.rng.random() < rate % 1 else 0), a.ammo[a.hand])
+            a.ammo[a.hand] -= n
+            a.shots_total += n
+            dist = math.dist((a.x, a.y), (e.x, e.y))
             for _ in range(n):
                 res = a.brain.human.shot(a.moving, a.room == e.room,
-                                         a.holding and c["expected"], c["shots"], self._cover_h(e),
+                                         a.holding and c["expected"], c["shots"] * gun.recoil, self._cover_h(e),
                                          a.stance, e.stance, e.lean, self.t < a.blinded_until,
                                          a.moving and a._speed == "sprint")
                 c["shots"] += 1
+                if res == "hs" and self.rng.random() >= HS_CAL:
+                    res = "hit"
+                if gun.pellets > 1:
+                    # Schrot streut: aus der Nähe trifft fast immer etwas, ein sofortiger Kopftreffer
+                    # ist es nur ganz nah
+                    if res == "miss" and self.rng.random() < max(0.0, 0.5 - dist / 20.0):
+                        res = "hit"
+                    elif res == "hs" and dist > 5.0:
+                        res = "hit"
                 if res != "miss":
-                    dmg.append((a, e, res))
+                    dmg.append((a, e, res, gun, dist, 1.0))
             # Schüsse sind laut
-            for o in self.enemies(a):
-                if o.room in self.L.hops(a.room, 2) and a.id not in o.contacts:
-                    o.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+            self._noise(a, a.room, 2, skip_contacts=True)
         self._wallbangs(alive, actions, dmg)
-        for a, e, res in dmg:
+        for a, e, res, gun, dist, factor in dmg:
             if not e.alive and getattr(e, "_died_at", -1) != self.t:
                 continue
+            if e.alive and e.downed_at == self.t:
+                continue              # eben erst zu Boden gegangen: die restliche Salve geht drüber
             if e.alive:
-                e.hp = 0 if res == "hs" else e.hp - BODY_DMG
+                if res == "hs":
+                    hit = e.hp + DOWN_OVERKILL
+                else:
+                    hit = gun.damage * gun.falloff(dist) * factor
+                    if gun.pellets == 1 and self.rng.random() < LIMB_SHARE:
+                        hit *= LIMB_FACTOR
+                e.hp -= int(round(hit))
                 e.damaged_by = a.id
-                if a.id not in e.contacts:
+                if a.id not in e.contacts and not e.down:
                     if self.G.los((e.x, e.y), e.room, e.floor, (a.x, a.y), a.room, a.floor,
-                                  self._open(), self.barricades.values()):
+                                  self._open(), self._bars(), self.D,
+                                  EYE.get(e.stance, 1.6), EYE.get(a.stance, 1.6)):
                         e.contacts[a.id] = {"react": self.t + e.brain.human.reaction_time() + 0.1,
                                             "shots": 0, "expected": False}
                     else:
                         # getroffen ohne Sicht (Wallbang): nur Richtung/Raum, wie die Trefferanzeige
                         e.heard.append(EnemyInfo(a.id, a.room, self.t, "hit"))
                 if e.hp <= 0:
-                    self._kill(a, e, res == "hs")
+                    # tödlicher Körpertreffer: beim ersten Mal geht man nur zu Boden (kein Kopfschuss,
+                    # kein massiver Überschaden, eigener Schütze egal)
+                    if res != "hs" and not e.down and not e.was_down and e.hp > -DOWN_OVERKILL \
+                            and len(self.standing(e.team)) > 1:
+                        self._down(a, e)
+                    else:
+                        self._kill(a, e, res == "hs")
+                        if factor < 1.0 and self.events and self.events[-1]["type"] == "kill":
+                            self.events[-1]["through"] = True      # durch Wand, Boden oder Barrikade
 
     def _wallbangs(self, alive, actions, dmg):
-        """Durch weiche, intakte, nicht verstärkte Wände schießen, aber nur mit frischer Info
-        (Drohne, Callout, Geräusch, höchstens 3 s alt). Nie durch harte oder verstärkte Wände."""
+        """Ohne Sicht durch weiche Flächen schießen (Action.wallbang): die KI nennt, wo sie den Gegner
+        vermutet. Die Kugeln fliegen wirklich dorthin: durch weiche Wände, Barrikaden, Luken, Böden
+        und Decken, auch durch mehrere hintereinander, jede kostet Schaden je nach Material und Waffe.
+        Harte und verstärkte Flächen halten alles auf. Getroffen wird nur, wer wirklich in der
+        Schussbahn steht."""
         for a in alive:
-            if not a.alive or actions[a.id].engage is not None or a.contacts:
+            wb = actions[a.id].wallbang
+            if not wb or not a.alive or a.down or actions[a.id].engage is not None or a.contacts \
+                    or a.reload_until is not None or a.ammo[a.hand] <= 0 or self.t < a.fire_ready \
+                    or self.t < a.busy_until or a.reviving is not None:
                 continue
-            p = a.brain.p
-            # selten: nur wenn sich wirklich eine Gelegenheit ergibt (pro Sekunde höchstens ~5 %)
-            if self.rng.random() >= p.wallbang * 0.08 * DT:
+            room = wb.get("room")
+            e = self.agents[wb["id"]] if 0 <= wb.get("id", -1) < len(self.agents) else None
+            if e is None or e.team == a.team or room not in self.L.rooms or room == a.room:
                 continue
-            # Entscheidung nur aus dem, was der Spieler weiß (gesehen, gehört, Drohne, Callout),
-            # nie aus der echten Position des Gegners
-            for info in sorted(a.brain.known.values(), key=lambda i: -i.t):
-                if self.t - info.t > 3.0 or info.room == a.room:
-                    continue
-                ri = self.L.rooms[info.room]
-                if ri.floor != a.floor or math.dist((a.x, a.y), (ri.x, ri.y)) > 12.0:
-                    continue
-                link = self.L.link(a.room, info.room)
-                soft = link and link.kind == "soft_wall" and link.key not in self.destroyed \
-                    and link.key not in self.reinforced
-                barr = link and link.key in self.barricades
-                if not (soft or barr):
-                    continue
-                n = 3 + int(self.rng.random() * 4)
-                self.events.append({"t": self.t, "type": "wallbang", "by": a.id, "target": info.id,
-                                    "room": info.room})
-                e = self.agents[info.id]
-                # trifft nur, wenn der Gegner wirklich noch dort ist; wer läuft, ist schwer zu treffen
-                if e.alive and e.room == info.room:
-                    for _ in range(n):
-                        if self.rng.random() < p.accuracy * 0.25 * (0.35 if e.moving else 1.0):
-                            dmg.append((a, e, "body"))
-                for o in self.enemies(a):
-                    if o.room in self.L.hops(a.room, 2):
-                        o.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
-                break
+            fl = self.L.rooms[room].floor
+            sure = max(0.0, min(1.0, float(wb.get("sure", 0.4))))
+            gun = a.gun()
+            # Wo der Schütze hinzielt: steht der Gegner noch dort, liegt die Vermutung je nach Info
+            # mehr oder weniger daneben; sonst irgendwo in den Raum
+            if e.alive and e.room == room:
+                sd = (0.25 + 1.2 * (1.0 - sure)) * (1.3 - 0.6 * a.brain.p.accuracy)
+                aim = (e.x + self.rng.gauss(0, sd), e.y + self.rng.gauss(0, sd))
+            else:
+                aim = self.G.spot(room, self.rng)
+            if math.dist((a.x, a.y), aim) > WALLBANG_RANGE:
+                continue
+            z1, z2 = EYE.get(a.stance, 1.6) - 0.15, 0.9
+            surf = self.D.trace((a.x, a.y), a.floor, z1, aim, fl, z2, self.reinforced, self.destroyed,
+                                self.barricades, PENETRATION.get(gun.klass, 2))
+            direct = self.L.link(a.room, room)
+            if surf is None or (not surf and not (direct and self.D.holes.get(direct.key))):
+                continue          # harte Fläche im Weg, zu viele Wände, oder gar nichts dazwischen
+                                  # (durch ein vorhandenes Loch in der Wand dazwischen geht es ungebremst)
+            n = min((6 if sure > 0.7 else 4) + int(self.rng.random() * 6), a.ammo[a.hand])
+            a.ammo[a.hand] -= n
+            a.shots_total += n
+            a.fire_ready = self.t + n * 60.0 / gun.rpm
+            fz = fl * FLOOR_H
+            self.events.append({"t": self.t, "type": "wallbang", "by": a.id, "target": e.id, "room": room, "n": n,
+                                "x": round(a.x, 2), "y": round(a.y, 2), "z": round(a.floor * FLOOR_H + z1, 2),
+                                "x2": round(aim[0], 2), "y2": round(aim[1], 2), "z2": round(fz + z2, 2),
+                                "through": sorted(s.kind for s in surf)})
+            self._pierce(a, surf, n)
+            if e.alive and e.room == room:
+                dist = math.dist((a.x, a.y), (e.x, e.y))
+                body = WB_BODY * {"prone": 0.5, "crouch": 0.85}.get(e.stance, 1.0) * (0.6 if e.moving else 1.0)
+                factor = pierce_factor(surf, gun.wall)
+                spread = 0.12 + 0.02 * dist
+                for _ in range(n):
+                    bx, by = aim[0] + self.rng.gauss(0, spread), aim[1] + self.rng.gauss(0, spread)
+                    if math.hypot(bx - e.x, by - e.y) < body:
+                        hs = self.rng.random() < WB_HEAD and e.stance != "prone"
+                        dmg.append((a, e, "hs" if hs else "body", gun, dist, factor))
+            self._noise(a, a.room, 2)
 
     def _kill(self, killer: Agent, victim: Agent, hs: bool, weapon: str = "gun"):
         if not victim.alive:
             return
         victim.alive, victim.hp, victim._died_at = False, 0, self.t
+        if self.first_contact is None:
+            self.first_contact = round(self.t, 2)
+        victim.down = False
         victim.moving = False
         teamkill = killer.team == victim.team
         if not teamkill:
@@ -1227,8 +1851,7 @@ class Round:
 
     # ---------------------------------------------------------------- Ende
     def outcome(self):
-        atk = [a for a in self.agents if a.team == "attack" and a.alive]
-        dfn = [a for a in self.agents if a.team == "defend" and a.alive]
+        atk, dfn = self.standing("attack"), self.standing("defend")
         if getattr(self, "defused", False):
             return "defend", "defused"
         if self.planted:
@@ -1263,17 +1886,20 @@ class Round:
                                         for a in self.agents},
                       # Hauptwaffe und Gadgets je Spieler (Ego-Sicht im Dashboard); Lehnen steht pro Frame
                       # in agents[i][12] (-1 links, 0, 1 rechts), Gadget in der Hand in agents[i][14]
-                      "loadouts": {a.id: {"weapon": getattr(a, "weapon", "assault_rifle"),
+                      "loadouts": {a.id: {"weapon": a.weapon, "weapon_name": WEAPONS[a.weapon].name,
+                                          "secondary": "pistol", "build": a.build, "max_hp": a.max_hp,
                                           "gadgets": dict(self._loadout(a.team, a.slot, a.brain.pers))}
                                    for a in self.agents},
                       "strats": {t: next(a.brain.strat for a in self.agents if a.team == t)
                                  for t in ("attack", "defend")},
                       "props": [vars(p) for p in self.L.props.values()],
                       "drone_holes": [list(k) for k in sorted(self.L.drone_holes)],
+                      "cameras": [{k: c[k] for k in ("id", "room", "x", "y", "floor")} for c in self.cams],
                       "frames": self.frames, "events": self.events}
         return RoundResult(winner, reason, round(self.t, 2), self.site["name"], self.planted, self.kills,
                            [(a.id, a.team, self.ranks[a.team], a.kills, a.alive) for a in self.agents],
-                           replay, plant_possible=self.plant_possible, plant_tried=self.plant_tried)
+                           replay, plant_possible=self.plant_possible, plant_tried=self.plant_tried,
+                           first_contact=self.first_contact)
 
 
 def simulate_round(layout: Layout, atk_rank: str, def_rank: str, seed: int, record: bool = False,
