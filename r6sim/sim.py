@@ -2539,7 +2539,7 @@ class Round:
                                  for t in ("attack", "defend")},
                       "props": [vars(p) for p in self.L.props.values()],
                       "drone_holes": [list(k) for k in sorted(self.L.drone_holes)],
-                      "cameras": [{k: c[k] for k in ("id", "room", "x", "y", "floor")} for c in self.cams],
+                      "cameras": [{k: c[k] for k in ("id", "room", "x", "y", "floor", "armored")} for c in self.cams],
                       # Vorbereitungsphase: t von -45 bis 0; agents = [id, x, y, z, Raum, Tätigkeit] der Verteidiger
                       "prep": {"duration": PREP_TIME, "frames": self.prep_frames},
                       "frames": self.frames, "events": self.events}
