@@ -42,7 +42,7 @@ Noch unrealistisch: kurze Runden (~45 s Action) und wenige Plants (9–25 %).
 schreibt nach `replays/human/` (nicht eingecheckt): pro Runde eine JSON mit Positionen, Blickrichtung und Kills
 sowie `samples.jsonl` mit „Situation → was hat der Mensch getan“ für r6brain. Ohne Namen und Konto-IDs.
 
-Stand 07.12.2026: 51 Runden, 9 Matches, rund 48.000 Beispiele (Spieler mal Sekunde). In den meisten Runden sind
+Stand 08.12.2026: 73 Runden, 13 Matches, rund 66.000 Beispiele (Spieler mal Sekunde). In den meisten Runden sind
 alle Spieler zugeordnet. Grenzen: kein Rang in den Daten, keine Schüsse, Gadgets oder Plants.
 Das Format kann sich mit jeder Siege-Season ändern. Siege behält nur die letzten Matches: wer mehr Daten
 sammeln will, importiert nach jeder Session neu (`python -m r6data`), die alten Runden bleiben in `replays/human`.
