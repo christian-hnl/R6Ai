@@ -201,7 +201,13 @@ Entscheidungen `c4` (`throw`/`keep`) und `claymore` (`place`/`keep`). Replay: Er
 `trap.kind` kann `claymore` sein, `kill.weapon` kann `c4`, `claymore` oder `melee` sein, `loadouts[id].suppressed`,
 `cameras[].armored` (Panzerkameras stehen hinter den festen Kameras der Map in der Liste).
 Welche Standard-Gadgets es im Vorbild gibt und wie sie grundsätzlich funktionieren, wurde nachgeschlagen (siehe
-Quellen); alle Zahlen hier sind eigene Schätzwerte.
+Quellen); alle Zahlen hier sind eigene Schätzwerte. Abgleich: Die erste Fassung der Wurfladung war viel zu
+tödlich. Eine Messung je Gadget (800 Champion-Runden je Variante) zeigte, dass die Wurfladung den Angriff rund 5
+Punkte Siegquote kostet und die Richtmine rund 4 (weil dafür Blendgranaten fehlen); Melder und Panzerkamera sind
+unauffällig. Danach Wurfladung seltener und schwächer (rund 0,14 Kills pro Runde bei Champion), Richtmine seltener.
+Scorecard: 74 von 94 (Lagerhaus 36, Chalet 38; vorher 78). Die Angriffs-Siegquote liegt im Mittel 2 Punkte höher
+als vorher, im Lagerhaus in den mittleren Rängen jetzt eher über dem Band: Verteidiger haben seltener Draht und
+Schild dabei. Der Unterschied liegt im Rauschen der Scorecard, ist aber eher ein Rückschritt als ein Gewinn.
 
 **Kampfmodell (2026-12-07):** `Action.aim` (`head`/`body`), gelernte Entscheidung `aim`. Replay unverändert.
 Scorecard mit dem neuen Kampfmodell: 78 von 94 (Lagerhaus 41, Chalet 37; vorher 79, Unterschied im Rauschen),
