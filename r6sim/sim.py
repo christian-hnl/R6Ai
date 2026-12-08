@@ -2061,7 +2061,10 @@ class Round:
                 into = ladder[1]    # auf der Leiter bis zum anderen Ende, nicht zur nächsten Zelle
             gap = math.hypot(into[0] - a.x, into[1] - a.y)
             cross = CROSS_COST.get(link.kind, 0.3) * 0.6
-            if a.wp_switch == 2 and (gap > 0.8 or nf != a.floor):
+            # mit vollem Sprintschritt plus Einstieg wäre man in einem Tick weiter als ein Mensch laufen kann:
+            # dann zählt auch der kurze Einstieg als Hinübersteigen (kein Sprung im Replay)
+            room_left = SPEED["sprint"] * 1.15 * DT + 0.1 - math.hypot(a.x - x0, a.y - y0)
+            if a.wp_switch == 2 and (gap > min(0.8, max(0.05, room_left)) or nf != a.floor):
                 # der Einstieg liegt nicht direkt hier (Leiter, Abseilen, Geländestufe): hinübersteigen.
                 # Bis man drüben ankommt, ist man noch im alten Raum (am Seil hängt man draußen).
                 dur = cross
