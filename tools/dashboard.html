@@ -573,7 +573,8 @@ class Viewer {
       }
     }
     let cut = this.cut;
-    if (this.autoCut && (this.mode === 'follow' || this.mode === 'pov') && this.sel != null) {
+    // Ego-Sicht ohne Etagenschnitt: man sieht wie im Spiel durch Treppenlöcher nach oben und unten
+    if (this.autoCut && this.mode === 'follow' && this.sel != null) {
       const me = b.agents.find(x => x[0] === this.sel); if (me) cut = Math.round(me[4]);
     }
     this.drawMap(R, a, b, k, plant);

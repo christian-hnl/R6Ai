@@ -171,8 +171,7 @@ function buildMap(data) {
       continue;
     }
     if (!mats[kind]) {
-      mats[kind] = new THREE.MeshStandardMaterial({ color: KIND_COL[kind] ?? 0x555555, roughness: 0.85, metalness: 0.05,
-        transparent: kind === 'railing', opacity: kind === 'railing' ? 0.6 : 1 });
+      mats[kind] = new THREE.MeshStandardMaterial({ color: KIND_COL[kind] ?? 0x555555, roughness: 0.85, metalness: 0.05 });
     }
     let mat = textured ? surfaceFor(b, kind, floorOf(b)) : null;
     if (!mat) mat = mats[kind];
