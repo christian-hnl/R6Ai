@@ -74,6 +74,7 @@ function buildMap(data) {
       mats[kind] = new THREE.MeshStandardMaterial({ color: KIND_COL[kind] ?? 0x555555, roughness: 0.85, metalness: 0.05,
         transparent: kind === 'railing', opacity: kind === 'railing' ? 0.6 : 1 });
     }
+    if (kind === 'soft_wall' || kind === 'floor' || kind === 'hatch') holeCut(mats[kind]);
     const g = new THREE.BoxGeometry(Math.max(b.size[0], 0.02), Math.max(b.size[1], 0.02), Math.max(b.size[2], 0.02));
     const m = new THREE.Mesh(g, mats[kind]);
     m.position.set(b.loc[0], -b.loc[1], b.loc[2]);
@@ -146,6 +147,52 @@ const MAT = {
   scorch: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.55, depthWrite: false }),
 };
 let S = null;   // Zustand der aktuellen Runde: Objekte mit Zeitfenster
+// Durchsicht durch Löcher: Wände, Böden, Luken und Barrikaden verwerfen Pixel, die in einem offenen Loch
+// liegen (Kasten in Weltkoordinaten mit Zeitfenster). So sieht man wirklich durch, statt auf eine schwarze Platte.
+const MAXH = 128;
+const HOLE_U = {
+  uHMin: { value: Array.from({ length: MAXH }, () => new THREE.Vector4()) },
+  uHMax: { value: Array.from({ length: MAXH }, () => new THREE.Vector4()) },
+  uHN: { value: 0 }, uHT: { value: 0 },
+};
+function holeCut(mat) {
+  if (!mat || mat.userData.holeCut) return mat;
+  mat.userData.holeCut = true;
+  mat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, HOLE_U);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vHoleW;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHoleW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vHoleW;
+uniform vec4 uHMin[${MAXH}];
+uniform vec4 uHMax[${MAXH}];
+uniform int uHN;
+uniform float uHT;`).replace('void main() {', `void main() {
+  for (int i = 0; i < ${MAXH}; i++) {
+    if (i >= uHN) break;
+    vec4 a = uHMin[i]; vec4 b = uHMax[i];
+    if (uHT >= a.w && uHT < b.w && all(greaterThanEqual(vHoleW, a.xyz)) && all(lessThanEqual(vHoleW, b.xyz))) discard;
+  }`);
+  };
+  mat.customProgramCacheKey = () => 'holecut-' + mat.type;
+  mat.needsUpdate = true;
+  return mat;
+}
+for (const k of ['plank', 'holeEdge', 'holeRim']) holeCut(MAT[k]);
+// Loch als Kasten (Grundriss-Koordinaten wie im Replay: y wird gespiegelt); along = Wandrichtung
+function cutWall(o, from, to = Infinity, thick = 0.6) {
+  const hx = o.along === 'x' ? o.w / 2 : thick / 2, hy = o.along === 'x' ? thick / 2 : o.w / 2;
+  S.holes.push([o.x - hx, -o.y - hy, o.z + 0.02, from, o.x + hx, -o.y + hy, o.z + o.h, to]);
+}
+function cutFloor(x, y, w, d, z, from, to = Infinity) {
+  S.holes.push([x - w / 2, -y - d / 2, z - 0.5, from, x + w / 2, -y + d / 2, z + 0.03, to]);
+}
+function uploadHoles() {
+  // größte Löcher zuerst, falls es mehr als MAXH gibt (Einschüsse sind klein und zahlreich)
+  const hs = S.holes.slice().sort((p, q) => (q[4] - q[0]) * (q[6] - q[2]) - (p[4] - p[0]) * (p[6] - p[2])).slice(0, MAXH);
+  hs.forEach((h, i) => { HOLE_U.uHMin.value[i].set(h[0], h[1], h[2], h[3]); HOLE_U.uHMax.value[i].set(h[4], h[5], h[6], h[7] === Infinity ? 1e9 : h[7]); });
+  HOLE_U.uHN.value = hs.length;
+}
 
 // ------------------------------------------------------------------ Ego-Waffe
 // Eigene kleine Szene mit fester Kamera: wird nach der Welt mit frischem Tiefenpuffer
@@ -222,7 +269,7 @@ function add(obj, from, to = Infinity, kind = '') { obj.visible = false; stateG.
 
 function buildState() {
   stateG.clear();
-  S = { items: [], softOff: [], hatchOff: [], reinforced: new Set(), fx: [], drones: [] };
+  S = { items: [], softOff: [], hatchOff: [], reinforced: new Set(), fx: [], drones: [], holes: [] };
   for (const list of Object.values(idx.soft)) for (const m of list) { m.material = m.userData.baseMat; m.visible = true; }
   const R = F.replay, ev = R.events;
   const setup = ev.find(e => e.type === 'setup') || {};
@@ -283,8 +330,7 @@ function buildState() {
     const g = new THREE.Group();
     if (holes != null) for (let i = 0; i < 4; i++) {   // Einschusslöcher: durch die Bretter kann man jetzt sehen
       const hw = 0.14 + hash(key + 'h' + i) * 0.16;
-      const hl = panel({ ...o, x: o.x + (o.along === 'x' ? (hash(key + 'hx' + i) - 0.5) * o.w * 0.7 : 0), y: o.y + (o.along === 'y' ? (hash(key + 'hx' + i) - 0.5) * o.w * 0.7 : 0), w: hw }, 0.09, MAT.hole, hw, o.z + 0.7 + hash(key + 'hz' + i) * 1.0);
-      add(hl, holes, end, 'hole');
+      cutWall({ ...o, x: o.x + (o.along === 'x' ? (hash(key + 'hx' + i) - 0.5) * o.w * 0.7 : 0), y: o.y + (o.along === 'y' ? (hash(key + 'hx' + i) - 0.5) * o.w * 0.7 : 0), w: hw, h: hw, z: o.z + 0.7 + hash(key + 'hz' + i) * 1.0 }, holes, end, 0.2);
     }
     for (let i = 0; i < 5; i++) {
       const pl = panel({ ...o, w: o.w * 0.98 }, 0.05, MAT.plank, 0.32, o.z + 0.25 + i * 0.42);
@@ -340,8 +386,7 @@ function buildState() {
       o = { ...ref, x: ref.x + (ref.along === 'x' ? 2 : 0), y: ref.y + (ref.along === 'y' ? 2 : 0), z: ref.z + hh[0], h: hh[1] - hh[0], w: hh[2] };
     } else continue;
     if (e.kind === 'hatch' || e.kind === 'floor') {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, e.d ?? o.w, 0.34), MAT.hole); m.position.set(o.x, -o.y, (e.z0 ?? o.z) + 0.02);
-      add(m, e.t, Infinity, 'hole');
+      cutFloor(o.x, o.y, o.w, e.d ?? o.w, e.z0 ?? o.z, e.t);
       if (e.kind === 'floor' && e.t > 0) {   // Splitter auf dem Boden darunter
         for (let i = 0; i < 3; i++) {
           const rb = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 0.05), MAT.holeEdge);
@@ -350,7 +395,7 @@ function buildState() {
         }
       }
     } else {
-      const m = panel(o, 0.36, MAT.hole); add(m, e.t, Infinity, 'hole');
+      cutWall(o, e.t);
       const rim = panel({ ...o, w: o.w + 0.08 }, 0.38, MAT.holeRim, o.h + 0.08, o.z - 0.04); rim.renderOrder = -1;
       add(rim, e.t, e.t + 2.5, 'rim');
       const edge = panel({ ...o, w: o.w + 0.12 }, 0.33, MAT.holeEdge, o.h + 0.12, o.z - 0.06); edge.renderOrder = -2;
@@ -399,6 +444,7 @@ function buildState() {
     });
   }
   S.droneMeshes = {};
+  uploadHoles();
 }
 
 function makeDrone(teamIdx) {
@@ -420,6 +466,7 @@ function makeDrone(teamIdx) {
 
 function updateState(t, pos, xray, cut, now) {
   if (!S) return;
+  HOLE_U.uHT.value = t;
   for (const it of S.items) it.obj.visible = t >= it.from && t < it.to;
   for (const it of S.items) if (it.obj.visible && cut != null && it.obj.position.z > (cut + 1) * FLOOR_H - 0.2) it.obj.visible = false;
   for (const list of Object.values(idx.soft)) for (const m of list) m.userData.gone = false;
@@ -626,7 +673,7 @@ function setReplay(f) {
     const p = makePlayer(a[0], ti, R.names[a[0]]);
     players[a[0]] = p; actors.add(p);
   }
-  S = null; stateG.clear();
+  S = null; stateG.clear(); HOLE_U.uHN.value = 0;
   if (geomReady && R.map === mapName) buildState();
   if (R.map !== mapName || !boxes.length) {
     mapName = R.map; geomReady = false;
@@ -762,7 +809,10 @@ function render(st) {
     }
     p.position.set(x, -y, z);
     p.rotation.z = ud.yaw;
-    pos[ag[0]] = { x, y: -y, z, alive, aim: aim == null ? null : aim, crouch: 1, moving: Math.hypot(dx, dy) > 0.1, gadget: nb[14] };
+    // Blickhöhe aus dem Simulator (Kopfhöhe, Treppen, Luken), falls das Replay sie hat
+    const pa = a.pitch ? a.pitch[ag[0]] : undefined, pb = b.pitch ? b.pitch[ag[0]] : undefined;
+    const pitch = pa != null ? (pb != null ? pa + (pb - pa) * k : pa) : null;
+    pos[ag[0]] = { x, y: -y, z, alive, aim: aim == null ? null : aim, crouch: 1, moving: Math.hypot(dx, dy) > 0.1, gadget: nb[14], pitch };
     const stance = nb[11];
     const crouch = stance === 'prone' ? 0.35 : stance === 'crouch' ? 0.68 : (nb[10] && !Math.hypot(dx, dy) ? 0.72 : 1);
     ud.pose.scale.set(1, 1, alive ? crouch : 1); pos[ag[0]].crouch = crouch;
@@ -867,7 +917,8 @@ function render(st) {
       }
       const ud = me.userData;
       let aimPitch = 0;
-      if (s && s.aim != null && pos[s.aim]) aimPitch = Math.atan2(pos[s.aim].z - s.z, Math.hypot(pos[s.aim].x - s.x, pos[s.aim].y - s.y));
+      if (s && s.pitch != null) aimPitch = s.pitch;
+      else if (s && s.aim != null && pos[s.aim]) aimPitch = Math.atan2(pos[s.aim].z - s.z, Math.hypot(pos[s.aim].x - s.x, pos[s.aim].y - s.y));
       ud.pitch += (aimPitch - ud.pitch) * Math.min(1, dt * 8);
       const pitch = ud.pitch + look.dragPitch;
       const alive = s && s.alive;
