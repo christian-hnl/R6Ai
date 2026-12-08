@@ -3,6 +3,7 @@
     python -m r6sim.humanlike                     # Bots mit Bewegungsnetz gegen die Menschen-Referenz
     python -m r6sim.humanlike --compare           # zusätzlich: Bots ohne Netz (Regeln + alte Markov-Kette)
     python -m r6sim.humanlike --human replays/human   # Referenz direkt aus den Rohdaten statt aus motion_human.json
+    python -m r6sim.humanlike --detail            # Verhaltens-Kennzahlen (r6data.behavior) Menschen gegen Bots
 
 Gemessen wird genau wie beim Lernen (r6data/train_motion.py), pro Spieler und Sekunde: Tempo in m/s
 (insgesamt, unterwegs und am Ort), wie weit der Blick beim Laufen von der Laufrichtung abweicht und wie
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from multiprocessing import Pool
 from pathlib import Path
@@ -21,6 +23,7 @@ import r6brain  # noqa: F401  (setzt BLAS-Threads, bevor NumPy lädt)
 import r6brain.brain as brain_mod
 from r6brain import RANKS, Layout
 from r6brain.motion import default_motion
+from r6data.behavior import FILE as BEHAVIOR_FILE, YAW_TO_HEADING, load_dir as load_rounds, measure as measure_behavior, table
 from r6data.train_motion import hists, load_dir, round_rows
 from r6sim.sim import DT, simulate_round
 
@@ -41,6 +44,31 @@ def to_rows(res, layout_path: str) -> list:
     rnd = {"fps": round(1 / DT), "players": [{"slot": a[0], "side": a[1]} for a in res.agents],
            "events": [{"type": "kill", "t": k[0], "victim": k[3]} for k in res.kills], "frames": frames}
     return round_rows(rnd, yaw_offset=0.0, yaw_unit="rad")
+
+
+def to_round(res) -> dict:
+    """Simulator-Replay als Runde im Format der echten Runden (für r6data.behavior)."""
+    frames = []
+    for fr in res.replay["frames"]:
+        yaw = fr["yaw"]
+        frames.append({"t": fr["t"], "agents": [[g[0], g[2], g[3], g[4], math.degrees(yaw[g[0]]) - YAW_TO_HEADING]
+                                                for g in fr["agents"] if g[7] and g[0] in yaw]})
+    return {"fps": round(1 / DT), "players": [{"slot": a[0], "side": a[1]} for a in res.agents],
+            "events": [{"type": "kill", "t": k[0], "killer": k[1], "victim": k[3]} for k in res.kills],
+            "frames": frames}
+
+
+def _detail_job(args):
+    path, seeds = args
+    L = Layout.load(path)
+    return [to_round(simulate_round(L, RANKS[s % len(RANKS)], RANKS[s % len(RANKS)], s, record=True)) for s in seeds]
+
+
+def detail(rounds: int, pool: Pool, seed: int = 7000) -> dict:
+    """Verhaltens-Kennzahlen der Bots (wie r6data.behavior für Menschen)."""
+    per = max(1, rounds // (len(MAPS) * 4))
+    jobs = [(m, [seed + mi * 10000 + p * per + i for i in range(per)]) for mi, m in enumerate(MAPS) for p in range(4)]
+    return measure_behavior([r for part in pool.map(_detail_job, jobs, chunksize=1) for r in part])
 
 
 def _job(args):
@@ -102,8 +130,23 @@ def main():
     ap.add_argument("--rounds", type=int, default=80)
     ap.add_argument("--human", help="Ordner mit echten Runden (sonst Referenz aus motion_human.json)")
     ap.add_argument("--compare", action="store_true", help="auch ohne Bewegungsnetz (alte Markov-Kette) messen")
+    ap.add_argument("--detail", action="store_true",
+                    help="Verhaltens-Kennzahlen (Stop and Go, Drehung, Kills) der Bots neben denen der Menschen")
     ap.add_argument("--json", help="Ergebnis als JSON speichern")
     args = ap.parse_args()
+    if args.detail:
+        if args.human:
+            human = measure_behavior(load_rounds(Path(args.human)))
+        else:
+            human = json.loads(Path(BEHAVIOR_FILE).read_text(encoding="utf-8"))
+        with Pool(os.cpu_count()) as pool:
+            bots = detail(args.rounds, pool)
+        print(f"Menschen: {human['rounds']} Runden, {human['kills']} Kills | Bots: {bots['rounds']} Runden, "
+              f"{bots['kills']} Kills")
+        print(table({"Menschen": human, "Bots": bots}))
+        if args.json:
+            Path(args.json).write_text(json.dumps({"human": human, "bots": bots}, indent=1), encoding="utf-8")
+        return
     if args.human:
         ref = hists([r for v in load_dir(Path(args.human)).values() for r in v])
     else:

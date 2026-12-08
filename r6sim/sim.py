@@ -79,6 +79,17 @@ TRANSIT_SPEED = 3.0     # so schnell geht es höchstens über Leiter, Seil oder 
 TRANSIT_FLOOR = 1.2     # und so lange dauert jede Etage Höhenunterschied mindestens (s) [S]
 TURN_FLICK = 9.0        # schnelle Drehung aufs Ziel (rad/s) [S]
 TURN_SCAN = 2.2         # ruhiges Umsehen im eigenen Raum (rad/s) [S]
+# Aus 73 echten Runden gemessen (docs/R6_VERHALTEN_RECHERCHE.md, Abschnitt 10) [B]:
+SPRINT_LOOK = 3.6       # m/s: ab diesem Tempo geht der Blick nur noch nach vorn (Sprinten geht nur vorwärts)
+HOLD_DEADBAND = 0.10    # rad: wer steht, zieht das Fadenkreuz erst nach, wenn das Ziel so weit daneben liegt
+HOLD_XH_KEEP = 8.0      # s: wer steht, setzt seinen Haltepunkt im Mittel so selten neu (92 % der Bilder im Stand ohne Drehung)
+AIM_WOBBLE = (0.012, 0.05)   # rad: Restfehler beim Nachführen aufs Ziel, Champion .. Copper (Mensch: Median ~2 Grad)
+CORNER_PAUSE = 0.45     # Anteil der Wegpunkte (Tür, Ecke), an denen kurz angehalten wird, wenn es nicht eilt [S]
+WALK_PAUSE = 0.05       # je Tick: kurzer Halt mitten im langsamen Gehen (Menschen wechseln 32-mal pro Minute zwischen Stehen und Laufen)
+TAP_SPEED = 1.4         # m/s: kleine Bewegungen am Ort sind kurze Schritte in diesem Tempo, kein Dauerkriechen
+OUT_MOVE = (5.0, 12.0)  # s: so oft wechseln Angreifer draußen am Gebäude den Platz [S]
+ACCEL = 9.0             # m/s²: aus dem Stand braucht es einen Moment bis zum Sprint (Mensch: 99 % der Bilder unter ~11 m/s²)
+FIGHT_SPEED = 1.9       # m/s: mit angelegter Waffe im Gefecht läuft niemand schneller (87 % der Killer stehen oder gehen langsam)
 
 
 @dataclass
@@ -101,6 +112,8 @@ class Agent:
     at_spawn: bool = False      # drohnt noch abseits am Spawn: von drinnen nicht zu sehen
     watch: str | None = None    # Raum/Durchgang, auf den vorgezielt wird (Pre-Aim)
     route: list = field(default_factory=list)   # Zwischenpunkte im Raum (um Ecken, nie durch Wände)
+    pause_until: float = 0.0                    # kurzer Halt im Laufen (Ecke prüfen, Stop and Go)
+    vel: float = 0.0                            # tatsächliches Tempo im letzten Tick (m/s), für das Anlaufen
     route_key: tuple | None = None
     stair: tuple | None = None  # ((x, y, Etage) unten/oben) solange man auf der Treppe ist
     wp_switch: int = 2          # bei wie vielen restlichen Wegpunkten der Raum wechselt
@@ -1363,19 +1376,31 @@ class Round:
         if pl is None:
             pl = a.xh = xh.Placement()
         q = xh.quality(a.brain.p.crosshair)
+        moved = math.hypot(a.x - px, a.y - py)
+        moving = a.moving and moved > 0.15
+        standing = moved < 0.3 * DT        # unter 0,3 m/s: steht
+        # Sprint (oder gleich Sprint: das gewollte Tempo zählt schon beim Anlaufen): Blick nach vorn
+        want_v = (act.speed_ms if act.speed_ms is not None else SPEED.get(act.speed, 2.8)) * BUILDS[a.build].speed
+        sprinting = a.moving and (moved >= SPRINT_LOOK * DT or (want_v >= SPRINT_LOOK and (a.relocating or not a.holding)))
+        if standing and pl.until > -1e8:
+            # wer steht, hält seinen Winkel: der Haltepunkt wird nur selten neu gesetzt (im Mittel alle HOLD_XH_KEEP s)
+            pl.until = -1e8 + 1.0 if self.rng.random() < DT / HOLD_XH_KEEP else max(pl.until, self.t + DT)
         pl.update(self.rng, self.t, q)
         eye = (a.x, a.y)
         ez = self._eye_z(a)
         heading = a.yaw
         # wer gerade zu seinem Platz läuft, schaut dabei, wohin er läuft (nicht schon auf den Haltewinkel)
         face = act.face if act.face is not None else (a.watch if a.holding and not a.relocating else None)
-        moving = a.moving and math.hypot(a.x - px, a.y - py) > 0.15
         if act.engage is not None and act.engage in a.contacts:
             e = self.agents[act.engage]
             tx, ty = e.x, e.y
             # auf den Gegner: Kopf bzw. Brust je nach Haltung, mit der Höhe seines Bodens
             tz = self._floor_z(e) * FLOOR_H + EYE.get(e.stance, 1.6) - 0.2
             engaged = True
+        elif sprinting:
+            # Sprint geht nur vorwärts: Blick in Laufrichtung, egal welcher Winkel sonst gehalten würde
+            tx, ty = self._ahead(a, px, py)
+            heading = math.atan2(ty - a.y, tx - a.x)
         elif face is not None and face == a.room:
             # Geräusch im eigenen Raum, Richtung unklar: schwache Spieler drehen sich im Kreis,
             # gute checken der Reihe nach die Durchgänge des Raums
@@ -1390,8 +1415,8 @@ class Round:
         elif moving:
             # Blick in Laufrichtung, aber nur bei echtem Laufen: das Zappeln beim Stehen (_jitter)
             # ließ den Blick sonst ständig in zufällige Richtungen drehen
-            tx, ty = a.x + (a.x - px), a.y + (a.y - py)
-            heading = math.atan2(a.y - py, a.x - px)
+            tx, ty = self._ahead(a, px, py)
+            heading = math.atan2(ty - a.y, tx - a.x)
             look = None
             if act.look is not None:
                 # gelernter Blick (aus echten Runden): so weit neben der Laufrichtung; liegt ein Durchgang
@@ -1436,9 +1461,24 @@ class Round:
             want = math.atan2(ty - a.y, tx - a.x)
             if not engaged:
                 want += pl.yaw_err
+            else:
+                # Nachführen ist nie exakt: kleiner Restfehler, der bei guten Spielern kleiner ist
+                want += self.rng.gauss(0.0, AIM_WOBBLE[0] + (AIM_WOBBLE[1] - AIM_WOBBLE[0]) * (1.0 - q))
+            if not engaged and moving and moved > 1.5 * DT:
+                # je schneller, desto mehr zeigt der Blick nach vorn: rückwärts geht nur langsam
+                # (Menschen: rückwärts 12 % bei 1 bis 2 m/s, 3 % bei 3 bis 4 m/s, 0 % im Sprint)
+                ax, ay = self._ahead(a, px, py)
+                hd = math.atan2(ay - a.y, ax - a.x)
+                cap = math.radians(180.0 - 85.0 * min(1.0, (moved / DT - 1.5) / 1.0))
+                off = (want - hd + math.pi) % (2 * math.pi) - math.pi
+                if abs(off) > cap:
+                    want = hd + math.copysign(cap, off)
             diff = (want - a.yaw + math.pi) % (2 * math.pi) - math.pi
-            if engaged:
-                # Flick aufs Ziel: schnell, gute Spieler fast ohne Nachkorrektur
+            if standing and not engaged and abs(diff) < HOLD_DEADBAND:
+                diff = 0.0      # Winkel halten: das Fadenkreuz bleibt ruhig, solange das Ziel nicht wandert
+            if engaged or sprinting:
+                # Flick aufs Ziel: schnell, gute Spieler fast ohne Nachkorrektur.
+                # Im Sprint führt der Blick die Bewegung (man läuft dorthin, wohin man schaut).
                 lim = TURN_FLICK * DT
                 step = diff
             else:
@@ -1616,6 +1656,7 @@ class Round:
                             e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
         for a in alive:
             if a.alive:
+                a.vel = math.hypot(a.x - pos0[a.id][0], a.y - pos0[a.id][1]) / DT
                 self._aim_yaw(a, actions[a.id], *pos0[a.id])
         self._bleed()
         if self.record:
@@ -1903,8 +1944,18 @@ class Round:
                 a.stair = None
             a.wp_room = nxt
         speed = SPEED.get(act.speed, 2.8) if act.speed_ms is None else min(act.speed_ms, SPEED["sprint"] + 0.3)
+        if act.engage is not None and act.engage in a.contacts and act.path[-1] == self.agents[act.engage].room:
+            # auf den Gegner zu und dabei schießen: mit angelegter Waffe geht das nur langsam
+            speed = min(speed, FIGHT_SPEED)
         speed = (DOWN_SPEED if a.down else PRONE_SPEED if act.stance == "prone"
                  else speed * BUILDS[a.build].speed) * DT
+        # Stop and Go: wer nicht in Eile ist (Tempo vom Bewegungsnetz), hält an Ecken und Türen kurz an
+        calm = act.speed_ms is not None and speed < SPRINT_LOOK * DT and act.engage is None
+        if calm and self.t < a.pause_until:
+            return
+        if calm and speed < 2.6 * DT and self.rng.random() < WALK_PAUSE:
+            a.pause_until = self.t + DT * self.rng.choice((1, 1, 2))
+            return
         # Ziel: nächster Wegpunkt; im Raum über die begehbaren Zellen, um Ecken herum
         tx, ty = a.wp[0]
         # auf der Treppe selbst geradeaus (der Lauf liegt in beiden Räumen)
@@ -1960,6 +2011,8 @@ class Round:
             a.stair = None
         if not a.wp:
             a.wp_room = None
+        elif calm and self.t >= a.busy_until and self.rng.random() < CORNER_PAUSE:
+            a.pause_until = self.t + DT * self.rng.choice((1, 2, 2, 3))      # an der Ecke kurz schauen
         elif self.t >= a.busy_until:
             # Wegpunkt erreicht kostet keinen Tick: gleich weiter zum nächsten (sonst stockt der Lauf an jedem Punkt)
             # aber nur mit dem Rest des Schritts, sonst wäre man an jedem Wegpunkt doppelt so schnell
@@ -2022,6 +2075,14 @@ class Round:
         a.look_pt = self.rng.choice(cands)
         a.look_until = self.t + self.rng.uniform(0.5, 1.1)
         return a.look_pt
+
+    def _ahead(self, a: Agent, px: float, py: float) -> tuple:
+        """Punkt, auf den der Agent als Nächstes zuläuft (nächster Wegpunkt, der nicht schon erreicht ist).
+        Menschen drehen den Blick zuerst und laufen dann dorthin; der Blick hinkt der Bewegung nicht hinterher."""
+        for q in list(a.route or ()) + list(a.wp or ()):
+            if math.hypot(q[0] - a.x, q[1] - a.y) > 0.6:
+                return q[0], q[1]
+        return a.x + (a.x - px), a.y + (a.y - py)
 
     def _look_dir(self, a: Agent, want: float) -> tuple:
         best, off = None, math.radians(25)
@@ -2118,6 +2179,7 @@ class Round:
     def _walk(self, a: Agent, tx: float, ty: float, step: float, direct: bool = False) -> bool:
         """Einen Schritt Richtung (tx, ty) gehen. Innerhalb des Raums wird um Wände herum
         gelaufen (Zellen-Weg), nie geradeaus durch eine Wand. True = angekommen."""
+        step = min(step, (a.vel + ACCEL * DT) * DT)      # anlaufen statt aus dem Stand sofort Höchsttempo
         if direct:
             pts = [(tx, ty)]
         else:
@@ -2278,7 +2340,8 @@ class Round:
             if d < 0.5 or not self.G.inside_inner(a.room, *c):
                 continue
             off = abs((math.atan2(c[1] - a.y, c[0] - a.x) - a.yaw + math.pi) % (2 * math.pi) - math.pi)
-            e = abs(math.degrees(off) - abs(look)) if look is not None else self.rng.random()
+            # ohne gelernten Blick: seitlich am Winkel entlang (Strafen), kaum rückwärts (Menschen: 7 % rückwärts)
+            e = abs(math.degrees(off) - (abs(look) if look is not None else self.rng.uniform(40.0, 95.0)))
             if e < err:
                 best, err = c, e
         return best
@@ -2312,20 +2375,27 @@ class Round:
                     # das Netz will Bewegung: kurz neben die Deckung (rausschauen), danach wieder dahinter
                     nx, ny = self._micro_spot(a, (tx, ty), v, look, 1.2)
                     self._walk(a, nx, ny, v * DT)
-        elif a.still:
+        elif a.still and not (a.team == "attack" and r.outside and not a.at_spawn and (
+                a.hold_room != a.room or a.hold_spot is None or self.t >= a.next_reposition
+                or math.hypot(a.hold_spot[0] - a.x, a.hold_spot[1] - a.y) > 2.0)):
+            # (Angreifer, die draußen noch nicht an ihrem Platz am Gebäude sind, laufen erst dorthin)
             # bewusst stillstehen: genau hier bleiben, kein Korrekturschritt, kein Wackeln (lautlos)
             a.cover = None
             if a.hold_room != a.room or a.hold_home is None:
                 a.hold_home = (a.x, a.y)
             a.hold_spot, a.hold_room = (a.x, a.y), a.room
-            a.next_reposition = max(a.next_reposition, self.t + 2.0)
+            if not (a.team == "attack" and r.outside and not a.at_spawn):
+                a.next_reposition = max(a.next_reposition, self.t + 2.0)
             a.next_micro = max(a.next_micro, self.t + 2.0)
         else:
             a.cover = None
             # eigener Platz im Raum; gute Spieler wechseln öfter den Winkel
             # mit Bewegungsnetz (v) gibt es keinen Zeitplan fürs Umstellen: wann und wie viel sich der Bot am
             # Ort bewegt, kommt aus dem Netz (unten); ohne Netz alle paar Sekunden ein neuer Platz
-            if a.hold_room != a.room or a.hold_spot is None or (v is None and self.t >= a.next_reposition):
+            # Angreifer am Gebäude bleiben beim Drohnen nicht minutenlang auf einem Fleck: alle paar Sekunden ein
+            # anderer Platz draußen (echte Runden: Angreifer stehen nur 34 % der Zeit)
+            roam_out = a.team == "attack" and r.outside and not a.at_spawn and self.t >= a.next_reposition
+            if a.hold_room != a.room or a.hold_spot is None or (v is None and self.t >= a.next_reposition) or roam_out:
                 a.hold_room = a.room
                 skill = getattr(a.brain, "skill", 0.5)
                 cands = [self.G.spot(a.room, self.rng) for _ in range(6)]
@@ -2359,7 +2429,8 @@ class Round:
                     cands = (near + here) or [min(cands, key=lambda c: math.dist(c, (a.x, a.y)))]
                 a.hold_spot = self._covered_spot(a.room, avoid, cands)
                 a.hold_home = a.hold_spot
-                a.next_reposition = self.t + self.rng.uniform(4, 10) * (1.6 - skill)
+                a.next_reposition = self.t + (self.rng.uniform(OUT_MOVE[0], OUT_MOVE[1]) if a.team == "attack" and r.outside
+                                              and not a.at_spawn else self.rng.uniform(4, 10) * (1.6 - skill))
             elif v is None and self.t >= a.next_micro:
                 # Mikrobewegung beim Halten: alle 2-6 s ein kleiner Schritt (Recherche §8)
                 a.next_micro = self.t + self.rng.uniform(2, 6)
@@ -2376,12 +2447,19 @@ class Round:
                     self._jitter(a)
             elif d > 2.0:
                 a.relocating = True
-                self._walk(a, tx, ty, max(v, 2.6) * DT)        # Platz zügig einnehmen (zielgerichteter Weg)
+                # Platz zügig einnehmen (zielgerichteter Weg); Angreifer draußen rennen zum Gebäude
+                # (echte Runden: in den ersten 30 s rennen sie 29 % der Zeit)
+                run = a.team == "attack" and r.outside and not a.at_spawn and d > 4.0
+                self._walk(a, tx, ty, (SPEED["sprint"] * BUILDS[a.build].speed if run else max(v, 2.6)) * DT)
             elif v >= 0.15:
                 if d <= 0.3:
                     # das Netz will Bewegung: ein Stück neben dem Platz einen neuen Winkel nehmen
                     tx, ty = a.hold_spot = self._micro_spot(a, a.hold_home or a.hold_spot, v, look, 2.5)
-                self._walk(a, tx, ty, v * DT)
+                # kleine Bewegungen sind kurze Schritte mit Pausen (im Mittel bleibt das Tempo v), kein Kriechen
+                if self.t >= a.pause_until:
+                    self._walk(a, tx, ty, max(v, TAP_SPEED) * DT)
+                    if v < TAP_SPEED and self.rng.random() < 1.0 - 0.6 * v / TAP_SPEED:
+                        a.pause_until = self.t + DT * max(1, round(self.rng.uniform(0.6, 1.6) * (TAP_SPEED / v - 1.0)))
         if a.team == "attack" and self.defuser_room == a.room and not a.has_defuser and not a.down:
             a.has_defuser, self.defuser_room = True, None
 
