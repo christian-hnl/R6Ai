@@ -269,6 +269,127 @@ Werte zwischen Copper und Champion; der Bot-Thread interpoliert wie bisher.
 
 ---
 
+## 10. Messung an eigenen Replays: so spielen Menschen wirklich (Stand 08.12.2026)
+
+Quelle: 73 eigene Runden aus 13 Matches (rund 68.000 Spielersekunden, 525 Kills), Position und Blickrichtung
+mit 5 Bildern pro Sekunde. Alles in diesem Abschnitt ist **[B] gemessen**, aber mit Grenzen: ein Rangbereich
+(die Lobbys des Nutzers), kein Rang in den Daten, keine Schüsse, kein Lehnen, keine Haltung, kein Blick nach
+oben oder unten, Karten unbekannt. Die Bot-Spalte stammt aus 80 Simulator-Runden (Lagerhaus und Chalet, alle
+Ränge gemischt, `main` vom 08.12.2026 vor dem Fadenkreuz-Umbau), gleich ausgewertet. Entfernungen hängen von
+der Karte ab und sind deshalb nur grob vergleichbar.
+
+### 10.1 Bewegung
+
+| Messgröße | Menschen | Bots | Lesart |
+|---|---|---|---|
+| Angreifer, erste 30 s: rennt / steht | 29 % / 29 % | 3 % / 68 % | Menschen sprinten vom Spawn zum Gebäude, Bots warten. Größte Lücke. |
+| Rennen (ab 3,8 m/s) gesamt, Angriff / Verteidigung | 14 % / 8 % | 4 % / 5 % | nach den ersten 30 s rennen auch Menschen nur 5 bis 8 % |
+| Stillstand gesamt, Angriff / Verteidigung | 34 % / 43 % | 50 % / 38 % | |
+| Dauer einer Stillstand-Phase: Median / 90 % / über 10 s | 0,4 s / 3,2 s / 2 % | 1,25 s / 9,25 s / 9 % | Menschen stehen oft, aber kurz |
+| Dauer einer Bewegungs-Phase: Median / 90 % | 1,0 s / 6,0 s | 3,0 s / 11 s | Menschen bewegen sich in kurzen Stücken (Stop and Go) |
+| Sprint am Stück: Median / 90 % | 0,6 s / 2,4 s | 0,5 s / 2,0 s | passt |
+| Höchsttempo (99,5 %) | 5,05 m/s | 4,9 m/s | passt zu ~5 m/s für 3-Speed (Q26) |
+| Bei 4 bis 5 m/s: Blick nach vorn / seitlich | 78 % / 0 % | 61 % / 12 % | Sprinten geht nur vorwärts. Bots „sprinten“ seitwärts. |
+| Bei 1 bis 3 m/s: seitlich (Strafen) | 38 bis 44 % | 29 bis 33 % | langsames Gehen ist bei Menschen meist Strafen um Ecken |
+| Rückwärts laufen (alle Tempi) | 7 % | 15 % | |
+| Nächster Mitspieler auf der Etage, Median Angriff / Verteidigung | 9,9 m / 9,1 m | 5,7 m / 5,4 m | Bots kleben zusammen (unter 5 m: 45 % statt 20 bis 28 %) |
+| Bilder mit Höhenwechsel (Treppe, Luke, Abseilen) | 2,3 % | 0,04 % | Menschen wechseln viel öfter die Etage (auch kartenbedingt) |
+
+### 10.2 Blick und Drehung
+
+| Messgröße | Menschen | Bots |
+|---|---|---|
+| Drehung im Stillstand, 90 % / 95 % der Bilder | 0 °/s / 5 °/s | 30 °/s / 92 °/s |
+| Bilder im Stillstand ganz ohne Drehung | 92 % | deutlich weniger |
+| Drehung in Bewegung, Median / 90 % / 95 % | 15 / 135 / 225 °/s | 16 / 188 / 268 °/s |
+| Sehr schnelle Drehungen (ab 240 °/s) | 6 pro Minute | 10,5 pro Minute |
+
+Wer steht, hält den Winkel: das Fadenkreuz bleibt wie eingefroren. Dass die Daten im Stand trotzdem echt sind,
+zeigt die Gegenprobe: Killer, die 2 s lang standen, hatten beim Kill 1,7° Fehler zum Opfer und in 57 % der Fälle
+vorher noch nachgezogen. Bots schwenken im Stand zu viel.
+
+### 10.3 Gefechte
+
+| Messgröße | Menschen | Bots |
+|---|---|---|
+| Kill-Entfernung, gleiche Etage: Median (25 % bis 75 %) | 8,9 m (6,4 bis 12,2) | 6,1 m (3,9 bis 8,9) |
+| Kills unter 5 m | 16 % | 39 % |
+| Kills über Etagen hinweg (Höhenunterschied ab 1,5 m) | 8,7 % | 0,2 % |
+| Killer: Winkel zum Opfer 2 s / 1 s / 0,4 s vorher (Median) | 14° / 6° / 2° | 21° / 3° / 0° |
+| Killer steht seit 2 s: Fadenkreuz schon 2 s vorher unter 10° am Opfer | 56 % | nicht gemessen |
+| Opfer schaut beim Tod zum Killer (unter 30°) / wird von hinten erwischt (über 90°) | 75 % / 14 % | 58 % / 17 % |
+| Killer in der Sekunde davor: steht / langsam / schnell (ab 2 m/s) | 37 % / 50 % / 13 % | 36 % / 33 % / 31 % |
+| Killer stirbt selbst binnen 2 s / 5 s | 3 % / 8 % | 6 % / 14 % |
+| Nächster Kill folgt binnen 3 s | 19 % | 36 % |
+| Erster Kill nach Aktionsstart, Median | 38 s | 43 s |
+| Rundendauer ab Aktionsstart, Median | 131 s | 104 s |
+| Kills pro Spieler und Runde: 0 / 1 / 2 / 3+ | 53 / 29 / 12 / 6 % | 54 / 29 / 11 / 6 % |
+
+Lesart: Menschen ziehen das Fadenkreuz über ein bis zwei Sekunden auf das Ziel zu (Vorzielen und Nachführen),
+Bots springen in der letzten Sekunde. Menschen bremsen vor dem Schuss fast immer ab. Gefechte der Menschen sind
+weiter weg, seltener gleichzeitig und es wird seltener sofort zurückgetauscht.
+
+### 10.4 Was daraus für die Bots folgt (Bauliste, nach Größe der Lücke)
+
+1. **Anlauf:** Angreifer sprinten in den ersten 20 bis 30 s zum Gebäude, statt zu stehen.
+2. **Stop and Go:** kurze Halte (meist unter 1 s, selten über 5 s) und kurze Laufstücke statt langer Blöcke.
+3. **Sprint nur vorwärts:** ab ~3,8 m/s Blick in Laufrichtung, kein Seit- oder Rückwärtssprint; langsames Tempo
+   dafür öfter seitlich (Strafen um die Ecke).
+4. **Winkel halten:** im Stand Blick ruhig lassen, nur gelegentlich umsetzen.
+5. **Zielen als Bewegung:** Fadenkreuz über 1 bis 2 s an den erwarteten Punkt führen; vor dem Schuss abbremsen.
+6. **Abstand:** Mitspieler im Schnitt ~9 m auseinander, nicht 5 m.
+7. **Entfernung und Vertikale:** Gefechte auf längere Linien (Median ~9 m), Kills durch Boden und Decke möglich.
+8. **Tempo der Runde:** weniger Kill-Ketten binnen 3 s, Runden im Median rund 130 s.
+
+Nachmessen: `python -m r6data.behavior replays/human` und `python -m r6sim.humanlike --detail`.
+
+---
+
+## 11. Zielen und Bewegung: ergänzende Recherche (08.12.2026)
+
+### 11.1 Wie Menschen mit der Maus zielen
+
+| Befund | Status |
+|---|---|
+| Eine Zielbewegung besteht aus Reaktionszeit, einer schnellen Hauptbewegung, Korrekturen und dem Klick. Gute Spieler unterscheiden sich vor allem bei Korrekturen und Klick (Zusammenhang mit Leistung r = 0,76 und 0,87), kaum bei der Hauptbewegung (r = −0,09). | [B] Q27 |
+| Mit Übung (20 Runden) sinkt die Zeit bis zum Treffer um 317 ms: Reaktion −70 ms, Korrekturen −134 ms, Klick −72 ms, Hauptbewegung nur −14 ms. | [B] Q27 |
+| Fitts-Gesetz im Aim-Trainer: 35 ms + 243 ms pro Bit Schwierigkeit (weiter weg oder kleiner = länger). | [B] Q27 |
+| Die Streuung ist in der Weite 2,1- bis 2,5-mal größer als in der Richtung: Menschen treffen die Richtung, landen aber zu kurz oder zu weit. Zu kurz ist der Normalfall (Unterschießen, dann korrigieren). | [B] Q27, Q28 |
+| Häufigster Fehlschuss (48 %): das Fadenkreuz war schon auf dem Ziel, der Klick kam zu spät. | [B] Q27 |
+| Profis (32 Spieler, davon 18 aus Siege): die Besseren reagieren schneller und schießen schon während der Bewegung („Swipe“) statt erst nach dem Anhalten; bei kleinen Zielen wird langsamer und mit Unterschießen gezielt. | [B] Q28 |
+| Spannweite der reinen Zielleistung (7.174 Spieler): 1,2 bis 4,9 Treffer pro Sekunde, Mittel 2,7; die zehn Besten liegen bei 6,25. Trefferquote dabei im Mittel 86 %. | [B] Q29 |
+| Fadenkreuz auf Kopfhöhe dort halten, wo der Gegner erscheint, sodass es sich fast nicht bewegen muss. | [P] Q30 |
+
+Folgerung für `r6sim/aim.py` und `crosshair.py` [S]: Rang nicht über die Reaktionszeit trennen (wie schon in
+Abschnitt 5), sondern über (a) Abstand des Fadenkreuzes zum Ziel beim Kontakt, (b) Zahl und Dauer der
+Korrekturen, (c) Klick-Verzögerung. Zielzeit nach Fitts aus Winkelabstand und Zielgröße rechnen, Fehler
+überwiegend in der Weite, erster Schuss tendenziell zu kurz. Zwischen Mittel und Spitze liegt bei der reinen
+Zielleistung etwa Faktor 2.
+
+### 11.2 Spielmechanik, die das Verhalten erklärt
+
+| Befund | Status |
+|---|---|
+| Tempo: 3-Speed etwa 5 m/s, 2-Speed 90 % davon, 1-Speed 75 %; mit Schild 62 bis 71 %. | [P] Q26 (Fan-Wiki, „etwa“); 5,05 m/s Höchsttempo in den eigenen Replays [B] |
+| Anlegen (ADS) seit Y9S1: Pistole 240 ms, Schrotflinte 340, MP 460, Sturmgewehr und DMR 520, LMG 560; Visier ohne Vergrößerung 5 % schneller, Laser 10 %. Aus dem Sprint dauert es länger. | [B] Q31 |
+| Ubisofts Begründung: schnelles Peeken war zu stark, Winkel halten oder umsetzen soll sich wieder lohnen. | [B] Q31 |
+| Swing (weit und schnell um die Ecke) nutzt den Vorteil des Peekers: er sieht zuerst. | [P] Q32 |
+| Peek-Arten (aus CS und Valorant, nur das Prinzip): Jiggle (kurz raus, jedes Mal etwas weiter), weiter Swing bei bekanntem Gegner, Duck-Peek gegen vorgezieltes Kopfniveau; vor dem Schuss anhalten. | [P] Q33 |
+| Winkel von weiter hinten halten: kleinere Silhouette, dafür kleineres Schussfenster. | [P] Q34 |
+
+Folgerung [S]: Wer rennt, braucht bis zum ersten gezielten Schuss etwa eine halbe Sekunde länger. Das erklärt
+die Messung aus 10.3 (87 % der Killer stehen oder gehen langsam) und sollte im Kampfmodell als Zuschlag gelten.
+
+### 11.3 Was sich nicht belegen ließ
+
+- Zahlen pro Rang zu Fadenkreuz-Abstand, Zeit bis zum ersten Treffer oder Peek-Dauer: für Siege öffentlich
+  nicht gefunden. Für CS gibt es solche Werte bei Leetify, die Tabellen waren aber nicht abrufbar. Rangwerte
+  bleiben deshalb [S].
+- Lehnen, Ducken und Hinlegen pro Sekunde: steht nicht in den Replays (kein Parser dafür).
+- Hörweiten von Schritten in Metern: keine belastbare Quelle.
+
+---
+
 ## Quellen
 - Q1 Rangverteilung (R6 Tracker Nov. 2026, Ubisoft Nov. 2025): https://esportstales.com/rainbow-six-siege/seasonal-rank-distribution-and-percentage-of-players
 - Q2 Ubisoft Data Peek, Win Rates/Operatoren (2017): https://www.ubisoft.com/en-us/game/rainbow-six/siege/news-updates/7CPV8zY5aVur3RgQKhqIZj/blackbeard-op-analyzing-win-rates-of-operators-and-impact-of-balancing
@@ -295,5 +416,14 @@ Werte zwischen Copper und Champion; der Bot-Thread interpoliert wie bisher.
 - Q24 Ubisoft-Rangverteilung Y10S4 und Top-100-K/D: https://siegeradar.com/guides/r6-rank-distribution
 - Q25 Match- und Rundenlänge: https://siege.gg/news/3265-how-long-does-a-rainbow-six-siege-game-last
 - Q23 Kommunikation (Dignitas, 2019): https://dignitas.gg/articles/communication-tips-in-rainbow-six-siege
+- Q26 Tempo- und Panzerklassen (Fan-Wiki): https://tomclancy.wiki.gg/wiki/Rainbow_Six:Armor_and_Speed
+- Q27 Kinematik des Zielens (Listman u. a., bioRxiv 2023, „Kinematic markers of skill in first-person shooter video games“): https://www.biorxiv.org/content/10.1101/2023.02.27.530169.full.pdf
+- Q28 Zielverhalten von 32 Profis, davon 18 aus Siege (Frontiers in Human Neuroscience 2022): https://www.frontiersin.org/journals/human-neuroscience/articles/10.3389/fnhum.2022.979293/full
+- Q29 7.174 Aim-Lab-Spieler, Gridshot (Frontiers in Human Neuroscience 2021): https://www.frontiersin.org/journals/human-neuroscience/articles/10.3389/fnhum.2021.777779/full
+- Q30 Fadenkreuz-Platzierung (Aimlabs): https://aimlabs.com/articles/aimlabs/a-quick-explainer-on-crosshair-placement/
+- Q31 Ubisoft Y9S1 Designer's Notes (ADS-Zeiten): https://www.ubisoft.com/en-us/game/rainbow-six/siege/news-updates/3jBlCdtRBQx2sCjmY2umNu/y9s1-designers-notes
+- Q32 Swing in Siege: https://theglobalgaming.com/gaming/swinging-meaning-rainbow-six-siege
+- Q33 Peek-Arten (Valorant, Dignitas 2021; nur Prinzipien): https://dignitas.gg/articles/positioning-and-movement-101-the-dos-and-don-ts-of-peeking-and-holding-angles
+- Q34 Peeken und Winkel halten (CS:GO, Dignitas; nur Prinzipien): https://dignitas.gg/articles/the-mechanics-of-peeking-and-how-to-hold-an-angle
 
 Hinweis: BoostRoom verkauft Boosting/Coaching; deren Zeitangaben sind Faustregeln, keine Messwerte.
