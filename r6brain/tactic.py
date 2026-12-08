@@ -36,11 +36,11 @@ N_OPT_FEATS = 3
 # Neue Entscheidungen und Optionen immer HINTEN anhängen: Ältere Gewichtsdateien lassen sich dann ohne
 # Verlust übernehmen (siehe _widen), das Netz spielt bei den neuen Entscheidungen zunächst nach dem Prior.
 DECISIONS = ("atk_plan", "def_plan", "atk_go", "atk_execute", "plant", "plant_contact", "fight", "def_rotate",
-             "roam_return", "def_swing", "retake", "defuse", "route", "face_sound", "emp", "aim", "c4", "claymore")
+             "roam_return", "def_swing", "retake", "defuse", "route", "face_sound", "emp", "aim", "c4", "claymore", "listen")
 OPTIONS = ("rush", "default", "split", "vertical", "fake", "stack", "roam_heavy", "retake", "normal", "frueh",
            "spaet", "hunt", "plant", "wait", "keep", "fight", "duel", "back", "chase", "stay", "rotate", "return",
            "hold", "swing", "go", "clear", "defuse", "r0", "r1", "r2", "turn", "ignore", "throw", "head", "body",
-           "place")
+           "place", "creep")
 D_IDX = {d: i for i, d in enumerate(DECISIONS)}
 O_IDX = {o: i for i, o in enumerate(OPTIONS)}
 N_POL_IN = N_FEATS + len(DECISIONS) + len(OPTIONS) + N_OPT_FEATS

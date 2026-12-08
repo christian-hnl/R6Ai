@@ -30,6 +30,8 @@ class EnemyInfo:
     source: str         # seen | heard | callout | intel
     downed: bool = False        # nur bei "seen": Gegner liegt am Boden
     dist: float | None = None   # nur bei "seen": Entfernung in Metern
+    kind: str = ""              # nur bei "heard": Art des Geräuschs (step, crawl, shot, breach, barricade, hole,
+                                # climb, rappel, wire, trap, alarm, melee, gadget, build); siehe r6brain/memory.py
 
 
 @dataclass
@@ -69,6 +71,7 @@ class Observation:
     barricades: set = field(default_factory=set)   # Türen/Fenster mit Barrikade (Link-Keys): Verteidiger alle eigenen,
                                                    # Angreifer nur die am eigenen Raum
     my_drones: list = field(default_factory=list)  # Räume, in denen eigene Drohnen gerade stehen/fahren
+    dead_enemies: set = field(default_factory=set) # Gegner, die laut Killfeed tot sind (IDs)
     denied: set = field(default_factory=set)       # Angreifer: verstärkte Wände (Link-Keys), an denen ein harter Durchbruch
                                                    # gerade scheitert (Störsender oder Strom, vom Team bemerkt)
 

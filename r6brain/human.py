@@ -104,4 +104,6 @@ class HumanModel:
         return 1.0 - math.exp(-rate * dt)
 
     def hear_chance(self, dt: float, loudness: float) -> float:
-        return 1.0 - math.exp(-loudness * (0.4 + 0.8 * self.p.spot) * dt)
+        """Chance, in dt Sekunden ein Geräusch dieser Lautstärke wahrzunehmen. Gute Spieler hören genauer
+        hin (Kopfhörer laut, kein Gerede): das hängt am Rang-Wert sound. [S]"""
+        return 1.0 - math.exp(-loudness * (0.45 + 0.75 * self.p.sound) * dt)

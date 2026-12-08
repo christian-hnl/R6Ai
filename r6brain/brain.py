@@ -13,8 +13,11 @@ import math
 import random
 
 from .human import HumanModel
+from dataclasses import replace
+
 from .interface import Action, EnemyInfo, Observation
 from .layout import Layout
+from .memory import Memory, is_entry, precision
 from .profiles import RankProfile
 from .personality import Personality, apply_personality, sample_personality
 from .tempo import Tempo
@@ -55,6 +58,8 @@ STILL_BASE = 0.1  # Grundneigung, beim Halten bewusst stillzustehen
 DEF_STILL = 0.5
 CONTACT_SPEED = 2.0   # m/s: schneller geht niemand auf einen bekannten Gegner im Nachbarraum zu [B, eigene Replays]
 OPEN_RUN = 0.7    # Anteil der Angreifer, die gleich zum Gebäude laufen statt am Spawn zu drohnen [S, an Replays geeicht]
+LISTEN_MAX = 4    # so oft pro Runde bleibt man höchstens stehen, um auf Schritte nebenan zu lauschen [S]
+LISTEN_KINDS = ("step", "crawl", "climb", "rappel", "barricade", "hole", "breach", "wire")
 PREP_LEAD = 4.0   # so viele Sekunden vor dem Reingehen am Eingang sein (Sichtloch, sammeln)
 
 
@@ -151,6 +156,12 @@ class Brain:
         self.vertical_room: str | None = None      # Raum über der Site (Vertikalspiel von oben)
         self.vertical_below: str | None = None
         self.staged = False
+        # Gedächtnis (memory.py) und Hören: eigener Zufall, damit die übrigen Entscheidungen gleich bleiben
+        self.mem = Memory(layout, self.p.memory_s, self.p.sound)
+        self.snd_rng = random.Random(seed ^ 0x50D4)
+        self.heard_now: list[EnemyInfo] = []       # in diesem Tick gehört, so wie man es geortet hat
+        self.listen: tuple = (None, -1.0, None, None)   # (hold|creep, bis wann, Raum des Geräuschs, eigener Raum)
+        self.listen_n = 0
         self.open_run = None                       # läuft zu Rundenbeginn gleich zum Gebäude (sonst: drohnt am Spawn)
 
     # ------------------------------------------------------- Gelernte Entscheidungen
@@ -304,6 +315,7 @@ class Brain:
         else:
             self._act_attack(obs, a)
 
+        self._listen(obs, a)
         if obs.t < self.pause_until and not a.plant and not a.defuse:
             a.hold = True
             a.note = (a.note + " | zögert").strip(" |")
@@ -330,7 +342,58 @@ class Brain:
             self._stillness(obs, a)
         self._rebarricade(obs, a)
         self._wallbang(obs, a)
+        mode = self.listen[0]
+        if mode == "hold" and a.hold:
+            a.still, a.speed_ms = True, 0.0           # lauschen heißt: wirklich still stehen
+        elif mode == "creep" and not a.hold and a.move_to:
+            cap = RULE_MS[a.speed] if a.speed in ("sneak", "careful") else RULE_MS["careful"]
+            if a.speed_ms is None or a.speed_ms > cap:
+                a.speed_ms = cap
+            a.speed = speed_class(a.speed_ms)
+            a.look = None
         return a
+
+    def _listen(self, obs: Observation, a: Action):
+        """Schritte (oder jemand, der sich Zugang verschafft) gleich nebenan, während man unterwegs ist:
+        stehen bleiben, still sein und auf den Durchgang vorzielen ("hold"), leise weitergehen, damit man
+        selbst nicht gehört wird ("creep"), oder weiterlaufen ("keep"). Wer steht, hört auch besser. Gute
+        Spieler reagieren darauf viel öfter; gelernte Entscheidung "listen". [S]"""
+        room = obs.me.room
+        mode, until, src, at = self.listen
+        if mode is not None:
+            if (obs.t >= until or (mode == "hold" and at != room) or obs.visible_enemies or obs.planted
+                    or a.plant or a.defuse or a.note.startswith(self.URGENT)):
+                self.listen = (None, -1.0, None, None)
+                return
+            if mode == "hold":
+                a.hold, a.watch = True, src
+                a.note = (a.note + " | lauscht: Geräusch in " + self.L.rooms[src].name).strip(" |")
+            elif a.move_to and not a.hold:
+                a.speed = "sneak" if self.pers.sneaky > 0.5 or self.p.sound > 0.6 else "careful"
+                a.note = (a.note + " | schleicht (Geräusch gehört)").strip(" |")
+            return
+        if (a.hold or not a.move_to or a.plant or a.defuse or a.at_spawn or obs.planted or obs.time_left < 30
+                or obs.visible_enemies or obs.blinded or a.note.startswith(self.URGENT)):
+            return
+        nb = self.L.neighbors(room)
+        cues = [e for e in self.heard_now if e.source == "heard" and e.kind in LISTEN_KINDS and e.room in nb
+                and e.room != room]
+        if not cues or not self._every("listen", obs.t, 5.0):
+            return
+        e = max(cues, key=lambda x: (is_entry(x.kind), x.t))
+        q = self.p.sound
+        ph = (0.08 + 0.40 * q) * (1.25 - 0.6 * self.pers.aggression) if self.listen_n < LISTEN_MAX else 0.02
+        pc = (0.06 + 0.22 * q) * (0.6 + 0.8 * self.pers.sneaky)
+        on_way = bool(a.path) and e.room in a.path
+        pick = self._decide("listen", ["hold", "creep", "keep"], [ph, pc, max(0.05, 1.0 - ph - pc)], obs,
+                            (on_way, is_entry(e.kind), self.team == "defend"))
+        if pick == "hold":
+            self.listen_n += 1
+            self.listen = ("hold", obs.t + self.snd_rng.uniform(1.5, 4.0), e.room, room)
+        elif pick == "creep":
+            self.listen = ("creep", obs.t + self.snd_rng.uniform(3.0, 6.0), e.room, room)
+        if self.listen[0] is not None:
+            self._listen(obs, a)
 
     # ------------------------------------------------------------ Zerstörung nutzen
     WB_SURE = {"seen": 0.9, "intel": 0.8, "hit": 0.5, "heard": 0.55, "callout": 0.3}
@@ -373,6 +436,8 @@ class Brain:
             rate = 0.5 * self.p.wallbang          # nachziehen: der Gegner ist gerade erst hinter die Wand
         elif best.source == "hit":
             rate = 0.2 * self.p.wallbang
+        elif best.source == "heard" and age < 1.0 and best.kind in ("step", "crawl", "barricade"):
+            rate = (0.10 + 0.15 * self.p.sound) * self.p.wallbang    # Schritte direkt hinter der Wand: vorfeuern
         else:
             rate = 0.10 * self.p.wallbang
         if self.wb_last[0] == best.id and obs.t - self.wb_last[1] < 2.5:
@@ -381,6 +446,8 @@ class Brain:
             return
         self.wb_last = (best.id, obs.t)
         sure = self.WB_SURE.get(best.source, 0.4) * max(0.3, 1.0 - age / 6.0)
+        if best.source == "heard":
+            sure *= 0.7 + 0.5 * self.p.sound      # wer genau hinhört, weiß besser, wo hinter der Wand er steht
         a.wallbang = {"id": best.id, "room": best.room, "sure": round(sure, 2)}
         a.note = (a.note + " | schießt durch die Wand nach " + self.L.rooms[best.room].name).strip(" |")
 
@@ -658,16 +725,29 @@ class Brain:
         room = obs.me.room
         if a.plant or a.defuse or obs.blinded:
             return
-        near = [e for e in obs.heard if e.source in ("heard", "hit")
-                and (e.room == room or e.room in self.L.neighbors(room))]
+        nb = self.L.neighbors(room)
+        near = [e for e in self.heard_now if e.source in ("heard", "hit") and (e.room == room or e.room in nb)]
+        target = None
         if near:
-            e = max(near, key=lambda x: x.t)
+            e = max(near, key=lambda x: (is_entry(x.kind), x.t))
+            target = e.room
+            p = min(0.97, 0.45 + 0.6 * self.p.sound + (0.1 if is_entry(e.kind) or e.source == "hit" else 0.0))
+        else:
+            # zwei Räume weiter: nur was nach "da kommt jemand rein" klingt (Sprengung, Barrikade, Abseilen),
+            # und nur wer auf so etwas achtet. Geschaut wird auf den Durchgang in diese Richtung.
+            far = [e for e in self.heard_now if e.source == "heard" and is_entry(e.kind)
+                   and self.L.hops(room, 2).get(e.room) == 2]
+            if far and nb:
+                e = max(far, key=lambda x: x.t)
+                hops = self.L.hops(e.room, 3)
+                target = min(nb, key=lambda r: hops.get(r, 9))
+                p = 0.75 * self.p.sound
+        if target is not None:
             cur, until, at = self.face_pick
-            if not (cur == e.room and at == room and obs.t < until):
-                p = min(0.95, 0.25 + 0.9 * self.p.spot)
+            if not (cur == target and at == room and obs.t < until):
                 if self._decide("face_sound", ["turn", "ignore"], [p, 1 - p], obs,
                                 (e.room == room, a.hold, e.source == "hit")) == "turn":
-                    self.face_pick = (e.room, obs.t + self.rng.uniform(1.0, 2.5), room)
+                    self.face_pick = (target, obs.t + self.rng.uniform(1.0, 2.5) * (1.0 + 0.5 * self.p.sound), room)
         cur, until, at = self.face_pick
         if cur is not None and at == room and obs.t < until:
             a.face = cur
@@ -682,11 +762,18 @@ class Brain:
             return None
         if self.rng.random() < self.p.temperature * 0.35:
             return self.rng.choice(entries)
-        fresh = [e for e in self.known.values() if obs.t - e.t < self.p.memory_s and e.room != room]
-        if fresh:
-            e = max(fresh, key=lambda x: x.t)
-            hops = self.L.hops(e.room, 6)
-            return min(entries, key=lambda r: hops.get(r, 9))
+        # Gedächtnis: durch welchen Durchgang käme die größte vermutete Gefahr? (Sichtungen, Geräusche,
+        # neue Löcher; verblasst mit der Zeit, selbst geprüfte Räume zählen kaum)
+        th = self.mem.threat(obs.t)
+        if th:
+            best, score = None, 0.08
+            for r in entries:
+                hops = self.L.hops(r, 2)
+                sc = sum(v * (1.0, 0.5, 0.25)[hops[q]] for q, v in th.items() if q != room and q in hops)
+                if sc > score:
+                    best, score = r, sc
+            if best is not None:
+                return best
         if len(entries) == 1:
             return entries[0]
         if self.team == "defend":
@@ -874,21 +961,58 @@ class Brain:
         return self.cover_choice[room]
 
     # ------------------------------------------------------------ Wissen
+    def _locate(self, obs: Observation, e: EnemyInfo) -> EnemyInfo:
+        """Woher kam das Geräusch? Laute, klare Geräusche (Sprengung, Schüsse) ortet jeder; bei Schritten
+        hinter der Wand tippen schwache Spieler öfter auf den falschen Nachbarraum. [S]"""
+        if e.source != "heard":
+            return e
+        wrong = 0.9 * (1.0 - self.p.sound) * (1.0 - precision(e.kind))
+        if self.snd_rng.random() >= wrong:
+            return e
+        me = obs.me.room
+        opts = [n for n in self.L.neighbors(e.room) if n != me]
+        return replace(e, room=self.snd_rng.choice(opts)) if opts else e
+
     def _update_knowledge(self, obs: Observation, a: Action):
-        own = [(e, True) for e in obs.visible_enemies] + [(e, True) for e in obs.heard]
-        own += [(e, False) for e in obs.callouts]
+        for eid in obs.dead_enemies:
+            # Killfeed: wer tot ist, vor dem muss man keinen Winkel mehr halten
+            if eid in self.known or eid in self.mem.tracks:
+                self.known.pop(eid, None)
+                self.mem.drop(eid)
+        self.heard_now = [self._locate(obs, e) for e in obs.heard if e.id not in obs.dead_enemies]
+        own = [(e, True) for e in obs.visible_enemies] + [(e, True) for e in self.heard_now]
+        own += [(e, False) for e in obs.callouts if e.id not in obs.dead_enemies]
         for e, mine in own:
             old = self.known.get(e.id)
             fresh = old is None or old.room != e.room or obs.t - old.t > 3
             if old is None or e.t >= old.t:
                 self.known[e.id] = e
+            self.mem.note(e)
             if mine and fresh and self.rng.random() < self.p.callout_rate:
                 delay = self.p.callout_delay_s * math.exp(self.rng.gauss(0, 0.35))
                 self.pending_callouts.append((obs.t + delay, EnemyInfo(e.id, e.room, e.t, "callout")))
-        # Vergessen: Menschen behalten Info nur begrenzt
+        # Vergessen: Menschen behalten Info nur begrenzt. "known" ist das, worauf man sich noch verlässt;
+        # das Gedächtnis (self.mem) behält die verblassende Spur länger und weiß, was man selbst geprüft hat.
         for eid in list(self.known):
             if obs.t - self.known[eid].t > self.p.memory_s:
                 del self.known[eid]
+        me = obs.me.room
+        if not obs.blinded and not obs.me.downed and not any(e.room == me for e in obs.visible_enemies):
+            self.mem.look(me, obs.t)
+        changed = self.mem.changes(me, obs.opened | obs.destroyed, obs.barricades, self.team == "defend")
+        if changed:
+            mates = {m.room for m in obs.teammates if m.alive}
+            mine_keys = set(self.tried_open) | set(self.bar_tried)
+            mine_keys |= {l.key for x, y in zip(self.path, self.path[1:]) for l in self.L.adj[x]
+                          if self.L.other(l, x) == y}
+            for key in changed:
+                rooms = [key[1]] if key[0] == "floor" else [r for r in key[:2] if r in self.L.rooms]
+                if key in mine_keys or any(r in mates for r in rooms):
+                    continue        # das war man selbst oder ein Mitspieler steht dran
+                for r in rooms:
+                    if r != me or len(rooms) == 1:
+                        self.mem.mark(r, obs.t)
+        self.mem.forget(obs.t)
         due = [c for c in self.pending_callouts if c[0] <= obs.t]
         self.pending_callouts = [c for c in self.pending_callouts if c[0] > obs.t]
         a.callouts = [c[1] for c in due]
@@ -905,13 +1029,9 @@ class Brain:
     def _danger(self, now: float) -> dict[str, float]:
         """Wie sehr meidet man Räume mit bekannten Gegnern. Schlechte Spieler kaum."""
         w = 8.0 * (1.0 - self.p.overpeek) * (0.3 + self.p.teamplay)
-        d: dict[str, float] = {}
-        for e in self.known.values():
-            age = now - e.t
-            fade = max(0.0, 1.0 - age / max(self.p.memory_s, 1))
-            d[e.room] = d.get(e.room, 0) + w * fade
-            for n in self.L.neighbors(e.room):
-                d[n] = d.get(n, 0) + 0.3 * w * fade
+        # aus dem Gedächtnis: frische Sichtungen und Geräusche zählen voll, alte Spuren verblassen und
+        # verteilen sich auf die Nachbarräume; selbst geprüfte Räume gelten als sauber
+        d: dict[str, float] = {r: w * min(v, 2.0) for r, v in self.mem.threat(now).items()}
         if self.team == "defend":
             # Verteidiger rotieren durchs Haus, nicht außen herum (draußen sind sie für jeden Spawn offen)
             for r in self._outside:
@@ -1506,9 +1626,9 @@ class Brain:
             elif obs.t >= self.next_shift and self.roam_opts:
                 self.next_shift = obs.t + self.rng.uniform(10, 28)
                 # gute Roamer gehen Richtung bekannter Gegner, schlechte irgendwohin
-                if self.known and self.rng.random() < self.p.intel:
-                    e = max(self.known.values(), key=lambda x: x.t)
-                    near = self.L.hops(e.room, 2)
+                hot = self.mem.hottest(obs.t)
+                if hot and self.rng.random() < self.p.intel:
+                    near = self.L.hops(hot, 2)
                     opts = [r for r in self.roam_opts if r in near] or self.roam_opts
                 else:
                     opts = self.roam_opts
@@ -1800,6 +1920,8 @@ class Brain:
                 and self.rng.random() < (1 - self.p.temperature * 0.6) * 0.1):
             near = self.L.hops(me.room, 2)
             cands = [e for e in self.known.values() if e.room in near and e.room != me.room]
+            th = self.mem.threat(obs.t)
+            cands.sort(key=lambda e: -th.get(e.room, 0.0))      # zuerst dort, wo man ihn am ehesten noch vermutet
             if cands and cands[0].room not in self.L.spawns():
                 self.clear_target = (obs.t, cands[0].room)
         if self.clear_target:
