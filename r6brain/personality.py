@@ -11,8 +11,9 @@ import random
 from dataclasses import dataclass, asdict
 
 ROLES = ["entry", "support", "flex", "anchor", "roamer"]
-ATTACK_GADGETS = ["flash", "smoke", "frag"]
-DEFEND_GADGETS = ["wire", "shield", "impact"]
+# Zweit-Gadget: jeder Spieler nimmt eines mit. Wie oft welches gewählt wird, ist geschätzt [S].
+ATTACK_GADGETS = {"flash": 0.36, "smoke": 0.22, "frag": 0.32, "claymore": 0.10}
+DEFEND_GADGETS = {"wire": 0.22, "shield": 0.14, "impact": 0.22, "c4": 0.2, "alarm": 0.11, "armor_cam": 0.11}
 
 
 @dataclass
@@ -42,7 +43,8 @@ def sample_personality(rng: random.Random) -> Personality:
     return Personality(
         role=rng.choice(ROLES), aggression=b(), patience=b(), lurk=b(1.4, 3.5), ego=b(1.5, 3.0),
         creativity=b(1.5, 3.0), tilt_sensitivity=b(), sneaky=b(), lean_habit=b(), prone_habit=b(1.2, 4.0),
-        crouch_habit=b(), fav_attack=rng.choice(ATTACK_GADGETS), fav_defend=rng.choice(DEFEND_GADGETS))
+        crouch_habit=b(), fav_attack=rng.choices(list(ATTACK_GADGETS), list(ATTACK_GADGETS.values()))[0],
+        fav_defend=rng.choices(list(DEFEND_GADGETS), list(DEFEND_GADGETS.values()))[0])
 
 
 def apply_personality(profile, pers: Personality):

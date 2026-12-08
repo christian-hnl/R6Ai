@@ -127,7 +127,10 @@ def test_cameras_report_and_can_be_destroyed():
         x = Round(L, "platinum", "platinum", seed, record=True)
         res = x.run()
         seen |= {e["type"] for e in x.events}
-        assert len(res.replay["cameras"]) == len(L.cameras)
+        # die festen Kameras der Map, dazu höchstens eine Panzerkamera je Verteidiger
+        cams = res.replay["cameras"]
+        assert [c["room"] for c in cams[:len(L.cameras)]] == list(L.cameras)
+        assert len(L.cameras) <= len(cams) <= len(L.cameras) + 5
     assert {"cam_spot", "camera_destroyed"} <= seen
     # ein toter Verteidiger sagt an, was er auf der Kamera sieht
     r = Round(L, "champion", "champion", 1)

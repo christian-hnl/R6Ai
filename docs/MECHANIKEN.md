@@ -56,8 +56,9 @@ oder wäre eine Inhaltskopie)
 | Durchschuss durch weiche Wände, Böden, Decken, Barrikaden, Luken | ✅ neu | echte Schussbahn `Destruction.trace`: jede Fläche kostet Schaden je nach Material und Waffe (`MATERIALS`, `Weapon.wall`, `PENETRATION`) [S], harte und verstärkte Flächen halten; KI entscheidet über `Action.wallbang` | kein Durchschuss durch Körper oder Möbel |
 | Fadenkreuz und Trefferzonen | ✅ neu | `r6sim/aim.py`: jeder Schuss hat einen Einschlagpunkt aus Zielpunkt (Kopf oder Körper, `Action.aim`), Zielfehler (groß nach einem Schwenk, klein beim Vorzielen, wird nachgeführt), Rückstoß und Streuung (Laufen, Sprint, Blendung). Getroffen ist, was dort vom Gegner zu sehen ist: Haltung, Deckung und Lehnen ändern die Fläche; Entfernung wirkt über den Winkelfehler. Alle Zahlen [S], auf die bisherigen Trefferquoten der Rang-Profile bei 8 m eingestellt | Winkelfehler sind bewusst groß (sie stehen für alles Unsaubere im echten Gefecht); kein Zielen auf bewegte Ziele mit Vorhalt |
 | Zeitauflösung im Gefecht | ✅ neu | jeder Schuss hat seinen Zeitpunkt (Reaktionszeit und Feuerrate ungerundet), Sichtkontakt entsteht irgendwann im Tick; wer zuerst trifft, gewinnt; Trade nur innerhalb `TRADE_WINDOW` 30 ms [S] | Bewegung und Wahrnehmung laufen weiter in Ticks von 0,25 s |
-| Schalldämpfer, Visiere, Aufsätze | ❌ | – | Paket 5 (Schalldämpfer wirkt auf Hören, das ist trainingsrelevant) |
-| Nahkampf | 🟡 | nur zum Löcher schlagen in der Vorbereitung | kein Nahkampf-Kill |
+| Schalldämpfer | ✅ neu | `weapons.suppressed_for`: rund ein Drittel der Spieler (wer gern leise spielt [S]), nicht auf der Schrotflinte. Der Schuss ist nur einen Raum weit zu hören statt zwei (`SUPPRESSOR_LOUD`), der Getroffene bekommt keine Trefferrichtung und findet den Schützen 0,25 s später (`SUPPRESSOR_BLIND`) [S]; am Schaden ändert er nichts [P] | die KI wählt ihn nicht selbst (hängt an der Persönlichkeit) |
+| Visiere, Griffe, Mündungsbremsen | ❌ | – | Paket 5 |
+| Nahkampf | ✅ neu | `Action.melee`: auf Armlänge (`MELEE_RANGE` 1,6 m, Schlag 0,4 s [S]) tötet ein Schlag [P], auch mit leerem Magazin oder mitten im Nachladen; Bots schlagen zu, wenn die Waffe leer ist und der Gegner direkt vor ihnen steht (rund 0,7 % der Kills) | kein Schlag von hinten auf Ahnungslose; Löcher schlagen wie bisher |
 
 ## 4. Gesundheit
 
@@ -92,7 +93,8 @@ oder wäre eine Inhaltskopie)
 |---|---|---|---|
 | Angreifer-Drohnen (2 pro Spieler), abschießbar, Drohnenlöcher | ✅ | `Drone`, `_drones_step` | eine der zwei Drohnen fährt in der Vorbereitung; geparkte Drohnen sind Kameras für Tote und lassen sich weiterfahren |
 | Verteidiger-Kameras (fest), abschießbar | ✅ neu | `Layout.cameras` (Map-Schlüssel `cameras` oder feste Auswahl), `Round._cams_step`, `Action.observe` | Kamera sieht ihren ganzen Raum statt eines Sichtkegels |
-| Kugelsichere Kamera, werfbare Kameras | ❌ | – | Paket 4 (als Gadget-Kategorie „Kamera“) |
+| Kugelsichere Kamera | ✅ neu | `armor_cam` (1 Stück): steht an einer Site-Tür und zeigt den Raum davor, sieht durch Rauch [P], ist von vorn kaum zu zerstören (`ARMOR_CAM_SHOT`) [S]; EMP legt sie wie alle Kameras 15 s lahm | sieht den ganzen Raum statt eines Kegels; Granaten zerstören sie nicht |
+| Werfbare Kameras | ❌ | – | Fähigkeit einzelner Operator |
 | Markieren/Scannen auf Kamera (Gegner wird fürs Team sichtbar) | ✅ neu | lebender Beobachter markiert fürs ganze Team (`cam_spot`) | Angreifer merken nicht, dass sie markiert wurden |
 | Ping, Callouts | ✅ | `Action.callouts` mit Rang-Verzögerung | gelber Ping auf einen Punkt (ohne Gegner) fehlt |
 | Sichtfeld: man sieht nur, was vor einem liegt | ✅ neu | `Round._fov`: volle Wahrnehmung bis 50° neben der Blickrichtung, bis 80° abfallend, dahinter nichts (`FOV_FULL`, `FOV_EDGE`, `FOV_RIM`) [S]; Kontakt verliert sich 1 s nach dem Wegdrehen (`FOV_KEEP`) [S]; von hinten getroffen: erst umdrehen (`TURN_FLICK`), dann reagieren; `Action.face` lenkt den Blick, auf Geräusche drehen ist eine gelernte Entscheidung (`face_sound`); beim Betreten eines Raums werden Ecken gecheckt | Kein senkrechtes Sichtfeld, Kameras und Drohnen sehen weiter rundum; wohin man beim Halten schaut (`_watch`), ist noch Regel statt gelernt |
@@ -116,7 +118,10 @@ oder wäre eine Inhaltskopie)
 | Blendgranate, Splittergranate, Rauch | ✅ | `_effects` | Rauch füllt ganze Räume statt einer Wolke |
 | Sprengladung, harter Durchbruch | ✅ | `breach`, `hard_breach` | – |
 | Stacheldraht, tragbarer Schild, Impact-Granate | ✅ | `wires`, `shield_room`, `impact` | – |
-| Sprengsatz zum Werfen (Verteidiger), Richtmine (Angreifer) | ❌ | – | Paket 4 |
+| Zweit-Gadget: jeder nimmt genau eines | ✅ neu | `personality.ATTACK_GADGETS` (Blend-, Rauch-, Splittergranate, Richtmine) und `DEFEND_GADGETS` (Draht, Schild, Impact, Wurfladung, Annäherungsmelder, Panzerkamera), Häufigkeit [S] | Sichtblocker für Drohnen fehlt; die Wahl hängt an der Persönlichkeit, nicht an Map und Site |
+| Wurfladung (Verteidiger) | ✅ neu | `c4` (1 Stück): in den Nachbarraum geworfen und nach 1,6 s gezündet (`C4_DELAY`), aber nur, wenn der Werfer dann noch steht [P]. Schaden nach Abstand zum Einschlag (voll bis 1,3 m, nichts ab 4,2 m), Deckung halbiert, der Wurf streut je nach Können, und wer das Piepen bemerkt, springt weg [S]. Reißt Wände und Luken wie eine starke Granate auf. Wann geworfen wird, ist eine gelernte Entscheidung (`c4`): Gewohnheit beim Plant fast immer, bei zwei Gegnern meist, bei einem selten. Im Schnitt rund 0,2 Kills pro Wurf | kein Wurf durch Boden oder Decke, kein Vorlegen und späteres Zünden |
+| Richtmine (Angreifer) | ✅ neu | `claymore` (2 Stück): an eine Innentür des eigenen Raums gelegt (2 s, nach weiteren 1,5 s scharf [P]), wenn man im Gebäude Stellung bezieht; löst nur bei Verteidigern aus (70 bis 140 Schaden [S]). Wer den Laser sieht, schießt sie weg; der Besitzer hört beides und weiß, dass jemand kommt. Gelernte Entscheidung `claymore` | löst selten aus (rund 0,03 pro Runde), weil Roamer selten genau diese Tür nehmen; keine Richtung, kein Legen an Fenstern |
+| Annäherungsmelder (Verteidiger) | ✅ neu | `alarm` (2 Stück): in der Vorbereitung an Türen vor der Site; piept, wenn ein Angreifer durchgeht, und jeder Verteidiger in Hörweite (`ALARM_RANGE`) weiß, wo. Wer ihn vorher sieht, schießt ihn weg [S] | – |
 | Fallen an Durchgängen (Schaden, Betäuben) | ✅ neu | `trap` (50 Schaden [S]) und `stun_trap` (2,5 s benommen, 1,2 s aufgehalten [S]) an Türen und Fenstern; wer sie bemerkt (Rang, langsam gehen, von der Drohne gesehen), schießt sie weg; der Besitzer hört das Auslösen | keine Verlangsamungs- oder Giftfalle; Fallen an Wänden/Böden fehlen |
 | Störsender, Strom auf Wänden | ✅ neu | `jammer`: die Ladung zündet nicht (bleibt erhalten); `shock`: zerstört die Ladung, 10 Schaden [S]. Beide wirken nur an der Wand, an der sie hängen. Das Team merkt es (gescheiterter Versuch oder Drohne) über `Observation.denied` | Störsender stört keine Drohnen; Granaten-Abfänger fehlt |
 | Gadgets zerstören (Schuss, EMP) | ✅ neu | Angreifer im Raum des Geräts schießen es ab (`_devices_step`, hörbar); `emp` (2 Stück, Platz 3) legt Geräte im Raum und an seinen Wänden 15 s lahm [P] | Spezialmunition, Zerstören durch Sprengstoff fehlt |
@@ -189,6 +194,21 @@ Verteidiger 0 Störsender, 1 Strom, 2 Sprengfalle, 3 Betäubungsfalle (je 2); An
 3 EMP (2). Replay: Ereignisse `device` (`kind`, Position), `device_destroyed`, `breach_denied` (`how`), `trap`;
 `prep.devices`. Gelernte Entscheidung `emp` (`throw`/`keep`).
 
+**Standard-Ausrüstung (2026-12-07):** `Action.melee` (Gegner-ID), `Action.gadget` mit `c4` (Nachbarraum) und
+`claymore` (`room`, optional `link`), `Action.devices` kennt zusätzlich `alarm` und `armor_cam`. Gelernte
+Entscheidungen `c4` (`throw`/`keep`) und `claymore` (`place`/`keep`). Replay: Ereignis `blast` (`kind` `c4`, Ort),
+`alarm`, `device` auch nach Rundenstart (`kind` `claymore`) und für die Panzerkamera (`kind` `armor_cam`, `watch`),
+`trap.kind` kann `claymore` sein, `kill.weapon` kann `c4`, `claymore` oder `melee` sein, `loadouts[id].suppressed`,
+`cameras[].armored` (Panzerkameras stehen hinter den festen Kameras der Map in der Liste).
+Welche Standard-Gadgets es im Vorbild gibt und wie sie grundsätzlich funktionieren, wurde nachgeschlagen (siehe
+Quellen); alle Zahlen hier sind eigene Schätzwerte. Abgleich: Die erste Fassung der Wurfladung war viel zu
+tödlich. Eine Messung je Gadget (800 Champion-Runden je Variante) zeigte, dass die Wurfladung den Angriff rund 5
+Punkte Siegquote kostet und die Richtmine rund 4 (weil dafür Blendgranaten fehlen); Melder und Panzerkamera sind
+unauffällig. Danach Wurfladung seltener und schwächer (rund 0,14 Kills pro Runde bei Champion), Richtmine seltener.
+Scorecard: 74 von 94 (Lagerhaus 36, Chalet 38; vorher 78). Die Angriffs-Siegquote liegt im Mittel 2 Punkte höher
+als vorher, im Lagerhaus in den mittleren Rängen jetzt eher über dem Band: Verteidiger haben seltener Draht und
+Schild dabei. Der Unterschied liegt im Rauschen der Scorecard, ist aber eher ein Rückschritt als ein Gewinn.
+
 **Kampfmodell (2026-12-07):** `Action.aim` (`head`/`body`), gelernte Entscheidung `aim`. Replay unverändert.
 Scorecard mit dem neuen Kampfmodell: 78 von 94 (Lagerhaus 41, Chalet 37; vorher 79, Unterschied im Rauschen),
 Headshot-Anteil in 15 von 16 Rang/Map-Kombinationen im Zielband, ohne dass er noch direkt eingestellt wird: Er
@@ -201,5 +221,8 @@ ergibt sich aus Zielpunkt, Zielfehler und Trefferfläche. Gewichte noch nicht ne
 - Schaden an Gliedmaßen und Durchschuss: https://rainbowsix.fandom.com/wiki/Bullet_Penetration,
   Ubisoft-Entwicklerblog „Limb Penetration System“
 - Ranglisten-Format: https://rainbowsix.fandom.com/wiki/Ranked
+- Liste der Standard-Gadgets beider Seiten (Stand Februar 2026):
+  https://siege.gg/news/what-are-the-best-gadgets-in-rainbow-six-siege
+- Richtmine (Laser, Scharfschalten, löst nur bei Verteidigern aus): https://rainbowsix.fandom.com/wiki/Claymore/Siege
 
 Diese Seiten wurden als Fundstellen notiert, die Zahlen im Simulator stammen nicht daraus.

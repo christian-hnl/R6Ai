@@ -54,6 +54,8 @@ SWAP_TIME = 0.55          # Waffenwechsel [S]
 SPRINT_OUT = 0.25         # aus dem Sprint zusätzlich bis zum ersten Schuss [S]
 LIMB_FACTOR = 0.75        # Schaden an Arm/Bein [S]; welche Zone getroffen ist, bestimmt r6sim/aim.py
 RESERVE_MAGS = 5          # Ersatzmagazine für die Hauptwaffe [S]
+SUPPRESSOR_LOUD = 1       # mit Schalldämpfer hört man den Schuss nur einen Raum weit (ohne: zwei) [S]
+SUPPRESSOR_BLIND = 0.25   # ohne Trefferrichtung braucht der Getroffene so viel länger, den Schützen zu finden [S]
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,12 @@ BUILDS = {b.id: b for b in (
 
 def build_for(role: str) -> Build:
     return BUILDS[{"roamer": "light", "entry": "light", "anchor": "heavy"}.get(role, "medium")]
+
+
+def suppressed_for(klass: str, sneaky: float) -> bool:
+    """Schalldämpfer: nehmen Spieler, die gern leise spielen (rund ein Drittel [S]); nicht auf der Schrotflinte.
+    Am Schaden ändert er nichts [P]."""
+    return klass != "shotgun" and sneaky > 0.62
 
 
 def primary_for(team: str, slot: int, role: str, aggression: float, patience: float) -> str:
