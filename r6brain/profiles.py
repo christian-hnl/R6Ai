@@ -94,7 +94,11 @@ def individual_profile(base: RankProfile, rng: random.Random, spread: float = 0.
         if f.name == "rank":
             continue
         v = getattr(base, f.name)
-        factor = math.exp(rng.gauss(0, spread))
+        if f.name == "sound":
+            # später dazugekommen: eigener Zufall, damit alle älteren Werte (und Seeds) gleich bleiben
+            factor = math.exp(random.Random(rng.getstate()[1][1] ^ 0x50D4).gauss(0, spread))
+        else:
+            factor = math.exp(rng.gauss(0, spread))
         nv = v * factor
         if f.name in ("accuracy", "headshot", "move_penalty", "crosshair", "spot",
                       "callout_rate", "teamplay", "intel", "overpeek", "hesitation", "wander",

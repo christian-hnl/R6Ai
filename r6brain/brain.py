@@ -162,6 +162,8 @@ class Brain:
         self.heard_now: list[EnemyInfo] = []       # in diesem Tick gehört, so wie man es geortet hat
         self.listen: tuple = (None, -1.0, None, None)   # (hold|creep, bis wann, Raum des Geräuschs, eigener Raum)
         self.listen_n = 0
+        self.loc: dict[int, tuple] = {}            # je Gegner: (echter Raum, georteter Raum, gilt bis)
+        self.own_noise = (-1e9, 30, {})            # (wann zuletzt selbst geschossen/geworfen, Munition, Gadgets)
         self.open_run = None                       # läuft zu Rundenbeginn gleich zum Gebäude (sonst: drohnt am Spawn)
 
     # ------------------------------------------------------- Gelernte Entscheidungen
@@ -382,11 +384,14 @@ class Brain:
             return
         e = max(cues, key=lambda x: (is_entry(x.kind), x.t))
         q = self.p.sound
-        ph = (0.08 + 0.40 * q) * (1.25 - 0.6 * self.pers.aggression) if self.listen_n < LISTEN_MAX else 0.02
+        ph = (0.08 + 0.40 * q) * (1.25 - 0.6 * self.pers.aggression)
         pc = (0.06 + 0.22 * q) * (0.6 + 0.8 * self.pers.sneaky)
         on_way = bool(a.path) and e.room in a.path
-        pick = self._decide("listen", ["hold", "creep", "keep"], [ph, pc, max(0.05, 1.0 - ph - pc)], obs,
-                            (on_way, is_entry(e.kind), self.team == "defend"))
+        opts, pri = ["hold", "creep", "keep"], [ph, pc, max(0.05, 1.0 - ph - pc)]
+        if self.listen_n >= LISTEN_MAX:
+            opts, pri = opts[1:], pri[1:]       # genug gewartet: stehen bleiben steht nicht mehr zur Wahl
+        pick = self._decide("listen", opts, pri, obs, (on_way, is_entry(e.kind), self.team == "defend"),
+                            rng=self.snd_rng)
         if pick == "hold":
             self.listen_n += 1
             self.listen = ("hold", obs.t + self.snd_rng.uniform(1.5, 4.0), e.room, room)
@@ -966,12 +971,18 @@ class Brain:
         hinter der Wand tippen schwache Spieler öfter auf den falschen Nachbarraum. [S]"""
         if e.source != "heard":
             return e
+        # wer einmal eine Richtung im Ohr hat, bleibt ein paar Sekunden dabei (kein Springen von Tick zu Tick)
+        old = self.loc.get(e.id)
+        if old and old[0] == e.room and obs.t < old[2] and precision(e.kind) < 0.9:
+            return e if old[1] == e.room else replace(e, room=old[1])
+        room = e.room
         wrong = 0.9 * (1.0 - self.p.sound) * (1.0 - precision(e.kind))
-        if self.snd_rng.random() >= wrong:
-            return e
-        me = obs.me.room
-        opts = [n for n in self.L.neighbors(e.room) if n != me]
-        return replace(e, room=self.snd_rng.choice(opts)) if opts else e
+        if self.snd_rng.random() < wrong:
+            opts = [n for n in self.L.neighbors(e.room) if n != obs.me.room]
+            if opts:
+                room = self.snd_rng.choice(opts)
+        self.loc[e.id] = (e.room, room, obs.t + self.snd_rng.uniform(2.0, 4.0))
+        return e if room == e.room else replace(e, room=room)
 
     def _update_knowledge(self, obs: Observation, a: Action):
         for eid in obs.dead_enemies:
@@ -999,16 +1010,24 @@ class Brain:
         me = obs.me.room
         if not obs.blinded and not obs.me.downed and not any(e.room == me for e in obs.visible_enemies):
             self.mem.look(me, obs.t)
+        else:
+            self.mem.unsure()
+        # eigener Lärm: wer gerade geschossen oder etwas geworfen hat, macht die Löcher am eigenen Raum selbst
+        last, ammo, gad = self.own_noise
+        if obs.ammo < ammo or any(obs.gadgets.get(k, 0) < v for k, v in gad.items()):
+            last = obs.t
+        self.own_noise = (last, obs.ammo, dict(obs.gadgets))
         changed = self.mem.changes(me, obs.opened | obs.destroyed, obs.barricades, self.team == "defend")
         if changed:
-            mates = {m.room for m in obs.teammates if m.alive}
-            mine_keys = set(self.tried_open) | set(self.bar_tried)
+            mates = {r for m in obs.teammates if m.alive for r in (m.room, *self.L.neighbors(m.room))}
+            mine_keys = set(self.tried_open)
             mine_keys |= {l.key for x, y in zip(self.path, self.path[1:]) for l in self.L.adj[x]
                           if self.L.other(l, x) == y}
+            own = obs.t - last < 1.5
             for key in changed:
                 rooms = [key[1]] if key[0] == "floor" else [r for r in key[:2] if r in self.L.rooms]
-                if key in mine_keys or any(r in mates for r in rooms):
-                    continue        # das war man selbst oder ein Mitspieler steht dran
+                if key in mine_keys or any(r in mates for r in rooms) or (own and me in rooms):
+                    continue        # das war man selbst oder ein Mitspieler in der Nähe
                 for r in rooms:
                     if r != me or len(rooms) == 1:
                         self.mem.mark(r, obs.t)
@@ -1678,6 +1697,7 @@ class Brain:
         sieht man es dann auf der Drohne). Sonst schließt das Team aus den gesehenen Verteidigern."""
         for e in intel:
             self.known[e.id] = e
+            self.mem.note(e)
         scores = []
         for site in self.L.sites:
             s = 0.0

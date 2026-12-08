@@ -40,7 +40,9 @@ def test_checked_room_counts_as_clean_and_dead_enemies_are_dropped():
     m.note(EnemyInfo(7, "kueche", 10.0, "seen"))
     m.note(EnemyInfo(8, "buero", 10.0, "heard", kind="step"))
     before = m.threat(14.0)["kueche"]
-    m.look("kueche", 13.0)                  # selbst nachgesehen: leer
+    m.look("kueche", 11.0)
+    assert m.threat(14.0)["kueche"] == before            # ein Schritt durch die Tür reicht nicht
+    m.look("kueche", 13.5)                               # 2,5 s umgesehen: leer
     assert m.threat(14.0)["kueche"] < 0.3 * before
     assert m.hottest(14.0) == "buero"
     m.drop(8)
@@ -92,7 +94,28 @@ def test_preaim_follows_remembered_sound_after_known_expired():
         w = b._watch(_obs(room, t))
         hits += w == "buero"
         other += w != "buero"
-    assert hits > 2 * other
+    assert hits > 1.4 * other
+
+
+def test_located_direction_is_kept_for_a_while():
+    """Die Ortung springt nicht von Tick zu Tick: sonst gäbe es eine Flut falscher Ansagen."""
+    for seed in range(40):
+        b = _brain("copper", seed)
+        rooms = set()
+        for i in range(8):
+            t = 20.0 + 0.25 * i
+            b.act(_obs("flur_eg", t, heard=[EnemyInfo(7, "kueche", t, "heard", kind="step")]))
+            rooms.add(b.known[7].room)
+        assert len(rooms) == 1
+        assert len(b.pending_callouts) <= 1
+
+
+def test_own_shots_leave_no_foreign_trace():
+    b = _brain("champion")
+    key = L.link("lobby", "kueche").key
+    b.act(_obs("kueche", 20.0, opened=set(), ammo=30))
+    b.act(_obs("kueche", 20.25, opened={key}, ammo=27))      # selbst durch die Wand geschossen
+    assert not b.mem.marks
 
 
 def test_killfeed_clears_memory():

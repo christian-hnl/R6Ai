@@ -66,6 +66,7 @@ class Memory:
         self._opened: set | None = None
         self._bars: set = set()
         self._me: str | None = None
+        self._in: tuple = (None, 0.0)          # (Raum, seit wann man sich dort umsieht)
         self._cache: tuple = (None, {})
 
     # ------------------------------------------------------------ Eingang
@@ -88,9 +89,17 @@ class Memory:
         self.sounds = [s for s in self.sounds if s.id != eid]
 
     def look(self, room: str, now: float):
-        """Diesen Raum hat man gerade selbst leer gesehen."""
-        self.checked[room] = now
-        self._cache = (None, {})
+        """Man steht in diesem Raum und sieht dort niemanden. Als geprüft gilt er erst, wenn man sich
+        LOOK_S lang umgesehen hat (ein Schritt durch die Tür reicht nicht)."""
+        if self._in[0] != room:
+            self._in = (room, now)
+        if now - self._in[1] >= LOOK_S:
+            self.checked[room] = now
+            self._cache = (None, {})
+
+    def unsure(self):
+        """Gegner im eigenen Raum gesehen oder geblendet: das Umsehen beginnt von vorn."""
+        self._in = (None, 0.0)
 
     def changes(self, me: str, opened: set, barricades: set, full: bool) -> list:
         """Was hat sich seit dem letzten Blick verändert? Neue Löcher und fehlende Barrikaden am eigenen
@@ -134,13 +143,13 @@ class Memory:
             if w < 0.02 or tr.room not in self.L.rooms:
                 continue
             stay = math.exp(-age / MOVE_S)
-            here = stay * CHECKED if self.checked.get(tr.room, -1e9) > tr.t + LOOK_S else stay
+            here = stay * CHECKED if self.checked.get(tr.room, -1e9) > tr.t else stay
             out[tr.room] = out.get(tr.room, 0.0) + w * here
-            nb = [n for n in self._walk(tr.room) if self.checked.get(n, -1e9) <= tr.t + LOOK_S]
+            nb = [n for n in self._walk(tr.room) if self.checked.get(n, -1e9) <= tr.t]
             for n in nb:
                 out[n] = out.get(n, 0.0) + w * (1.0 - stay) / max(2, len(nb))
         for r, t in self.marks.items():
-            if self.checked.get(r, -1e9) <= t + LOOK_S:
+            if self.checked.get(r, -1e9) <= t:
                 out[r] = out.get(r, 0.0) + MARK * math.exp(-(now - t) / self.tau)
         self._cache = (now, out)
         return out
@@ -153,21 +162,3 @@ class Memory:
         th = self.threat(now)
         cands = [(v, r) for r, v in th.items() if v >= floor and (rooms is None or r in rooms)]
         return max(cands)[1] if cands else None
-
-    def last_sound(self, now: float, rooms, max_age: float, kinds=None) -> Trace | None:
-        """Das jüngste Geräusch aus diesen Räumen."""
-        for s in reversed(self.sounds):
-            if now - s.t > max_age:
-                break
-            if s.room in rooms and (kinds is None or s.kind in kinds):
-                return s
-        return None
-
-    def checked_ago(self, room: str, now: float) -> float | None:
-        t = self.checked.get(room)
-        return None if t is None else now - t
-
-    def summary(self, now: float, top: int = 3) -> list:
-        """Für Replay und Fehlersuche: die Räume mit der größten vermuteten Gefahr."""
-        th = sorted(((round(v, 2), r) for r, v in self.threat(now).items() if v >= 0.1), reverse=True)
-        return [[r, v] for v, r in th[:top]]

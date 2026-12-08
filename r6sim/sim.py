@@ -731,7 +731,12 @@ class Round:
 
     def _listening(self, e: Agent) -> float:
         """Wie gut e gerade hört: der eigene Lärm (Schritte, Schüsse) überdeckt leise Geräusche."""
-        f = LISTEN.get(getattr(e, "_speed", "walk"), 1.0) if e.moving else LISTEN_STILL
+        if not e.moving:
+            f = LISTEN_STILL
+        elif e.holding:
+            f = LISTEN["careful"]       # kleine Korrekturschritte beim Halten, kein Lauftempo
+        else:
+            f = LISTEN.get(getattr(e, "_speed", "walk"), 1.0)
         return f * LISTEN_FIGHT if e.contacts else f
 
     def _opened(self) -> set:
