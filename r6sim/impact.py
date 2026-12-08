@@ -40,6 +40,7 @@ DECISIONS = {
     "emp": ("attack", ["throw", "keep"]),
     "c4": ("defend", ["throw", "keep"]),
     "claymore": ("attack", ["place", "keep"]),
+    "listen": ("both", ["hold", "creep", "keep"]),
 }
 
 

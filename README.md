@@ -46,7 +46,11 @@ die eine Engine mit echtem Zielen als Vorgabe für ihren Aim-Controller nehmen k
   Treffer- und Headshot-Chance, Malus beim Schießen im Laufen, Rückstoß bei langen Salven,
   Vorteil beim Halten erwarteter Winkel.
 - **Wahrnehmung:** Gegner werden nicht sofort bemerkt; Schritte hört man durch Wände und Böden.
-- **Gedächtnis & Team:** Infos werden vergessen, Callouts kommen verzögert und nicht immer.
+- **Gedächtnis & Team:** Jeder Bot führt eine Gefahrenkarte (`r6brain/memory.py`): wo er wen zuletzt gesehen
+  oder gehört hat, welche Räume er selbst geprüft hat, wo ein neues Loch ist. Alles verblasst je nach Rang.
+  Callouts kommen verzögert und nicht immer.
+- **Hören:** Geräusche haben eine Art (Schritte, Schüsse, Sprengung, Barrikade ...). Gute Spieler orten sie
+  genauer, bleiben stehen und lauschen, zielen auf den Durchgang vor oder schleichen weiter.
 - **Entscheidungen:** Rauschen statt perfekter Wahl, Rotationen mit Verzögerung, Roamer kehren
   je nach Rang früh oder zu spät zurück, schwache Spieler chasen und überpeeken, starke halten
   Trade-Abstand, clearen Räume und spielen Post-Plant mit Sichtlinie auf den Defuser.

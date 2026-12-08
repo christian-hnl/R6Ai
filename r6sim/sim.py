@@ -48,6 +48,12 @@ FUSE_TIME = 45.0
 SPEED = {"sprint": 4.6, "run": 3.9, "walk": 2.8, "careful": 1.7, "sneak": 1.1}
 LOUD = {"sprint": 3.2, "run": 2.2, "walk": 0.7, "careful": 0.12, "sneak": 0.05}
 PRONE_LOUD = 0.06          # Kriechen im Liegen: leise, aber nicht lautlos
+STEP_FAR = {"sprint": 2.0, "run": 1.6}    # Schallweg (in Räumen), über den Rennen noch zu hören ist [S]
+STEP_FAR_LOUD = 0.3        # so viel leiser kommen Schritte von dort an [S]
+# Lauschen: Faktor auf die Chance, Schritte zu hören, je nach eigenem Tempo (eigener Lärm überdeckt) [S]
+LISTEN = {"sprint": 0.5, "run": 0.7, "walk": 1.0, "careful": 1.1, "sneak": 1.15}
+LISTEN_STILL = 1.3         # wer steht, hört am meisten
+LISTEN_FIGHT = 0.5         # im Feuergefecht geht vieles unter
 HOLD_LOUD = 0.12           # kleine Korrekturen beim Halten (langsam, wie careful)
 PRONE_SPEED = 0.7
 WALLBANG_RANGE = 16.0      # weiter schießt niemand blind durch Wände [S]
@@ -713,12 +719,25 @@ class Round:
         cache[key] = dist
         return dist
 
-    def _noise(self, a: Agent, src: str, rng: float, chance: float = 1.0, skip_contacts: bool = False):
-        """Lautes Ereignis von a im Raum src: jeder Gegner in Hörweite bekommt die Richtung (den Raum)."""
+    def _noise(self, a: Agent, src: str, rng: float, chance: float = 1.0, skip_contacts: bool = False,
+               kind: str = "noise"):
+        """Lautes Ereignis von a im Raum src: jeder Gegner in Hörweite bekommt die Richtung (den Raum)
+        und die Art des Geräuschs (kind, siehe r6brain/memory.py)."""
         near = self._hear(src, rng)
         for e in self.enemies(a):
-            if e.room in near and (not skip_contacts or a.id not in e.contacts)                     and (chance >= 1.0 or self.rng.random() < chance):
-                e.heard.append(EnemyInfo(a.id, src, self.t, "heard"))
+            if e.room in near and (not skip_contacts or a.id not in e.contacts) \
+                    and (chance >= 1.0 or self.rng.random() < chance):
+                e.heard.append(EnemyInfo(a.id, src, self.t, "heard", kind=kind))
+
+    def _listening(self, e: Agent) -> float:
+        """Wie gut e gerade hört: der eigene Lärm (Schritte, Schüsse) überdeckt leise Geräusche."""
+        if not e.moving:
+            f = LISTEN_STILL
+        elif e.holding:
+            f = LISTEN["careful"]       # kleine Korrekturschritte beim Halten, kein Lauftempo
+        else:
+            f = LISTEN.get(getattr(e, "_speed", "walk"), 1.0)
+        return f * LISTEN_FIGHT if e.contacts else f
 
     def _opened(self) -> set:
         cache = getattr(self, "_opened_cache", None)
@@ -918,7 +937,7 @@ class Round:
         self.bar_open.discard(key)
         a.busy_until = self.t + BARRICADE_TIME
         self.events.append({"t": self.t, "type": "barricade_up", "by": a.id, "target": list(key)})
-        self._noise(a, a.room, 1)
+        self._noise(a, a.room, 1, kind="build")
         return True
 
     def _open_wall(self, a: Agent, spec: dict) -> bool:
@@ -938,7 +957,7 @@ class Round:
             a.busy_until = self.t + 1.5
             self.events.append({"t": self.t, "type": "open_wall", "by": a.id, "room": a.room, "below": below,
                                 "how": how})
-            self._noise(a, a.room, 1)
+            self._noise(a, a.room, 1, kind="hole")
             return True
         key = tuple(spec.get("link") or ())
         link = self.L.links.get(key)
@@ -986,7 +1005,7 @@ class Round:
             a.ammo[a.hand] -= n
             a.shots_total += n
         self.events.append({"t": self.t, "type": "open_wall", "by": a.id, "link": list(key), "how": how})
-        self._noise(a, a.room, 2)
+        self._noise(a, a.room, 2, kind="hole")
         return True
 
     def _redrive(self, a: Agent, room: str):
@@ -1116,7 +1135,7 @@ class Round:
                                         "drone": d.id, "owner": d.owner.id, "room": d.room})
                     for o in self.enemies(g):
                         if o.room in self.L.hops(g.room, 1):
-                            o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard"))
+                            o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard", kind="shot"))
                     break
 
     # ---------------------------------------------------------------- Geräte
@@ -1146,7 +1165,7 @@ class Round:
         for cam in self.cams:
             if cam["alive"] and room in (cam["room"], cam.get("at")):
                 cam["off_until"] = self.t + EMP_TIME      # auch Kameras sind Elektronik
-        self._noise(a, room, 1)
+        self._noise(a, room, 1, kind="gadget")
 
     def _devices_step(self):
         """Angreifer, die im Raum eines Geräts stehen und es bemerken, schießen es ab (hörbar)."""
@@ -1163,7 +1182,7 @@ class Round:
                 if self.rng.random() < p:
                     g.ammo[g.hand] -= 1
                     self._device_kill(dev, g, "shot")
-                    self._noise(g, g.room, 2)
+                    self._noise(g, g.room, 2, kind="shot")
                     break
 
     def _trap(self, a: Agent, link) -> bool:
@@ -1179,14 +1198,14 @@ class Round:
         if self.rng.random() < notice:
             self._device_kill(dev, a, "shot")
             a.busy_until = self.t + 0.6
-            self._noise(a, a.room, 2)
+            self._noise(a, a.room, 2, kind="shot")
             return True
         dev["alive"] = False
         self.events.append({"t": round(self.t, 2), "type": "trap", "id": dev["id"], "kind": dev["type"],
                             "victim": a.id, "room": a.room, "by": owner.id})
-        self._noise(a, a.room, 3)
+        self._noise(a, a.room, 3, kind="trap")
         if owner.alive:
-            owner.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))    # der Besitzer merkt, dass sie ausgelöst hat
+            owner.heard.append(EnemyInfo(a.id, a.room, self.t, "heard", kind="trap"))    # der Besitzer merkt, dass sie ausgelöst hat
         if dev["type"] == "trap":
             a.hp -= TRAP_DMG
             a.damaged_by = owner.id
@@ -1214,7 +1233,7 @@ class Round:
         if self.rng.random() < notice:
             self._device_kill(dev, a, "shot")
             a.busy_until = self.t + 0.6
-            self._noise(a, a.room, 2)
+            self._noise(a, a.room, 2, kind="shot")
             return True
         self.dev_known.add(dev["id"])           # jetzt hört ihn auch der Angreifer
         if self.t >= dev.get("quiet_until", -1e9):
@@ -1224,7 +1243,7 @@ class Round:
             near = self._hear(dev["room"], ALARM_RANGE)
             for d in self.enemies(a):
                 if d.room in near and not d.down:
-                    d.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
+                    d.heard.append(EnemyInfo(a.id, nxt, self.t, "heard", kind="alarm"))
         return False
 
     def _mine(self, a: Agent, g: dict) -> bool:
@@ -1258,16 +1277,16 @@ class Round:
         if getattr(a, "_speed", "walk") in ("sprint", "run"):
             notice *= 0.6
         if owner.alive and not owner.down:
-            owner.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+            owner.heard.append(EnemyInfo(a.id, a.room, self.t, "heard", kind="trap"))
         if self.rng.random() < notice:
             self._device_kill(dev, a, "shot")
             a.busy_until = self.t + 0.6
-            self._noise(a, a.room, 2)
+            self._noise(a, a.room, 2, kind="shot")
             return True
         dev["alive"] = False
         self.events.append({"t": round(self.t, 2), "type": "trap", "id": dev["id"], "kind": "claymore",
                             "victim": a.id, "room": a.room, "by": owner.id})
-        self._noise(a, a.room, 3)
+        self._noise(a, a.room, 3, kind="trap")
         a.hp -= int(self.rng.uniform(*MINE_DMG) * (0.7 if a.stance == "prone" else 1.0))
         a.damaged_by = owner.id
         if a.hp <= 0:
@@ -1321,7 +1340,7 @@ class Round:
                                         "cam": c["id"], "room": c["room"]})
                     for o in self.enemies(g):
                         if o.room in self.L.hops(g.room, 1):
-                            o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard"))
+                            o.heard.append(EnemyInfo(g.id, g.room, self.t, "heard", kind="shot"))
                     break
 
     def _off_axis(self, a: Agent, x: float, y: float) -> float:
@@ -1595,6 +1614,7 @@ class Round:
         tl = ROUND_TIME - self.t if not self.planted else FUSE_TIME - (self.t - self.plant_t)
         bar_all = set(self.barricades)
         denied = self._denied()
+        dead = {t: {o.id for o in self.agents if o.team != t and not o.alive} for t in ("attack", "defend")}
         for a in alive:
             obs = Observation(
                 t=self.t, time_left=tl, team=a.team, slot=a.slot, me=self.view(a),
@@ -1620,9 +1640,13 @@ class Round:
                 opened=self._opened(),
                 barricades=bar_all if a.team == "defend" else {k for k in bar_all if a.room in k[:2]},
                 my_drones=[d.room for d in self.drones if d.alive and d.owner is a],
-                denied=denied if a.team == "attack" else set())
+                denied=denied if a.team == "attack" else set(),
+                dead_enemies=dead[a.team])
             if self.record and (a.contacts or a.heard):
                 perc[a.id] = {"seen": list(a.contacts), "heard": sorted({i.id for i in a.heard})}
+                kinds = sorted({i.kind for i in a.heard if i.kind})
+                if kinds:
+                    perc[a.id]["snd"] = kinds
             a.heard, a.inbox, a.damaged_by = [], [], None
             act = a.brain.act(obs)
             actions[a.id] = act
@@ -1651,15 +1675,28 @@ class Round:
                 self.plant_possible = True
         # 4) Kampf (gleichzeitig: Trades sind möglich)
         self._combat(alive, actions)
-        # 5) Geräusche
+        # 5) Geräusche: Schritte. Wer selbst rennt, hört weniger; wer still steht, hört am meisten. Rennen und
+        # Sprinten trägt einen Raum weiter als Gehen (dort leiser und nur mit Schallweg, nicht durch harte Wände).
         for a in alive:
             if a.alive and a.moving:
+                kind = "crawl" if a.stance == "prone" else "step"
+                speed = getattr(a, "_speed", "walk")
+                base = (PRONE_LOUD if a.stance == "prone" else (HOLD_LOUD if a.holding and HOLD_LOUD is not None
+                        else LOUD.get(speed, 0.7))) * BUILDS[a.build].loud
+                near = self._near_rooms(a.room)
+                far = self._hear(a.room, STEP_FAR[speed]) if speed in STEP_FAR and not a.holding \
+                    and a.stance != "prone" else {}
                 for e in self.enemies(a):
-                    if e.room in self._near_rooms(a.room) and e.id not in [c for c in e.contacts]:
-                        loud = self._muffle(a.room, e.room) * (PRONE_LOUD if a.stance == "prone" else (HOLD_LOUD if a.holding and HOLD_LOUD is not None
-                                else LOUD.get(getattr(a, "_speed", "walk"), 0.7)) * BUILDS[a.build].loud)
-                        if self.rng.random() < e.brain.human.hear_chance(DT, loud):
-                            e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard"))
+                    if a.id in e.contacts or e.down:
+                        continue
+                    if e.room in near:
+                        loud = base * self._muffle(a.room, e.room)
+                    elif e.room in far:
+                        loud = base * STEP_FAR_LOUD
+                    else:
+                        continue
+                    if self.rng.random() < e.brain.human.hear_chance(DT, loud * self._listening(e)):
+                        e.heard.append(EnemyInfo(a.id, a.room, self.t, "heard", kind=kind))
         for a in alive:
             if a.alive:
                 a.vel = math.hypot(a.x - pos0[a.id][0], a.y - pos0[a.id][1]) / DT
@@ -1885,7 +1922,7 @@ class Round:
                     at = (p["x"], p["y"]) if p and "x" in p else None
                 if a.breach_how in ("charge", "hard"):
                     self._breach_blast(a, key, at)
-                self._noise(a, a.room, 2)
+                self._noise(a, a.room, 2, kind="breach")
                 a.breaching = None
             return
         if self.t < a.busy_until:
@@ -2012,7 +2049,7 @@ class Round:
                 # Barrikade einschlagen: dauert und ist laut
                 self._bar_break(link.key, a.id, "melee")
                 a.busy_until = self.t + 1.2
-                self._noise(a, a.room, 2)
+                self._noise(a, a.room, 2, kind="barricade")
                 return
             if self._trap(a, link) or self._alarm(a, link, nxt) or self._mine_trip(a, link):
                 return
@@ -2024,7 +2061,10 @@ class Round:
                 into = ladder[1]    # auf der Leiter bis zum anderen Ende, nicht zur nächsten Zelle
             gap = math.hypot(into[0] - a.x, into[1] - a.y)
             cross = CROSS_COST.get(link.kind, 0.3) * 0.6
-            if a.wp_switch == 2 and (gap > 0.8 or nf != a.floor):
+            # mit vollem Sprintschritt plus Einstieg wäre man in einem Tick weiter als ein Mensch laufen kann:
+            # dann zählt auch der kurze Einstieg als Hinübersteigen (kein Sprung im Replay)
+            room_left = SPEED["sprint"] * 1.15 * DT + 0.1 - math.hypot(a.x - x0, a.y - y0)
+            if a.wp_switch == 2 and (gap > min(0.8, max(0.05, room_left)) or nf != a.floor):
                 # der Einstieg liegt nicht direkt hier (Leiter, Abseilen, Geländestufe): hinübersteigen.
                 # Bis man drüben ankommt, ist man noch im alten Raum (am Seil hängt man draußen).
                 dur = cross
@@ -2033,7 +2073,7 @@ class Round:
                     dur += 3.5
                     for e in self.enemies(a):
                         if e.room in self.L.hops(nxt, 1):
-                            e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
+                            e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard", kind="rappel"))
                 dur = max(dur, gap / TRANSIT_SPEED + abs(nf - a.floor) * TRANSIT_FLOOR)
                 if link.kind == "ladder" and (a.down or any(self.agents[c].alive for c in a.contacts)):
                     # niemand steigt auf die Leiter, während er einen Gegner vor sich hat (wehrlos) oder am Boden liegt
@@ -2044,7 +2084,7 @@ class Round:
                     up = nf > a.floor
                     dz = abs(nf - a.floor) * FLOOR_H
                     dur = max(dur, 2 * CLIMB_ON + dz / (CLIMB_UP if up else CLIMB_DOWN))
-                    self._noise(a, a.room, 1)
+                    self._noise(a, a.room, 1, kind="climb")
                     self.events.append({"t": round(self.t, 2), "type": "climb", "by": a.id, "dir": "up" if up else "down",
                                         "link": [link.a, link.b], "t1": round(self.t + dur, 2)})
                 a.busy_until = self.t + dur
@@ -2081,7 +2121,7 @@ class Round:
         if a.team == "attack" and link.key in self.wires:
             # Stacheldraht: bremst und macht Lärm
             a.busy_until += 1.5
-            self._noise(a, nxt, 2, 0.7)
+            self._noise(a, nxt, 2, 0.7, kind="wire")
         if a.team == "attack" and self.defuser_room == nxt and not a.down:
             a.has_defuser, self.defuser_room = True, None
 
@@ -2303,7 +2343,7 @@ class Round:
                 a.gadgets["breach"] -= 1
                 a.gadget_hand = "breach"
                 a.busy_until = self.t + 1.5
-                self._noise(a, a.room, 1)      # Ansetzen und Piepen hört man nebenan
+                self._noise(a, a.room, 1, kind="breach")      # Ansetzen und Piepen hört man nebenan
                 self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": "breach",
                                     "room": nxt, "target": list(link.key)})
             else:
@@ -2315,7 +2355,7 @@ class Round:
             self.dev_known.add(dev["id"])
             a.gadget_hand = "hard_breach"
             a.busy_until = self.t + 2.0
-            self._noise(a, a.room, 1)
+            self._noise(a, a.room, 1, kind="breach")
             if dev["type"] == "shock":
                 a.gadgets["hard_breach"] -= 1
                 a.hp = max(1, a.hp - SHOCK_DMG)
@@ -2327,7 +2367,7 @@ class Round:
             a.breaching = link.key
             a.breach_how = "hard"
             a.busy_until = self.t + 3.5
-            self._noise(a, a.room, 2)          # das Durchbrennen ist laut, lange bevor die Wand offen ist
+            self._noise(a, a.room, 2, kind="breach")          # das Durchbrennen ist laut, lange bevor die Wand offen ist
             self.events.append({"t": self.t, "type": "gadget", "by": a.id, "gadget": "hard_breach",
                                 "room": nxt, "target": list(link.key)})
 
@@ -2583,7 +2623,7 @@ class Round:
                     gone[e.id] = ts
                     e.damaged_by = a.id
                     self._kill(a, e, False, weapon="melee")      # ein Schlag genügt [P]
-                    self._noise(a, a.room, 1)
+                    self._noise(a, a.room, 1, kind="melee")
                 continue
             c, gun, act = it[5], it[6], it[7]
             a.ammo[a.hand] -= 1
@@ -2624,7 +2664,7 @@ class Round:
             self._hit(a, e, "hs" if zone == "head" else "hit", gun, dist, 1.0, zone == "legs", ts, gone)
         for a in fired.values():
             # Schüsse sind laut
-            self._noise(a, a.room, self._shot_loud(a), skip_contacts=True)
+            self._noise(a, a.room, self._shot_loud(a), skip_contacts=True, kind="shot")
 
     @staticmethod
     def _shot_loud(a: Agent) -> int:
@@ -2723,7 +2763,7 @@ class Round:
                     if math.hypot(bx - e.x, by - e.y) < body:
                         hs = self.rng.random() < WB_HEAD and e.stance != "prone"
                         dmg.append((a, e, "hs" if hs else "body", gun, dist, factor))
-            self._noise(a, a.room, self._shot_loud(a))
+            self._noise(a, a.room, self._shot_loud(a), kind="shot")
 
     def _kill(self, killer: Agent, victim: Agent, hs: bool, weapon: str = "gun"):
         if not victim.alive:

@@ -53,12 +53,13 @@ class RankProfile:
     wallbang: float = 0.2             # schießt mit frischer Info durch weiche Wände
     gadget_use: float = 0.55          # wie konsequent Gadgets eingesetzt werden
     plant_focus: float = 0.4          # denkt als Defuser-Träger ans Planten, statt weiter Gefechte zu suchen
+    sound: float = 0.55               # wie gut man Geräusche nutzt: hören, orten, darauf reagieren (0..1) [S]
 
 
 # Endpunkte (Copper, Champion); dazwischen wird interpoliert.
 _LOW = dict(first_fight_s=20, drone_before_enter=0.1, plant_with_cover=0.1, defuse_deny=0.2,
             roamer_returns=0.3, rotate_on_commit=0.2, no_swing_end=0.2, duel_lean_crouch=0.05,
-            wallbang=0.05, gadget_use=0.35, plant_focus=0.12,
+            wallbang=0.05, gadget_use=0.35, plant_focus=0.12, sound=0.2,
             reaction_ms=360, reaction_spread=0.32, accuracy=0.22, headshot=0.032,
             move_penalty=0.40, crosshair=0.15, spot=0.45, temperature=1.2,
             callout_rate=0.20, callout_delay_s=3.0, memory_s=6, teamplay=0.10,
@@ -66,7 +67,7 @@ _LOW = dict(first_fight_s=20, drone_before_enter=0.1, plant_with_cover=0.1, defu
             wander=0.35, roam_return_s=15)
 _HIGH = dict(first_fight_s=90, drone_before_enter=0.8, plant_with_cover=0.9, defuse_deny=0.95,
              roamer_returns=0.9, rotate_on_commit=0.9, no_swing_end=0.9, duel_lean_crouch=0.5,
-             wallbang=0.6, gadget_use=0.75, plant_focus=0.95,
+             wallbang=0.6, gadget_use=0.75, plant_focus=0.95, sound=0.9,
              reaction_ms=230, reaction_spread=0.18, accuracy=0.36, headshot=0.099,
              move_penalty=0.75, crosshair=0.50, spot=0.75, temperature=0.25,
              callout_rate=0.92, callout_delay_s=0.7, memory_s=25, teamplay=0.85,
@@ -93,12 +94,17 @@ def individual_profile(base: RankProfile, rng: random.Random, spread: float = 0.
         if f.name == "rank":
             continue
         v = getattr(base, f.name)
-        factor = math.exp(rng.gauss(0, spread))
+        if f.name == "sound":
+            # später dazugekommen: eigener Zufall, damit alle älteren Werte (und Seeds) gleich bleiben
+            factor = math.exp(random.Random(rng.getstate()[1][1] ^ 0x50D4).gauss(0, spread))
+        else:
+            factor = math.exp(rng.gauss(0, spread))
         nv = v * factor
         if f.name in ("accuracy", "headshot", "move_penalty", "crosshair", "spot",
                       "callout_rate", "teamplay", "intel", "overpeek", "hesitation", "wander",
                       "drone_before_enter", "plant_with_cover", "defuse_deny", "roamer_returns",
-                      "rotate_on_commit", "no_swing_end", "duel_lean_crouch", "wallbang", "gadget_use", "plant_focus"):
+                      "rotate_on_commit", "no_swing_end", "duel_lean_crouch", "wallbang", "gadget_use", "plant_focus",
+                      "sound"):
             nv = min(max(nv, 0.0), 0.98)
         changes[f.name] = nv
     return replace(base, **changes)
