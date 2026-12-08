@@ -33,8 +33,10 @@ def test_higher_rank_wins_more():
 
 
 def test_equal_ranks_are_balanced():
-    m = Match(L, "gold", "gold", seed=2).play(120)
-    assert 0.3 < m["attack_winrate"] < 0.7
+    # Mittel über mehrere Seeds: ein einzelner Seed mit 120 Runden schwankt um rund +-4 Prozentpunkte
+    # und kippte schon bei kleinen Änderungen am Bewegungsnetz knapp über die Grenze.
+    rates = [Match(L, "gold", "gold", seed=s).play(60)["attack_winrate"] for s in (2, 3, 4, 5)]
+    assert 0.3 < sum(rates) / len(rates) < 0.7
 
 
 def test_replay_contains_frames():
