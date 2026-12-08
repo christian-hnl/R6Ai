@@ -13,7 +13,105 @@ const hash = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul
 const KIND_COL = {
   wall: 0x46505f, floor: 0x262d38, soft_wall: 0x8a4b45, hatch: 0x7a5a3a, stairs: 0x5d6878,
   railing: 0x9aa4b2, path: 0x313a2f, outside: 0x1c241c, prop_low: 0x6b5c45, prop_high: 0x7d6a4c,
+  step: 0x6e5236, handrail: 0x3b2c1e, ladder: 0x8a8f96, roof: 0x3a3330, terrain: 0x55524c,
 };
+
+// ------------------------------------------------------------------ Materialien (alle Texturen hier im Code
+// erzeugt, keine fremden Bilddateien): Putz innen, Holzbohlen außen, Dielen, Beton, Schnee, Fels, Holz, Schindeln.
+// UVs in Weltmaßen (texelgleich über alle Kästen), damit nichts gestreckt wird und Wandstücke nahtlos aneinanderpassen.
+const TEX = {};
+function rnd(seed) { let x = seed >>> 0 || 1; return () => ((x = Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9 >>> 0) / 4294967296); }
+function canvasTex(name, size, draw) {
+  if (TEX[name]) return TEX[name];
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d'); draw(g, size, rnd(hash(name) * 4294967296));
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return (TEX[name] = t);
+}
+function speckle(g, n, r, col, a, R) {
+  for (let i = 0; i < n; i++) { g.globalAlpha = a * R(); g.fillStyle = col; const w = 1 + R() * r; g.fillRect(R() * 256, R() * 256, w, w); }
+  g.globalAlpha = 1;
+}
+const TEXDEF = {
+  // Putz: fast eben, leichte Wolken
+  plaster: [2.5, (g, n, R) => { g.fillStyle = '#d8d3c8'; g.fillRect(0, 0, n, n); speckle(g, 1400, 3, '#b9b2a5', 0.25, R); speckle(g, 600, 2, '#f1ede4', 0.3, R); }],
+  // weiche Wand: Putz mit warmem Ton (im Überblick erkennbar)
+  plaster_soft: [2.5, (g, n, R) => { g.fillStyle = '#d9b8a6'; g.fillRect(0, 0, n, n); speckle(g, 1400, 3, '#b48f7c', 0.28, R); speckle(g, 500, 2, '#f0d7c8', 0.3, R); }],
+  // Außen: liegende Holzbohlen (Blockhaus-Optik), 4 Bohlen pro Meter
+  logs: [1.0, (g, n, R) => { const h = n / 4;
+    for (let i = 0; i < 4; i++) { const v = 0.85 + R() * 0.2; g.fillStyle = `rgb(${120 * v | 0},${78 * v | 0},${46 * v | 0})`; g.fillRect(0, i * h, n, h);
+      for (let k = 0; k < 18; k++) { g.globalAlpha = 0.25; g.fillStyle = R() < 0.5 ? '#5a3a20' : '#9a6a40'; g.fillRect(0, i * h + R() * h, n, 1 + R() * 2); }
+      g.globalAlpha = 0.7; g.fillStyle = '#2b1b10'; g.fillRect(0, i * h + h - 4, n, 4); g.globalAlpha = 0.35; g.fillStyle = '#c99a6a'; g.fillRect(0, i * h + 1, n, 2); g.globalAlpha = 1; } }],
+  // Dielen: 5 Bretter pro Meter, versetzte Stöße
+  planks: [1.2, (g, n, R) => { const w = n / 6;
+    for (let i = 0; i < 6; i++) { const v = 0.8 + R() * 0.3; g.fillStyle = `rgb(${142 * v | 0},${102 * v | 0},${64 * v | 0})`; g.fillRect(i * w, 0, w, n);
+      for (let k = 0; k < 14; k++) { g.globalAlpha = 0.2; g.fillStyle = '#5b3d22'; g.fillRect(i * w + R() * w, 0, 1, n); }
+      g.globalAlpha = 0.8; g.fillStyle = '#3a2615'; g.fillRect(i * w, 0, 2, n); const cut = R() * n; g.fillRect(i * w, cut, w, 2); g.globalAlpha = 1; } }],
+  concrete: [3, (g, n, R) => { g.fillStyle = '#8d8f8f'; g.fillRect(0, 0, n, n); speckle(g, 3000, 2, '#6b6d6e', 0.35, R); speckle(g, 1500, 2, '#adb0b0', 0.3, R);
+    g.globalAlpha = 0.25; g.strokeStyle = '#555'; g.strokeRect(0.5, 0.5, n - 1, n - 1); g.globalAlpha = 1; }],
+  snow: [4, (g, n, R) => { g.fillStyle = '#d4dbe4'; g.fillRect(0, 0, n, n); speckle(g, 2500, 3, '#c9d3df', 0.35, R); speckle(g, 800, 2, '#ffffff', 0.6, R); }],
+  rock: [3, (g, n, R) => { g.fillStyle = '#6c665e'; g.fillRect(0, 0, n, n); speckle(g, 1600, 6, '#4f4a44', 0.4, R); speckle(g, 900, 4, '#8b847a', 0.35, R); }],
+  gravel: [2, (g, n, R) => { g.fillStyle = '#7d776d'; g.fillRect(0, 0, n, n); speckle(g, 2600, 4, '#5e5850', 0.5, R); speckle(g, 1200, 3, '#a39c90', 0.45, R); }],
+  wood: [1, (g, n, R) => { g.fillStyle = '#7b5634'; g.fillRect(0, 0, n, n); for (let k = 0; k < 60; k++) { g.globalAlpha = 0.25; g.fillStyle = R() < 0.5 ? '#4e331b' : '#9b7046'; g.fillRect(0, R() * n, n, 1 + R() * 2); } g.globalAlpha = 1; }],
+  shingles: [1.5, (g, n, R) => { const h = n / 6, w = n / 5; for (let r = 0; r < 6; r++) for (let c = -1; c < 6; c++) {
+      const v = 0.7 + R() * 0.4; g.fillStyle = `rgb(${70 * v | 0},${58 * v | 0},${52 * v | 0})`; g.fillRect(c * w + (r % 2) * w / 2, r * h, w - 2, h - 2); } }],
+};
+function tex(name) { const d = TEXDEF[name]; return { map: canvasTex(name, 256, d[1]), tile: d[0] }; }
+// Planare Welt-UVs je Fläche: Wände laufen mit der Höhe (z), Böden mit dem Grundriss.
+// Kachelgröße je Fläche aus ihrem eigenen Material (Außenholz 1 m, Putz 2,5 m ...)
+function worldUV(geo, mesh, mat) {
+  const pos = geo.attributes.position, nor = geo.attributes.normal, uv = geo.attributes.uv;
+  mesh.updateMatrixWorld(true);
+  const tiles = new Float32Array(pos.count).fill(Array.isArray(mat) ? 1 : (mat.userData.tile || 1));
+  if (Array.isArray(mat) && geo.index) for (const gr of geo.groups) {
+    const t = mat[gr.materialIndex]?.userData.tile || 1;
+    for (let k = gr.start; k < gr.start + gr.count; k++) tiles[geo.index.getX(k)] = t;
+  }
+  const v = new THREE.Vector3(), nn = new THREE.Vector3(), nm = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+  for (let i = 0; i < pos.count; i++) {
+    const tile = tiles[i];
+    v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    nn.fromBufferAttribute(nor, i).applyMatrix3(nm).normalize();
+    const ax = Math.abs(nn.x), ay = Math.abs(nn.y), az = Math.abs(nn.z);
+    let u, w;
+    if (az >= ax && az >= ay) { u = v.x; w = v.y; } else if (ax >= ay) { u = v.y; w = v.z; } else { u = v.x; w = v.z; }
+    uv.setXY(i, u / tile, w / tile);
+  }
+  uv.needsUpdate = true;
+}
+const MATS = {};
+function surf(name, opt = {}) {
+  const key = name + JSON.stringify(opt);
+  if (MATS[key]) return MATS[key];
+  const t = tex(name);
+  const m = new THREE.MeshStandardMaterial({ map: t.map, roughness: opt.rough ?? 0.88, metalness: opt.metal ?? 0.0, color: opt.color ?? 0xffffff });
+  m.userData.tile = t.tile;
+  return (MATS[key] = m);
+}
+// Material je Kasten: Einzelmaterial oder [+x, -x, +y, -y, +z, -z] (three.js-Achsen, y gespiegelt)
+function surfaceFor(b, kind, floor) {
+  const pr = b.props || {};
+  if (kind === 'wall' || kind === 'soft_wall') {
+    const inner = surf(kind === 'soft_wall' ? 'plaster_soft' : floor < 0 ? 'concrete' : 'plaster');
+    if (!pr.exterior || !pr.out) return inner;
+    const out = floor < 0 && kind !== 'soft_wall' ? surf('concrete', { color: 0xc8c4bc }) : surf('logs');
+    // innen Putz, alle anderen Seiten (außen, Stirnseiten an Ecken und Öffnungen, oben) Außenverkleidung
+    const face = { '+x': 1, '-x': 0, '+y': 2, '-y': 3 }[pr.out];   // Innenseite; Grundriss +y zeigt in three.js nach -y
+    const arr = [out, out, out, out, out, out]; arr[face] = inner;
+    if (floor < 0) arr[4] = surf('snow', { color: 0xb8c0ca });   // Kellerwand endet bündig im Gelände
+    return arr;
+  }
+  if (kind === 'floor') return surf(floor < 0 ? 'concrete' : 'planks');
+  if (kind === 'roof') return floor <= 0 ? surf('snow', { color: 0xb8c0ca }) : [surf('wood'), surf('wood'), surf('wood'), surf('wood'), surf('snow', { color: 0xc4ccd6 }), surf('wood')];
+  if (kind === 'outside' || kind === 'terrain') { const r = surf('rock'); return [r, r, r, r, surf('snow', { color: 0xb8c0ca }), r]; }
+  if (kind === 'path') return b.props && b.props.rope ? null : surf('gravel');
+  if (kind === 'step' || kind === 'stairs' || kind === 'handrail') return surf('wood', kind === 'handrail' ? { color: 0x7a5a40 } : {});
+  if (kind === 'hatch') return surf('planks', { color: 0xc89a70 });
+  if (kind === 'ladder') return surf('concrete', { color: 0xb8c0c8, metal: 0.6, rough: 0.4 });
+  if (kind.startsWith('prop')) return surf('wood', { color: kind === 'prop_high' ? 0xb0a090 : 0xd0c0a8 });
+  return null;
+}
 
 export function createArena(host, hooks = {}) {
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -53,14 +151,16 @@ let F = null, mode = 'overview', players = {}, lastPos = {}, lastSel = null;
 const ray = new THREE.Raycaster();
 
 // ------------------------------------------------------------------ Map
-function floorOf(b) { return Math.floor((b.loc[2] - b.size[2] / 2 + 0.35) / FLOOR_H); }
+function floorOf(b) { const f = b.props && b.props.floor; return f != null ? f : Math.floor((b.loc[2] - b.size[2] / 2 + 0.35) / FLOOR_H); }
 
 // Index: zerstörbare Wände, Luken, Wandstücke pro Raumpaar, Öffnungs-Marker
-let idx = { soft: {}, hatch: {}, segs: {}, open: {} };
+let idx = { soft: {}, hatch: {}, segs: {}, open: {}, ladder: {} };
+const holeMats = new Map();
+function holeMat(m) { if (!holeMats.has(m)) holeMats.set(m, holeCut(m.clone())); return holeMats.get(m); }
 function buildMap(data) {
   world.clear();
   boxes = [];
-  idx = { soft: {}, hatch: {}, segs: {}, open: {} };
+  idx = { soft: {}, hatch: {}, segs: {}, open: {}, ladder: {} };
   const mats = {};
   const bb = new THREE.Box3();
   for (const b of data.boxes) {
@@ -74,18 +174,23 @@ function buildMap(data) {
       mats[kind] = new THREE.MeshStandardMaterial({ color: KIND_COL[kind] ?? 0x555555, roughness: 0.85, metalness: 0.05,
         transparent: kind === 'railing', opacity: kind === 'railing' ? 0.6 : 1 });
     }
-    if (kind === 'soft_wall' || kind === 'floor' || kind === 'hatch') holeCut(mats[kind]);
+    let mat = textured ? surfaceFor(b, kind, floorOf(b)) : null;
+    if (!mat) mat = mats[kind];
+    // Loch-Shader nur auf eigenen Kopien dieser Arena (nicht auf geteilten Materialien wie dem Außenholz)
+    if (kind === 'soft_wall' || kind === 'floor' || kind === 'hatch') mat = Array.isArray(mat) ? mat.map(holeMat) : holeMat(mat);
     const g = new THREE.BoxGeometry(Math.max(b.size[0], 0.02), Math.max(b.size[1], 0.02), Math.max(b.size[2], 0.02));
-    const m = new THREE.Mesh(g, mats[kind]);
+    const m = new THREE.Mesh(g, mat);
     m.position.set(b.loc[0], -b.loc[1], b.loc[2]);
     m.rotation.set(0, b.tilt || 0, -(b.rot || 0), 'ZYX');
-    m.castShadow = kind !== 'floor' && kind !== 'outside' && kind !== 'path';
+    if (mat !== mats[kind] && !(mats[kind] && holeMats.get(mats[kind]) === mat)) worldUV(g, m, mat);
+    if (kind === 'ladder' && pr.link && !(pairKey(...pr.link.split('|')) in idx.ladder)) idx.ladder[pairKey(...pr.link.split('|'))] = b.rot || 0;
+    m.castShadow = kind !== 'floor' && kind !== 'outside' && kind !== 'path' && kind !== 'terrain' && kind !== 'roof';
     m.receiveShadow = true;
     m.userData.floor = floorOf(b);
     m.userData.kind = kind;
     world.add(m);
     boxes.push(m);
-    if (kind !== 'outside' && kind !== 'path') bb.expandByObject(m);
+    if (kind !== 'outside' && kind !== 'path' && kind !== 'terrain') bb.expandByObject(m);
     m.userData.box = b;
     if (pr.rooms) {
       const key = pairKey(...pr.rooms.split('|'));
@@ -94,25 +199,26 @@ function buildMap(data) {
     }
     if (kind === 'hatch' && pr.link) idx.hatch[pairKey(...pr.link.split('|'))] = m;
     // Kanten für den Blockout-Look
-    if (kind === 'wall' || kind === 'soft_wall' || kind.startsWith('prop')) {
+    if ((kind === 'wall' && !textured) || kind === 'soft_wall' || kind.startsWith('prop')) {
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(g),
-        new THREE.LineBasicMaterial({ color: kind === 'soft_wall' ? 0xff8f7a : 0x8b9bb0, transparent: true, opacity: 0.22 }));
+        new THREE.LineBasicMaterial({ color: kind === 'soft_wall' ? 0xff8f7a : 0x8b9bb0, transparent: true, opacity: textured ? 0.12 : 0.22 }));
       m.add(e);
     }
   }
   bb.getCenter(center);
   radius = Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y) / 2 + 6;
-  // Boden mit Raster rund um das Gebäude
+  // Boden mit Raster rund um das Gebäude (unter dem Gelände, falls die Map eins hat)
+  const terrainLow = data.boxes.filter(b => b.kind === 'terrain' || b.kind === 'outside').reduce((z, b) => Math.min(z, b.loc[2] - b.size[2] / 2), 0);
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(radius * 6, radius * 6),
     new THREE.MeshStandardMaterial({ color: 0x10151c, roughness: 1 }));
-  ground.position.set(center.x, center.y, -0.32);
+  ground.position.set(center.x, center.y, Math.min(-0.32, terrainLow - 0.02));
   ground.receiveShadow = true;
   ground.userData.floor = 0;
   ground.userData.kind = 'ground';
   world.add(ground); boxes.push(ground);
   const grid = new THREE.GridHelper(radius * 6, Math.round(radius * 6 / 4), 0x2a3442, 0x161d27);
   grid.rotation.x = Math.PI / 2;
-  grid.position.set(center.x, center.y, -0.3);
+  grid.position.set(center.x, center.y, Math.min(-0.3, terrainLow));
   grid.userData.floor = 0;
   world.add(grid); boxes.push(grid);
   floors = [...new Set(data.boxes.map(floorOf))].filter(f => f >= -1 && f <= 2).sort((a, b) => a - b);
@@ -127,6 +233,7 @@ function buildMap(data) {
   if (F) buildState();
 }
 let geomReady = false;
+let textured = true;   // Texturen an (false: grauer Blockout wie früher)
 
 // ------------------------------------------------------------------ Zerstörung, Gadgets, Drohnen
 const stateG = new THREE.Group(); scene.add(stateG);
@@ -400,6 +507,22 @@ function buildState() {
       add(rim, e.t, e.t + 2.5, 'rim');
       const edge = panel({ ...o, w: o.w + 0.12 }, 0.33, MAT.holeEdge, o.h + 0.12, o.z - 0.06); edge.renderOrder = -2;
       add(edge, e.t, Infinity, 'hole');
+      // aufgesplitterte Kante: Latten und Gipsbrocken ragen schräg in das Loch (wie bei weichen Wänden im Vorbild)
+      if (o.w >= 0.3 && o.h >= 0.3) {
+        const n = Math.min(14, 4 + Math.round((o.w + o.h) * 3));
+        for (let i = 0; i < n; i++) {
+          const r = hash((e.hid ?? e.t) + 's' + i), r2 = hash(i + 'p' + (e.hid ?? e.t)), side = i % 4;
+          const len = 0.12 + r * 0.25;
+          const sh = new THREE.Mesh(new THREE.BoxGeometry(0.04 + r2 * 0.05, 0.03, len), r < 0.45 ? MAT.plank : MAT.holeEdge);
+          let u = (r2 - 0.5) * o.w, v = r * o.h;                          // Lage am Rand: unten/oben/links/rechts
+          if (side === 0) v = 0.02; else if (side === 1) v = o.h - 0.02; else u = (side === 2 ? -1 : 1) * o.w / 2;
+          const px = o.x + (o.along === 'x' ? u : (r - 0.5) * 0.18), py = o.y + (o.along === 'y' ? u : (r - 0.5) * 0.18);
+          sh.position.set(px, -py, o.z + v);
+          sh.rotation.set((r - 0.5) * 1.6, (r2 - 0.5) * 1.6, o.along === 'x' ? 0 : Math.PI / 2);
+          sh.castShadow = true;
+          add(sh, e.t, Infinity, 'splinter');
+        }
+      }
       if (e.x != null && (e.kind === 'full' || e.kind === 'blast' || e.kind === 'melee') && e.t > 0) {   // Trümmer am Fuß der Wand
         const n = e.kind === 'full' ? 6 : 3;
         for (let i = 0; i < n; i++) {
@@ -659,7 +782,7 @@ function makePlayer(id, teamIdx, name) {
   cone.position.z = 0.05; cone.renderOrder = 3; cone.visible = false;
   g.add(pose, ring, defu, label, cone);
   for (const m of [body, head]) m.userData.pid = id;
-  g.userData = { id, teamIdx, name, col: '#' + col.toString(16).padStart(6, '0'), pose, ghost, ring, defu, label, mat, cone,
+  g.userData = { id, teamIdx, name, col: '#' + col.toString(16).padStart(6, '0'), pose, ghost, ring, defu, label, mat, cone, gun,
                  yaw: 0, key: '', z: 0, hitMeshes: [body, head], lean: 0, init: true, pitch: 0 };
   return g;
 }
@@ -807,7 +930,12 @@ function render(st) {
       else if (Math.hypot(dx, dy) > 0.15) want = Math.atan2(-dy, dx);
       ud.yaw = angLerp(ud.yaw, want, Math.min(1, dt * 8));
     }
-    p.position.set(x, -y, z);
+    // an der Leiter: Gesicht zur Leiter, Waffe weg, Körper wippt mit jedem Griff
+    const cl = (b.climb && b.climb[ag[0]]) || (a.climb && a.climb[ag[0]]);
+    const ladRot = cl ? idx.ladder[pairKey(cl[0], cl[1])] : undefined;
+    if (ladRot != null && alive) ud.yaw = -ladRot;
+    ud.gun.visible = !(cl && alive);
+    p.position.set(x, -y, z + (cl && alive ? Math.abs(Math.sin(now / 160)) * 0.06 : 0));
     p.rotation.z = ud.yaw;
     // Blickhöhe aus dem Simulator (Kopfhöhe, Treppen, Luken), falls das Replay sie hat
     const pa = a.pitch ? a.pitch[ag[0]] : undefined, pb = b.pitch ? b.pitch[ag[0]] : undefined;
@@ -1000,5 +1128,9 @@ function audio() {
   return { listener: { pos: [L.x, L.y, L.z], fwd: [fwd.x, fwd.y, fwd.z], up: [up.x, up.y, up.z] }, pos: lastPos, occlusion: occ, drones };
 }
 
-return { setReplay, render, setMode, audio };
+// loadMap: Geometrie direkt setzen (ohne Replay, z. B. zum Ansehen der Map); view: Kamera setzen
+function loadMap(data, name = 'map') { mapName = name; buildMap(data); }
+function view(p, t) { camera.position.set(...p); controls.target.set(...t); controls.update(); }
+function setTextured(v) { textured = !!v; }
+return { setReplay, render, setMode, audio, loadMap, view, setTextured };
 }

@@ -183,11 +183,21 @@ class MapGeometry:
             # ohne gebauten Durchgang (Leiter, offener Übergang): die Stelle, an der sich die beiden
             # Räume am nächsten kommen, nicht die Richtung zur Raummitte (das ließ Bots meterweit springen)
             return [self.closest(a, b)[0]]
+        if p.get("ladder"):
+            # Leiter: nur bis zum eigenen Ende, das Klettern selbst ist ein Übergang (r6sim/sim.py)
+            return [p["low"]] if p["low_room"] == a else [p["high"]]
         if p["kind"] == "stairs":
             if p["low_room"] == a:
                 return [p["low"], p["high"]]
             return [p["high"], p["low"]]
         return [(p["x"], p["y"])]
+
+    def ladder_end(self, a: str, b: str):
+        """Leiter zwischen a und b: (Fußpunkt in a, Ende in b), sonst None."""
+        p = self.portals.get(tuple(sorted((a, b))))
+        if not p or not p.get("ladder"):
+            return None
+        return (p["low"], p["high"]) if p["low_room"] == a else (p["high"], p["low"])
 
     def closest(self, a: str, b: str) -> tuple:
         """Begehbares Punktepaar (in a, in b) mit dem kleinsten Abstand im Grundriss."""

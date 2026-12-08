@@ -13,7 +13,7 @@ import random
 from dataclasses import dataclass, field
 
 # Zeitkosten (Sekunden) zusätzlich zur Laufstrecke
-CROSS_COST = {"door": 0.3, "window": 1.5, "stairs": 1.5, "ladder": 3.0, "hatch": 2.5,
+CROSS_COST = {"door": 0.3, "window": 1.5, "stairs": 1.5, "ladder": 4.5, "hatch": 2.5,
               "overlook": 1.0, "soft_wall": 3.0, "hard_wall": 0.0, "open": 0.0}
 RAPPEL_COST = 5.0   # Abseilen hoch zum Fenster, Fenster einschlagen, reinschwingen
 # Durch welche Verbindungen man sehen kann (soft_wall erst nach Zerstörung)

@@ -7,10 +7,10 @@
    "id": "front_yard",
    "name": "Front Yard",
    "floor": 0,
-   "x": -1.5,
-   "y": 11.38,
-   "w": 21.0,
-   "d": 19.75,
+   "x": -21.5,
+   "y": 2.38,
+   "w": 61.0,
+   "d": 37.75,
    "outside": true,
    "spawn": "attack",
    "guess": true
@@ -19,10 +19,10 @@
    "id": "cliffside",
    "name": "Cliffside",
    "floor": 0,
-   "x": -7.25,
-   "y": 32.0,
-   "w": 14.5,
-   "d": 20.0,
+   "x": -26.0,
+   "y": 37.75,
+   "w": 52.0,
+   "d": 31.5,
    "outside": true,
    "spawn": "attack",
    "guess": true
@@ -32,9 +32,9 @@
    "name": "Lakeside",
    "floor": -1,
    "x": 15.0,
-   "y": 44.25,
+   "y": 62.75,
    "w": 29.0,
-   "d": 4.5,
+   "d": 41.5,
    "outside": true,
    "spawn": "attack",
    "guess": true
@@ -43,10 +43,10 @@
    "id": "campfire",
    "name": "Campfire",
    "floor": 0,
-   "x": 40.5,
-   "y": 22.5,
-   "w": 15.0,
-   "d": 38.0,
+   "x": 58.0,
+   "y": 12.5,
+   "w": 50.0,
+   "d": 58.0,
    "outside": true,
    "spawn": "attack",
    "guess": true
@@ -1635,7 +1635,7 @@
    "line": [
     [
      25.0,
-     31.5
+     30.2
     ],
     [
      25.0,
