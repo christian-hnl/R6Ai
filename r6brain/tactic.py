@@ -33,11 +33,14 @@ from .policy import N_FEATS
 
 MAX_SHIFT = 2.0
 N_OPT_FEATS = 3
+# Neue Entscheidungen und Optionen immer HINTEN anhängen: Ältere Gewichtsdateien lassen sich dann ohne
+# Verlust übernehmen (siehe _widen), das Netz spielt bei den neuen Entscheidungen zunächst nach dem Prior.
 DECISIONS = ("atk_plan", "def_plan", "atk_go", "atk_execute", "plant", "plant_contact", "fight", "def_rotate",
-             "roam_return", "def_swing", "retake", "defuse", "route")
+             "roam_return", "def_swing", "retake", "defuse", "route", "face_sound", "emp", "aim", "c4", "claymore")
 OPTIONS = ("rush", "default", "split", "vertical", "fake", "stack", "roam_heavy", "retake", "normal", "frueh",
            "spaet", "hunt", "plant", "wait", "keep", "fight", "duel", "back", "chase", "stay", "rotate", "return",
-           "hold", "swing", "go", "clear", "defuse", "r0", "r1", "r2")
+           "hold", "swing", "go", "clear", "defuse", "r0", "r1", "r2", "turn", "ignore", "throw", "head", "body",
+           "place")
 D_IDX = {d: i for i, d in enumerate(DECISIONS)}
 O_IDX = {o: i for i, o in enumerate(OPTIONS)}
 N_POL_IN = N_FEATS + len(DECISIONS) + len(OPTIONS) + N_OPT_FEATS
@@ -66,6 +69,27 @@ def value_row(name: str, x: list[float]) -> np.ndarray:
     if name in D_IDX:
         v[N_FEATS + D_IDX[name]] = 1.0
     return v
+
+
+def _widen(mlp: MLP, old: list[str], new: list[str]) -> MLP | None:
+    """Eingangsschicht auf ein größeres Vokabular umsetzen: bekannte Spalten wandern an ihren neuen Platz,
+    neue Spalten starten mit Gewicht 0 (ändern die Ausgabe also nicht). None, wenn etwas Altes fehlt."""
+    pos = {c: i for i, c in enumerate(new)}
+    if len(old) != mlp.W[0].shape[0] or any(c not in pos for c in old):
+        return None
+    w = np.zeros((len(new), mlp.W[0].shape[1]))
+    w[[pos[c] for c in old]] = mlp.W[0]
+    out = mlp.copy()
+    out.W[0] = w
+    out.sizes = [len(new)] + list(mlp.sizes[1:])
+    return out
+
+
+def _columns(decisions, options, with_options: bool = True) -> list[str]:
+    cols = [f"x{i}" for i in range(N_FEATS)] + [f"d:{d}" for d in decisions]
+    if with_options:
+        cols += [f"o:{o}" for o in options] + [f"f{i}" for i in range(N_OPT_FEATS)]
+    return cols
 
 
 class TacticNet:
@@ -118,10 +142,17 @@ class TacticNet:
 
     @classmethod
     def from_dict(cls, d: dict) -> "TacticNet | None":
-        if d.get("kind") != "tactic_net" or d.get("n_feats") != N_FEATS or tuple(d.get("options", ())) != OPTIONS \
-                or tuple(d.get("decisions", ())) != DECISIONS:
+        if d.get("kind") != "tactic_net" or d.get("n_feats") != N_FEATS:
             return None
-        return cls(MLP.from_dict(d["pol"]), MLP.from_dict(d["val"]), d.get("meta", {}))
+        dec, opt = tuple(d.get("decisions", ())), tuple(d.get("options", ()))
+        pol, val = MLP.from_dict(d["pol"]), MLP.from_dict(d["val"])
+        if dec != DECISIONS or opt != OPTIONS:
+            # Datei mit kleinerem (älterem) Vokabular: übernehmen, Neues startet beim Prior
+            pol = _widen(pol, _columns(dec, opt), _columns(DECISIONS, OPTIONS))
+            val = _widen(val, _columns(dec, opt, False), _columns(DECISIONS, OPTIONS, False))
+            if pol is None or val is None:
+                return None
+        return cls(pol, val, d.get("meta", {}))
 
     def copy(self) -> "TacticNet":
         return TacticNet(self.pol.copy(), self.val.copy(), dict(self.meta))

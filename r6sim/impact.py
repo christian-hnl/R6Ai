@@ -35,6 +35,11 @@ DECISIONS = {
     "def_swing": ("defend", ["hold", "swing"]),
     "retake": ("defend", ["go", "wait"]),
     "defuse": ("defend", ["defuse", "clear"]),
+    "aim": ("both", ["head", "body"]),
+    "face_sound": ("both", ["turn", "ignore"]),
+    "emp": ("attack", ["throw", "keep"]),
+    "c4": ("defend", ["throw", "keep"]),
+    "claymore": ("attack", ["place", "keep"]),
 }
 
 

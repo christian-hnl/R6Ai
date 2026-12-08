@@ -308,6 +308,90 @@ ohne die neuen Mechaniken (Zerstörung, Waffenmodell) und sind dort noch nicht n
 4. **Taktik dort lernen, wo Signal ist** (Duelle, Halten, Setup) mit feineren Merkmalen statt weiterer
    Entscheidungen ohne Einfluss; längeres Training über Nacht.
 
+## Neu (8. Dezember 2026): Training auf dem neuen Simulator
+
+Seit dem letzten Training kamen Sichtfeld, gespielte Vorbereitungsphase, Gadgets (Störsender, Strom, EMP, Fallen,
+Wurfladung, Richtmine, Annäherungsmelder, Panzerkamera), das feine Kampfmodell und der Nahkampf dazu (PR 25 bis
+30). Die alten Gewichte passten nicht mehr zum Simulator, und fünf neue Entscheidungen konnte das Taktik-Netz gar
+nicht lernen, weil sein Vokabular sie nicht kannte.
+
+### Was sich am Lernen geändert hat
+
+- **Vokabular erweitert** (`r6brain/tactic.py`): neue Entscheidungen `face_sound` (auf ein Geräusch drehen),
+  `aim` (Kopf oder Körper), `emp`, `c4` (Wurfladung werfen), `claymore` (Richtmine legen). Neue Einträge hängen
+  hinten an; eine ältere Gewichtsdatei wird beim Laden verlustfrei übernommen (`_widen`: bekannte Spalten wandern
+  an ihren Platz, neue starten bei 0). Bisher fiel das Netz bei jeder Vokabular-Änderung stillschweigend auf das
+  lineare Modell zurück. Ein Test prüft jetzt, dass jede Entscheidung einer echten Runde im Vokabular steht.
+- **Wie oft welche Entscheidung fällt** (je Runde, Gold und Champion): Geräusch 87, Swing 61, Zielpunkt 18,
+  Duell 18, Rotieren 17, Route 14, Wurfladung 5, alles andere 5 oder seltener. Die beiden häufigsten stellen also
+  rund zwei Drittel aller Lernbeispiele.
+
+### Ergebnis
+
+Lineares Modell: neu von null, 3.840 Runden (12 Minuten). Taktik-Netz: auf den alten Gewichten weitertrainiert,
+18.700 neue Runden (55 Minuten, 4 Kerne, rund 5 Runden pro Sekunde; insgesamt 47.500). Die Cloud-Umgebung
+startete nach 43 Minuten neu; der gespeicherte Stand wurde fortgesetzt, die Liga begann dabei ohne ältere
+Schnappschüsse. Messung: gleicher Rang, gleiche Seeds, je Rang 160 Runden, Gewinn in Prozentpunkten Siegquote
+gegen die reinen Regeln (Mittel aus Angriff und Verteidigung).
+
+| Rang | Taktik-Netz | lineares Modell | Netz gegen lineares Modell |
+|---|---|---|---|
+| Copper | +0,9 | +2,2 | 51,2 % |
+| Silver | +4,4 | +1,6 | 50,9 % |
+| Gold | −2,2 | +1,9 | 54,7 % |
+| Diamond | +1,9 | +1,6 | 50,0 % |
+| Champion | +1,2 | −2,5 | 46,3 % |
+| Mittel | **+1,2** | +1,0 | 50,6 % |
+
+Ehrlich: **Das ist kein messbarer Gewinn.** Der Messfehler liegt im Mittel bei rund ±2 Punkten, je Rang bei rund
+±4. Die neuen Gewichte passen zum Simulator und kennen alle Entscheidungen, aber die Bots spielen damit nicht
+nachweisbar besser als mit den Rang-Regeln allein. Das deckt sich mit den früheren Läufen (+0,2 und +2,2) und mit
+der Einfluss-Messung oben: Viel Signal steckt nur in wenigen Entscheidungen, und der Deckel (höchstens 2 Logits,
+mal Rationalität des Rangs) hält die Bots absichtlich nahe an menschlichen Gewohnheiten. Der Abstand zu den
+Gewohnheiten (KL) stieg im Training von 0,016 auf 0,039; das Netz verschiebt also etwas, nur zahlt es sich nicht
+messbar aus.
+
+### Scorecard und Entscheidung: das neue Netz wird nicht übernommen
+
+`python -m r6sim.bench --per-map` auf demselben Simulator (main nach PR 30):
+
+| | Lagerhaus | Chalet | Summe |
+|---|---|---|---|
+| bisheriges Taktik-Netz (28.800 Runden, vor den neuen Mechaniken trainiert) | 36 von 47 | 38 von 47 | **74 von 94** |
+| neu trainiertes Taktik-Netz (47.500 Runden) | 37 von 47 | 33 von 47 | 70 von 94 |
+
+Das neue Netz gewinnt nicht messbar öfter, entfernt die Bots aber von den Zielwerten echter Spieler. Was es
+gelernt hat (mittlere Wahl bei voller Rationalität, Gold und Diamond, in Klammern die Gewohnheit aus den Regeln):
+Angreifer rushen in 47 % der Runden (23 %), Verteidiger stacken in 54 % (18 %), gezielt wird in 31 % der
+Duelle auf den Kopf (41 %), die Wurfladung fliegt doppelt so oft. Folgen in der Scorecard: Das erste Gefecht
+kommt früher (Gold Lagerhaus nach 37 s statt 51 s), Runden sind in fünf Rang/Map-Kombinationen der mittleren
+Ränge zu kurz (vorher in einer), der Headshot-Anteil liegt von Platin bis Champion in sechs von acht
+Kombinationen unter dem Band (vorher in zwei), und auf Chalet gewinnt der Angriff von Gold bis Diamond nur noch
+34 bis 39 % (vorher 39 bis 48 %; Rush läuft in den Stack). Besser wurde nur die Angriffs-Siegquote im Lagerhaus
+(7 statt 3 von 8 im Band). Vier Punkte Unterschied in der Summe liegen für sich genommen im Rauschen der
+Scorecard; die Verschiebungen bei Headshots, Rundenlänge und erstem Gefecht sind aber systematisch und gehen in
+die falsche Richtung.
+
+Deshalb bleibt **das bisherige Netz aktiv**. Es wird beim Laden auf das neue Vokabular umgesetzt und spielt die
+fünf neuen Entscheidungen nach der Gewohnheit des Rangs. Geprüft: Mit dem neuen Code und dem bisherigen Netz
+verlaufen Runden Ereignis für Ereignis identisch zu main, die 74 von 94 gelten also weiter. Übernommen wird nur
+das neue lineare Modell (`policy_weights.json`); es ist Ersatz, falls keine Netz-Datei da ist, und Gegner in der
+Liga, im normalen Spiel also nicht aktiv. Das nicht übernommene Netz liegt zum Nachsehen in den Projektdateien
+(`r6ai-training-2026-12-08/`), nicht im Repository.
+
+### Was daraus folgt
+
+1. **Mehr Training derselben Art bringt voraussichtlich nichts.** Drei Läufe mit 28.800, 38.000 und 47.500
+   Runden landen alle im Messfehler.
+2. **Nur auf Sieg zu lernen zieht die Bots von menschlichem Verhalten weg.** Self-Play findet Moden (Rush gegen
+   Stack), die sich gegenseitig jagen, statt besser zu werden. Wer weiter per Self-Play lernen will, braucht
+   eine stärkere Bindung an die Gewohnheit (höheres `l2_shift` oder kleinerer Deckel) und sollte Entscheidungen,
+   an denen eine geeichte Statistik hängt (Zielpunkt und Headshot-Anteil, Taktik und Rundenlänge), ganz vom
+   Lernen ausnehmen. Die Scorecard gehört dann als Abbruchkriterium ins Training, nicht erst dahinter.
+3. **Aussichtsreicher** sind Imitation aus echten Runden für Wege, Positionen und Taktikwahl, sobald mehr eigene
+   Replays da sind, und ein Lernziel, das näher am Geschehen liegt als Sieg oder Niederlage der Runde (gewonnene
+   Duelle, verhinderter Plant). Die sehr häufige Geräusch-Entscheidung sollte im Training geringer zählen.
+
 ## Messwerte (5. Dezember 2026, nach Geometrie- und Setup-Fixes)
 
 Mitgelieferte Gewichte: 8.000 Self-Play-Runden auf beiden Maps (Chalet v3 und neues Lagerhaus), neu
