@@ -7,7 +7,7 @@ from r6brain import Layout
 from r6brain.motion import N_IN, default_motion, features, speed_class
 from r6brain.nn import MLP
 from r6brain.policy import N_FEATS
-from r6brain.tactic import TacticNet, advantages, ppo_update
+from r6brain.tactic import DECISIONS, OPTIONS, TacticNet, advantages, default_tactic, ppo_update
 from r6sim.sim import Round
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -135,3 +135,49 @@ def test_round_with_net_logs_routes_and_looks():
             if name == "route":
                 assert of is not None and len(of) == len(options)
     assert res.winner in ("attack", "defend")
+
+
+def test_every_decision_of_a_round_is_in_the_vocabulary():
+    """Sonst kann das Netz die Entscheidung nicht lernen: Unbekannte Namen bekommen keine eigene Spalte."""
+    net = TacticNet(seed=1)
+    seen = {}
+    for seed in (5, 6, 7):
+        rd = Round(CHALET, "champion", "champion", seed, policies={"attack": net, "defend": net}, log=True)
+        rd.run()
+        for a in rd.agents:
+            for t in a.brain.trace:
+                seen.setdefault(t[0], set()).update(t[1])
+    assert set(seen) <= set(DECISIONS), set(seen) - set(DECISIONS)
+    assert {"aim", "face_sound"} <= set(seen)
+    for name, opts in seen.items():
+        assert opts <= set(OPTIONS), (name, opts - set(OPTIONS))
+
+
+def test_older_weight_file_with_smaller_vocabulary_is_kept():
+    """Neue Entscheidungen hängen hinten an. Ein älteres Netz behält, was es gelernt hat, und spielt
+    die neuen Entscheidungen nach dem Prior."""
+    net = TacticNet(seed=4)
+    x = list(np.random.default_rng(2).random(N_FEATS))
+    d = net.to_dict()
+    n_dec, n_opt = len(DECISIONS) - 3, len(OPTIONS) - 5
+    keep = list(range(N_FEATS + n_dec)) + [N_FEATS + len(DECISIONS) + i for i in range(n_opt)] \
+        + [N_FEATS + len(DECISIONS) + len(OPTIONS) + i for i in range(3)]
+    old = {**d, "decisions": DECISIONS[:n_dec], "options": OPTIONS[:n_opt],
+           "pol": {**d["pol"], "sizes": [len(keep)] + d["pol"]["sizes"][1:], "W": [np.asarray(d["pol"]["W"][0])[keep].tolist()] + d["pol"]["W"][1:]},
+           "val": {**d["val"], "sizes": [N_FEATS + n_dec] + d["val"]["sizes"][1:],
+                   "W": [np.asarray(d["val"]["W"][0])[:N_FEATS + n_dec].tolist()] + d["val"]["W"][1:]}}
+    back = TacticNet.from_dict(old)
+    assert back is not None and back.pol.sizes[0] == net.pol.sizes[0]
+    same = TacticNet.from_dict(d)
+    pr = [0.6, 0.3, 0.1]
+    assert np.allclose(back.probs("fight", ["duel", "back", "chase"], pr, x, 1.0),
+                       same.probs("fight", ["duel", "back", "chase"], pr, x, 1.0), atol=1e-9)
+    assert np.allclose(back.probs("aim", ["head", "body"], [0.3, 0.7], x, 1.0), [0.3, 0.7], atol=1e-9)
+    assert abs(back.value("fight", x) - same.value("fight", x)) < 1e-9
+    # fremdes Vokabular (etwas, das es nicht mehr gibt) wird nicht geraten
+    assert TacticNet.from_dict({**old, "options": ("gibtsnicht",) + tuple(old["options"][1:])}) is None
+
+
+def test_shipped_weights_match_the_vocabulary():
+    net = default_tactic()
+    assert net is not None and net.pol.sizes[0] == N_FEATS + len(DECISIONS) + len(OPTIONS) + 3
