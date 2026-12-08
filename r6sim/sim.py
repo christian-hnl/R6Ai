@@ -77,6 +77,11 @@ FOV_FULL, FOV_EDGE, FOV_RIM = 50.0, 80.0, 0.25
 FOV_KEEP = 1.0          # so lange bleibt ein Kontakt bestehen, nachdem er aus dem Bild gewandert ist [S]
 TRANSIT_SPEED = 3.0     # so schnell geht es höchstens über Leiter, Seil oder Stufe (m/s im Grundriss) [S]
 TRANSIT_FLOOR = 1.2     # und so lange dauert jede Etage Höhenunterschied mindestens (s) [S]
+# Leiter: hoch mit beiden Händen an den Sprossen (~1 m/s), runter schneller (rutschen/greifen).
+# Auf der Leiter kann man nicht schießen und ist gut zu hören. [S]
+CLIMB_UP = 1.0          # m/s senkrecht
+CLIMB_DOWN = 1.7        # m/s senkrecht
+CLIMB_ON = 0.5          # s zum Auf- bzw. Absteigen (Waffe weg, Griff, oben drübersteigen)
 TURN_FLICK = 9.0        # schnelle Drehung aufs Ziel (rad/s) [S]
 TURN_SCAN = 2.2         # ruhiges Umsehen im eigenen Raum (rad/s) [S]
 # Aus 73 echten Runden gemessen (docs/R6_VERHALTEN_RECHERCHE.md, Abschnitt 10) [B]:
@@ -1675,6 +1680,8 @@ class Round:
                            for d in self.drones],
                 "down": [g.id for g in self.agents if g.alive and g.down],
                 "observing": [g.id for g in self.agents if g.alive and g.observing],
+                "climb": {g.id: [g.transit[5].a, g.transit[5].b, "up" if g.transit[3][2] > g.transit[2][2] else "down"]
+                          for g in self.agents if g.alive and self.climbing(g)},
                 "ammo": {g.id: [g.hand, g.ammo[g.hand], int(g.reload_until is not None)]
                          for g in self.agents if g.alive},
                 "perc": perc})
@@ -1988,6 +1995,9 @@ class Round:
             nf = self.L.rooms[nxt].floor
             # einen Schritt in den neuen Raum hinein, nicht auf der Wandlinie stehen bleiben
             into = self.G.nearest_cell(nxt, (a.x, a.y)) if a.wp_switch == 2 else (a.x, a.y)
+            ladder = self.G.ladder_end(a.room, nxt) if a.wp_switch == 2 else None
+            if ladder:
+                into = ladder[1]    # auf der Leiter bis zum anderen Ende, nicht zur nächsten Zelle
             gap = math.hypot(into[0] - a.x, into[1] - a.y)
             cross = CROSS_COST.get(link.kind, 0.3) * 0.6
             if a.wp_switch == 2 and (gap > 0.8 or nf != a.floor):
@@ -2001,6 +2011,18 @@ class Round:
                         if e.room in self.L.hops(nxt, 1):
                             e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
                 dur = max(dur, gap / TRANSIT_SPEED + abs(nf - a.floor) * TRANSIT_FLOOR)
+                if link.kind == "ladder" and any(self.agents[c].alive for c in a.contacts):
+                    # niemand steigt auf die Leiter, während er einen Gegner vor sich hat (wehrlos)
+                    a.moving = False
+                    return
+                if link.kind == "ladder":
+                    # Klettern: Dauer aus der Höhe, Waffe weg, für Gegner in der Nähe zu hören
+                    up = nf > a.floor
+                    dz = abs(nf - a.floor) * FLOOR_H
+                    dur = max(dur, 2 * CLIMB_ON + dz / (CLIMB_UP if up else CLIMB_DOWN))
+                    self._noise(a, a.room, 1)
+                    self.events.append({"t": round(self.t, 2), "type": "climb", "by": a.id, "dir": "up" if up else "down",
+                                        "link": [link.a, link.b], "t1": round(self.t + dur, 2)})
                 a.busy_until = self.t + dur
                 a.transit = (self.t, a.busy_until, (a.x, a.y, a.floor), (into[0], into[1], nf), nxt, link)
                 a.moving = True
@@ -2020,6 +2042,10 @@ class Round:
             rest = speed - math.hypot(a.x - x0, a.y - y0)
             if rest > 0.05:
                 self._walk(a, a.wp[0][0], a.wp[0][1], rest, direct=a.wp_switch == 3 and len(a.wp) in (2, 3))
+
+    def climbing(self, a: Agent) -> bool:
+        """Hängt a gerade an einer Leiter?"""
+        return bool(a.transit) and a.transit[5] is not None and a.transit[5].kind == "ladder"
 
     def _enter(self, a: Agent, nxt: str, link, into, busy: float):
         """Raumwechsel: ab jetzt steht der Agent im neuen Raum."""
@@ -2485,6 +2511,7 @@ class Round:
             act = actions[a.id]
             mid = act.melee
             if mid is not None and mid in a.contacts and a.reviving is None and self.agents[mid].alive \
+                    and not self.climbing(a) \
                     and math.dist((a.x, a.y), (self.agents[mid].x, self.agents[mid].y)) <= MELEE_RANGE:
                 # Nahkampf: geht auch mit leerem Magazin oder mitten im Nachladen; wer zuschlägt, schießt nicht
                 if a.melee_at is None or a.melee_at[0] != mid:
@@ -2496,8 +2523,8 @@ class Round:
             a.melee_at = None
             tid = act.engage
             c = a.contacts.get(tid) if tid is not None else None
-            if not c or a.reload_until is not None or a.reviving is not None:
-                continue
+            if not c or a.reload_until is not None or a.reviving is not None or self.climbing(a):
+                continue        # auf der Leiter: beide Hände an den Sprossen, kein Schuss
             first = max(c["react"], a.fire_ready, self.t)
             if first >= end:
                 continue

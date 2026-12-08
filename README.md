@@ -105,6 +105,7 @@ Rundenlänge, Plant-Versuche, Headshot-Anteil, erster Kill, K/D gegen den Rang d
   (Angreifer über geparkte Drohnen). Angreifer schießen Kameras ab.
 - **Match:** `r6sim/match.py` spielt ein ganzes Match mit Seitenwechsel, Sieg bei 4 und Verlängerung.
 - Die ganze Liste, was vom Vorbild schon abgebildet ist und was noch fehlt: `docs/MECHANIKEN.md`.
+- Map-Darstellung (Ecken, Dach, Gelände, Treppen, Leitern, Texturen), Blender und Engine-Empfehlung: `docs/MAP_UND_ENGINE.md`.
 - **Abseilen:** Fenster im Obergeschoss sind von außen nur per Abseilen erreichbar (kostet Zeit, ist hörbar).
 - **Drohnen:** fahren wirklich vom Spieler Raum für Raum zum Ziel, passen unter Tür-Barrikaden und
   durch Drohnenlöcher, melden gesehene Gegner ans Team und können abgeschossen werden.

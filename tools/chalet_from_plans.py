@@ -85,10 +85,12 @@ def hatch(upper, lower, at):
 # Welche Seite welcher Spawn ist, ist geschätzt: Einfahrt mit Autos im Westen (Front Yard),
 # Feuerstellen mit Bänken im Osten (Campfire), Schneemobil-Tor im Süden (Lakeside).
 # endet vor der Garageneinfahrt: die Rampe zum Garagentor (Kellerhöhe) liegt frei, nicht unter dem Boden
-room("front_yard", "Front Yard", 0, (300, 60, 720, 455), True, "attack", guess=True)
-room("cliffside", "Cliffside", 0, (250, 470, 540, 870), True, "attack", guess=True)
-room("lakeside", "Lakeside", -1, (550, 870, 1130, 960), True, "attack", guess=True)
-room("campfire", "Campfire", 0, (1200, 100, 1500, 860), True, "attack", guess=True)
+# Spawns liegen wie im Vorbild 40-60 m vom Haus entfernt: die Außenbereiche reichen weit nach außen
+# (vorher 10-20 m, Angreifer standen fast an der Wand).
+room("front_yard", "Front Yard", 0, (-500, -300, 720, 455), True, "attack", guess=True)
+room("cliffside", "Cliffside", 0, (-500, 470, 540, 1100), True, "attack", guess=True)
+room("lakeside", "Lakeside", -1, (550, 870, 1130, 1700), True, "attack", guess=True)
+room("campfire", "Campfire", 0, (1200, -300, 2200, 860), True, "attack", guess=True)
 room("patio", "Terrasse", 0, (1000, 540, 1130, 860), True)
 room("ext_stairs", "Außentreppe zum Keller", -1, (1120, 310, 1200, 470), True)
 room("office_balcony", "Office Balcony", 1, (1000, 540, 1075, 615), True, guess=True)
@@ -244,7 +246,8 @@ link("piano", "f2_west_hall", "door", at=(876, 530), w=2.2)
 link("front_yard", "piano", "window", at=(800, 502), w=1.2)
 link("office", "office_balcony", "door", at=(1052, 530), w=1.6)
 # Aufstieg von der Terrasse auf den Balkon: so ist das OG auch zu Fuß von außen erreichbar
-link("patio", "office_balcony", "ladder", line=[pt((1040, 660)), pt((1040, 612))])
+# Leiter steht steil (gut 70 Grad): Fuß gut 1 m vor der Balkonkante, oben direkt an der Kante
+link("patio", "office_balcony", "ladder", line=[pt((1040, 634)), pt((1040, 612))])
 link("office", "f2_west_hall", "soft_wall", at=(900, 570), w=3.6)
 link("office", "mezzanine", "soft_wall", at=(948, 610), w=4.0)
 link("front_yard", "f2_west_hall", "window", at=(750, 530), w=1.2)
