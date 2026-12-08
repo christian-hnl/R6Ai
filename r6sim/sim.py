@@ -11,6 +11,7 @@ from r6brain.personality import Personality, sample_personality
 from r6brain.layout import CROSS_COST
 from r6sim.geometry import MapGeometry
 from r6sim.blockout import FLOOR_H
+from r6sim import crosshair as xh
 from r6sim.aim import BODY_AIM, SHOT_CONE, TRADE_WINDOW, Aim, aim_point, hit_zone, zones
 from r6sim.weapons import (BUILDS, LIMB_FACTOR, RESERVE_MAGS, SPRINT_OUT, SUPPRESSOR_BLIND, SUPPRESSOR_LOUD,
                            SWAP_TIME, WEAPONS, build_for, primary_for, suppressed_for)
@@ -138,6 +139,8 @@ class Agent:
     next_look: float = 0.0
     look_room: str | None = None
     yaw: float = 0.0            # Blickrichtung (Radiant, atan2(dy, dx) im Grundriss)
+    pitch: float = 0.0          # Blickhöhe (Radiant, + nach oben): Kopfhöhe, Treppen, Luken
+    xh: object = None           # Crosshair-Placement-Zustand (r6sim/crosshair.Placement)
     # Waffen: Hauptwaffe und Pistole, je eigenes Magazin (r6sim/weapons.py)
     weapon: str = "assault_rifle"
     build: str = "medium"
@@ -206,6 +209,7 @@ class RoundResult:
     plant_possible: bool = False   # Defuser-Träger stand ohne Gegner im Blick in der Site
     plant_tried: bool = False      # und hat zum Planten angesetzt
     first_contact: float | None = None   # erstes entschiedenes Gefecht: erster Spieler am Boden oder tot
+    look_stats: dict | None = None       # je Team [Ticks ohne Gegner, davon Blick in eine Wand, Summe Höhenfehler]
 
 
 class Round:
@@ -218,6 +222,7 @@ class Round:
         self.rng = random.Random(seed)
         self.t = 0.0
         self.destroyed: set = set()
+        self.look_stats = {"attack": [0, 0, 0.0], "defend": [0, 0, 0.0]}   # Blicke ohne Gegner: n, in die Wand, Höhenfehler
         self.reinforced: set = set()
         self.barricades: dict = {}      # Link-Key -> Segment (Holzbarrikade an Tür/Fenster)
         self.peek: set = set()          # Wände mit Löchern, durch die man nur sieht (kein Durchgang)
@@ -1316,38 +1321,123 @@ class Round:
             return 0.0
         return 1.0 - (1.0 - FOV_RIM) * (off - FOV_FULL) / (FOV_EDGE - FOV_FULL)
 
+    def _openings(self, room: str) -> list:
+        """Nachbarräume, aus denen ein Gegner in diesen Raum kommen bzw. gesehen werden kann."""
+        cache = self.__dict__.setdefault("_open_cache", {})
+        if room not in cache:
+            out = []
+            for n in self.L.neighbors(room):
+                link = self.L.link(room, n)
+                if link and link.kind in ("door", "window", "stairs", "open", "overlook", "hatch"):
+                    out.append(n)
+            cache[room] = out
+        return cache[room]
+
+    def _eye_z(self, a: Agent) -> float:
+        return self._floor_z(a) * FLOOR_H + EYE.get(a.stance, 1.6)
+
+    def _place_opening(self, a: Agent, pl, heading: float | None, eye) -> tuple | None:
+        """Bester Durchgang zum Vorzielen: nahe der Blick-/Laufrichtung, nicht direkt neben einem."""
+        best, score = None, -1e9
+        for n in self._openings(a.room):
+            x, y, z = xh.portal_point(self.G, a.room, n, eye, pl.edge, pl.side)
+            d = math.hypot(x - a.x, y - a.y)
+            if d < 0.8 or d > 25.0:
+                continue
+            off = 0.0 if heading is None else abs(
+                (math.atan2(y - a.y, x - a.x) - heading + math.pi) % (2 * math.pi) - math.pi)
+            if off > 1.9:
+                continue        # hinter einem: dafür dreht sich keiner um
+            sc = -off - 0.02 * d
+            if sc > score:
+                best, score = (x, y, z), sc
+        return best
+
     def _aim_yaw(self, a: Agent, act: Action, px: float, py: float):
-        tx = ty = None
+        """Blick (yaw) und Zielhöhe (pitch). Ohne Gegner im Bild: Crosshair-Placement nach Rang
+        (r6sim/crosshair.py): auf Kopfhöhe an Durchgänge und Kanten vorzielen statt in Wände."""
+        tx = ty = tz = None
         scan = False
+        engaged = False
+        pl = a.xh
+        if pl is None:
+            pl = a.xh = xh.Placement()
+        q = xh.quality(a.brain.p.crosshair)
+        pl.update(self.rng, self.t, q)
+        eye = (a.x, a.y)
+        ez = self._eye_z(a)
+        heading = a.yaw
         # wer gerade zu seinem Platz läuft, schaut dabei, wohin er läuft (nicht schon auf den Haltewinkel)
         face = act.face if act.face is not None else (a.watch if a.holding and not a.relocating else None)
+        moving = a.moving and math.hypot(a.x - px, a.y - py) > 0.15
         if act.engage is not None and act.engage in a.contacts:
             e = self.agents[act.engage]
             tx, ty = e.x, e.y
+            # auf den Gegner: Kopf bzw. Brust je nach Haltung, mit der Höhe seines Bodens
+            tz = self._floor_z(e) * FLOOR_H + EYE.get(e.stance, 1.6) - 0.2
+            engaged = True
         elif face is not None and face == a.room:
-            scan = True         # Geräusch im eigenen Raum, Richtung unklar: umsehen
+            # Geräusch im eigenen Raum, Richtung unklar: schwache Spieler drehen sich im Kreis,
+            # gute checken der Reihe nach die Durchgänge des Raums
+            outs = self._openings(a.room)
+            if pl.fix_wall and outs:
+                n = outs[int(self.t / 1.5 + a.id) % len(outs)]
+                tx, ty, tz = xh.portal_point(self.G, a.room, n, eye, pl.edge, pl.side)
+            else:
+                scan = True
         elif face is not None and face in self.L.rooms:
-            tx, ty = self.G.waypoints(a.room, face)[0]
-        elif a.moving and math.hypot(a.x - px, a.y - py) > 0.15:
+            tx, ty, tz = xh.portal_point(self.G, a.room, face, eye, pl.edge, pl.side)
+        elif moving:
             # Blick in Laufrichtung, aber nur bei echtem Laufen: das Zappeln beim Stehen (_jitter)
             # ließ den Blick sonst ständig in zufällige Richtungen drehen
             tx, ty = a.x + (a.x - px), a.y + (a.y - py)
             heading = math.atan2(a.y - py, a.x - px)
+            look = None
             if act.look is not None:
                 # gelernter Blick (aus echten Runden): so weit neben der Laufrichtung; liegt ein Durchgang
                 # in der Nähe dieses Winkels, wird genau der gecheckt
-                tx, ty = self._look_dir(a, heading + math.radians(act.look))
+                look = self._look_dir(a, heading + math.radians(act.look))
             else:
                 look = self._look_around(a, heading)
-                if look:
-                    tx, ty = look
+            if look:
+                tx, ty = look
+            elif a.wp_room and a.wp_room != a.room and pl.fix_wall:
+                # auf dem Weg in den nächsten Raum: dessen Eingang auf Kopfhöhe vorzielen (Treppe hoch: nach oben)
+                p = self.G.portals.get(tuple(sorted((a.room, a.wp_room))))
+                if p is not None and math.hypot(p.get("x", a.x) - a.x, p.get("y", a.y) - a.y) < 12.0:
+                    tx, ty, tz = xh.portal_point(self.G, a.room, a.wp_room, eye, pl.edge, pl.side)
+        if not engaged and not scan:
+            segs = self.G.room_segs.get(a.room, ())
+            ang = math.atan2(ty - a.y, tx - a.x) if tx is not None and (
+                abs(tx - a.x) > 1e-6 or abs(ty - a.y) > 1e-6) else a.yaw
+            if pl.fix_wall and xh.ray_free(segs, eye, ang, xh.WALL_NEAR + 0.1) < xh.WALL_NEAR:
+                # der Blick ginge direkt in eine Wand: lieber einen Durchgang in der Nähe vorzielen
+                alt = self._place_opening(a, pl, heading if moving else ang, eye)
+                if alt is not None:
+                    tx, ty, tz = alt
+                else:
+                    # sonst die offenste Richtung nahe der gewünschten
+                    best, bd = ang, -1.0
+                    for k in (-3, -2, -1, 1, 2, 3):
+                        th = ang + k * 0.35
+                        fr = xh.ray_free(segs, eye, th, 8.0) - 0.4 * abs(k)
+                        if fr > bd:
+                            best, bd = th, fr
+                    tx, ty = a.x + math.cos(best), a.y + math.sin(best)
+                    tz = None
         a.face = face
+        # Zielhöhe: ohne Ziel waagrecht auf Kopfhöhe im eigenen Raum
+        if tz is None:
+            tz = self.L.rooms[a.room].floor * FLOOR_H + xh.HEAD_Z
         if scan:
             a.yaw = (a.yaw + a.scan_dir * TURN_SCAN * DT + math.pi) % (2 * math.pi) - math.pi
+            want_p = xh.pitch_to((a.x, a.y, ez), (a.x + 6 * math.cos(a.yaw), a.y + 6 * math.sin(a.yaw), tz))
         elif tx is not None and (abs(tx - a.x) > 1e-6 or abs(ty - a.y) > 1e-6):
             want = math.atan2(ty - a.y, tx - a.x)
+            if not engaged:
+                want += pl.yaw_err
             diff = (want - a.yaw + math.pi) % (2 * math.pi) - math.pi
-            if act.engage is not None:
+            if engaged:
                 # Flick aufs Ziel: schnell, gute Spieler fast ohne Nachkorrektur
                 lim = TURN_FLICK * DT
                 step = diff
@@ -1356,6 +1446,22 @@ class Round:
                 lim = 4.7 * DT
                 step = diff * 0.6 if abs(diff) > 0.05 else diff
             a.yaw = (a.yaw + max(-lim, min(lim, step)) + math.pi) % (2 * math.pi) - math.pi
+            want_p = xh.pitch_to((a.x, a.y, ez), (tx, ty, tz))
+        else:
+            want_p = xh.pitch_to((a.x, a.y, ez), (a.x + 6 * math.cos(a.yaw), a.y + 6 * math.sin(a.yaw), tz))
+        if not engaged:
+            want_p += pl.pitch_err
+        lim = (TURN_FLICK if engaged else xh.TURN_PITCH) * DT
+        dp = want_p - a.pitch
+        a.pitch = max(-xh.PITCH_MAX, min(xh.PITCH_MAX, a.pitch + max(-lim, min(lim, dp if engaged else dp * 0.7))))
+        # Statistik: wie oft schaut jemand ohne Gegner im Bild aus nächster Nähe in eine Wand
+        if not engaged and not a.transit and not a.observing:
+            st = self.look_stats[a.team]
+            st[0] += 1
+            if xh.ray_free(self.G.room_segs.get(a.room, ()), eye, a.yaw, 1.7) < 1.6:
+                st[1] += 1
+            st[2] += abs(a.pitch - xh.pitch_to((a.x, a.y, ez), (a.x + 6 * math.cos(a.yaw), a.y + 6 * math.sin(a.yaw),
+                                                                self.L.rooms[a.room].floor * FLOOR_H + xh.HEAD_Z)))
 
     def step(self):
         alive = [a for a in self.agents if a.alive]
@@ -1416,6 +1522,12 @@ class Round:
                             if self.rng.random() < far * fov * a.brain.human.spot_chance(
                                     DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
                                     self.t < a.blinded_until, e.room in self.smoke):
+                                # Crosshair-Placement: stand das Fadenkreuz schon fast auf ihm (Kopfhöhe, Winkel),
+                                # ist das wie Vorzielen; zu tief/daneben kostet die Korrektur Zeit und Genauigkeit
+                                pitch_off = a.pitch - xh.pitch_to((a.x, a.y, self._eye_z(a)),
+                                                                  (e.x, e.y, self._eye_z(e) - 0.05))
+                                if not expected and self._off_axis(a, e.x, e.y) < 7.0 and abs(pitch_off) < 0.09:
+                                    expected = True
                                 # Peeker's Advantage: wer in den Winkel schwingt, ist einen Moment früher dran
                                 peek = PEEK_ADV if e.moving and not a.moving else 0.0
                                 # bemerkt wird irgendwann in diesem Tick, nicht genau an seinem Anfang: sonst
@@ -1424,7 +1536,8 @@ class Round:
                                 a.contacts[e.id] = {"react": seen_at + a.brain.human.reaction_time(expected) + peek
                                                     + self._ads(a) + (CAM_AWAY if a.observing else 0.0),
                                                     "shots": 0, "expected": expected, "seen": self.t,
-                                                    "flick": math.radians(self._off_axis(a, e.x, e.y))}
+                                                    "flick": math.radians(self._off_axis(a, e.x, e.y)),
+                                                    "pitch_off": pitch_off}
                 else:
                     a.contacts.pop(e.id, None)
             for cid in list(a.contacts):
@@ -1515,6 +1628,7 @@ class Round:
                 "aim": {g.id: actions[g.id].engage for g in self.agents
                         if g.id in actions and actions[g.id].engage is not None},
                 "yaw": {g.id: round(g.yaw, 2) for g in self.agents if g.alive},
+                "pitch": {g.id: round(g.pitch, 2) for g in self.agents if g.alive},
                 "drones": [[d.id, d.owner.id, round(d.x, 2), round(d.y, 2), d.floor, int(d.alive)]
                            for d in self.drones],
                 "down": [g.id for g in self.agents if g.alive and g.down],
@@ -2345,7 +2459,8 @@ class Round:
             pre = bool(a.holding and c["expected"])
             aim = c.get("aim")
             if aim is None:
-                aim = c["aim"] = Aim(self.rng, p.accuracy, p.crosshair, pre, c.get("flick", 0.0))
+                aim = c["aim"] = Aim(self.rng, p.accuracy, p.crosshair, pre, c.get("flick", 0.0),
+                                     c.get("pitch_off", 0.0))
             zs = zones(e.stance, self._cover_h(e), e.lean)
             bias = {"head": 0.9, "body": BODY_AIM}.get(act.aim)
             if bias is None:
@@ -2546,7 +2661,7 @@ class Round:
         return RoundResult(winner, reason, round(self.t, 2), self.site["name"], self.planted, self.kills,
                            [(a.id, a.team, self.ranks[a.team], a.kills, a.alive) for a in self.agents],
                            replay, plant_possible=self.plant_possible, plant_tried=self.plant_tried,
-                           first_contact=self.first_contact)
+                           first_contact=self.first_contact, look_stats=self.look_stats)
 
 
 def simulate_round(layout: Layout, atk_rank: str, def_rank: str, seed: int, record: bool = False,

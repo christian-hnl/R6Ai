@@ -666,7 +666,21 @@ class Viewer {
     const h = `<div style="--tc:${TEAM_COL[ti]}"><div class="ttl" style="color:${TEAM_COL[ti]}">${esc(R.names[this.sel])}<small>${P ? esc([P.role, P.idea].filter(Boolean).join(' · ')) : ''}</small></div>
       <div class="now">${tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>${traits}</div>
       <div><div class="ttl">Ablauf <small>Klick springt zur Stelle</small></div><ol>${items}</ol></div>`;
-    if (box._h !== h) { box.innerHTML = h; box._h = h; const c = box.querySelector('li.cur'); if (c) c.scrollIntoView({block: 'nearest'}); }
+    if (box._h !== h) {
+      // Nur die Ablauf-Liste selbst nachführen. scrollIntoView hat bei jedem neuen Frame auch die ganze Seite
+      // zum Inspektor zurückgezogen: beim Abspielen sprang der Seiten-Scroll ständig hin und her.
+      const prev = box.querySelector('ol'), keep = prev ? prev.scrollTop : 0;
+      box.innerHTML = h; box._h = h;
+      const ol = box.querySelector('ol'), c = ol && ol.querySelector('li.cur');
+      if (ol) {
+        ol.scrollTop = keep;
+        if (c) {
+          const top = c.offsetTop - ol.offsetTop, bot = top + c.offsetHeight;
+          if (top < ol.scrollTop) ol.scrollTop = top;
+          else if (bot > ol.scrollTop + ol.clientHeight) ol.scrollTop = bot - ol.clientHeight;
+        }
+      }
+    }
   }
   renderRoster(R, fr, tA) {
     const teams = [[], []], kills = {};

@@ -24,6 +24,7 @@ SIGMA_LO, SIGMA_HI = 0.0415, 0.0250   # Gesamtfehler (rad) bei accuracy 0,22 bzw
 RECOIL_KICK = 0.008      # rad pro Schuss bei recoil 1,0, vor dem Gegenziehen [S]
 TRADE_WINDOW = 0.03      # Kugeln, die so kurz nach dem eigenen Tod noch unterwegs sind, zählen (s) [S]
 BODY_AIM = -0.4          # "auf den Körper": Zielpunkt unter der Brustmitte (Bauch), Kopf wäre +1 [S]
+PITCH_CARRY = 0.15       # Anteil des Höhenfehlers beim Sichtkontakt, der im ersten Schuss bleibt [S]
 SHOT_CONE = 0.035        # Schrot: Halbwinkel der Garbe (rad) [S]
 
 # sichtbare Körperzonen von vorn: (Zone, halbe Breite, z unten, z oben) in Metern [S]
@@ -91,11 +92,14 @@ class Aim:
     """Zustand des Fadenkreuzes für ein Ziel: Fehler in rad (seitlich, hoch) und Schüsse der Salve."""
     __slots__ = ("ex", "ez", "shots", "last")
 
-    def __init__(self, rng, accuracy: float, crosshair: float, expected: bool, flick: float = 0.0):
+    def __init__(self, rng, accuracy: float, crosshair: float, expected: bool, flick: float = 0.0,
+                 pitch_off: float = 0.0):
         s = sigma(accuracy)
         # erster Schuss: nach einem Schwenk liegt man daneben, beim Vorzielen fast drauf
         start = s * ((1.0 - crosshair) * 0.6 if expected else 1.0 + min(1.0, flick / math.pi) * 0.8)
         self.ex, self.ez = rng.gauss(0, start), rng.gauss(0, start)
+        # Fadenkreuz stand zu tief/hoch (Crosshair-Placement): ein Rest davon steckt im ersten Schuss
+        self.ez += max(-0.5, min(0.5, pitch_off)) * PITCH_CARRY
         self.shots = 0
         self.last = None
 
