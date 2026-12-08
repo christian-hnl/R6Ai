@@ -285,9 +285,19 @@ class Builder:
         # auf eine Querwand oder eine Außenecke: ohne Verlängerung bliebe an der Ecke ein Spalt
         # von halber Wandstärke (Licht und Blicke fielen durch die Ecke).
         ends = defaultdict(list)
+        vruns = defaultdict(list)
         for (orient, line, ra, rb), rs in runs.items():
             for s, e in rs:
                 ends[(orient, line)] += [s, e]
+                if orient == "v":
+                    vruns[line].append((s, e))
+
+        def free_end(line, p):
+            # endet hier frei oder an einer L-Ecke? An einem T-Stoß (Querwand läuft durch) nicht
+            # verlängern, sonst läge die Stirnseite in der Außenfläche der Querwand (Flimmern)
+            if ends[("h", line)].count(p) != 1:
+                return False
+            return not any(s < line < e for s, e in vruns.get(p, ()))
         for key, rs in runs.items():
             orient, line, ra, rb = key
             if rb is not None and (ra, rb) in open_pairs:
@@ -302,12 +312,22 @@ class Builder:
                         props["out"] = "+x" if g.get((line - 1, s)) == ra else "-x"
                     else:
                         props["out"] = "+y" if g.get((s, line - 1)) == ra else "-y"
-                ext = (orient == "h" and ends[(orient, line)].count(s) == 1,
-                       orient == "h" and ends[(orient, line)].count(e) == 1)
+                ext = (orient == "h" and free_end(line, s), orient == "h" and free_end(line, e))
+                below = False
+                if rb is None:
+                    # steht darunter dieselbe Außenwand? Dann nicht nach unten ziehen (sonst zwei
+                    # Wände in derselben Ebene übereinander: Beton gegen Holz flimmert)
+                    gb = self.grid.get(floor - 1, {})
+                    mid = (s + e) // 2
+                    cin = ((line - 1, mid) if props["out"] == "+x" else (line, mid)) if orient == "v" else \
+                        ((mid, line - 1) if props["out"] == "+y" else (mid, line))
+                    cout = ((line, mid) if props["out"] == "+x" else (line - 1, mid)) if orient == "v" else \
+                        ((mid, line) if props["out"] == "+y" else (mid, line - 1))
+                    below = cin in gb and cout not in gb
                 self._wall(orient, line * CELL, s * CELL, e * CELL, z0, coll, name,
-                           sorted(openings.get((key, k), []), key=lambda o: o[0]), props, ext)
+                           sorted(openings.get((key, k), []), key=lambda o: o[0]), props, ext, below)
 
-    def _wall(self, orient, pos, lo, hi, z0, coll, name, ops, props, ext=(False, False)):
+    def _wall(self, orient, pos, lo, hi, z0, coll, name, ops, props, ext=(False, False), below=False):
         top = z0 + WALL_H
         fl = round(z0 / FLOOR_H)
         outer = props.get("exterior", False)
@@ -330,10 +350,13 @@ class Builder:
             if ext[1] and b >= hi - 1e-6:
                 b += WALL_T / 2
             if outer:
+                # Außenwand deckt die Deckenkante ab: oben bis knapp unter die nächste Etage (stößt dort
+                # stumpf an die Wand darüber bzw. endet 5 mm unter der Dachoberfläche), unten nur, wenn
+                # darunter keine Außenwand steht (Auskragung)
                 if za <= z0 + 1e-6:
-                    za = z0 - SLAB - 0.01
+                    za = z0 - 0.005 if below else z0 - SLAB - 0.01
                 if zb >= top - 1e-6:
-                    zb = z0 + FLOOR_H
+                    zb = z0 + FLOOR_H - 0.005
             if orient == "v":
                 self.box(f"{name}_{len(self.boxes)}", "Destructible" if k == "soft_wall" else coll, k,
                          pos, (a + b) / 2, za, zb, WALL_T, b - a, **p)
@@ -457,7 +480,7 @@ class Builder:
     def _stairs(self, a, b, holes, line=None, kind="stairs"):
         lo, hi = (a, b) if a["floor"] < b["floor"] else (b, a)
         line = (tuple(line[0]), tuple(line[1])) if line else self._stair_line(lo, hi)
-        if line and kind == "ladder":
+        if line and kind == "ladder" and (lo.get("outside") or hi.get("outside")):
             return self._ladder_on(lo, hi, line)
         if line:
             return self._stairs_on(lo, hi, line, holes)
@@ -685,7 +708,9 @@ class Builder:
                 continue
             L, W = b["size"][0], b["size"][1]
             run = L * math.cos(b["tilt"])
-            zlow = b["loc"][2] - abs(L * math.sin(b["tilt"])) / 2 - 0.1
+            lk = b["props"].get("link", "")
+            ends_z = [self.z(r) for r in lk.split("|") if r in self.rooms]
+            zlow = (min(ends_z) if ends_z else b["loc"][2] - abs(L * math.sin(b["tilt"])) / 2) - 0.02
             if abs(L * math.sin(b["tilt"])) < 0.3:
                 continue        # flacher Weg auf gleicher Höhe: Gelände bleibt
             ca, sa = math.cos(b["rot"]), math.sin(b["rot"])
@@ -708,6 +733,7 @@ class Builder:
         if low_cells:
             from collections import deque
             dist = {c: 0 for c in low_cells}
+            origin = {c: level[c] for c in low_cells}
             dq = deque(low_cells)
             reach = int(12 / CELL)
             while dq:
@@ -718,10 +744,11 @@ class Builder:
                     n = (c[0] + d[0], c[1] + d[1])
                     if n not in dist and n not in level and n not in house:
                         dist[n] = dist[c] + 1
+                        origin[n] = origin[c]
                         dq.append(n)
             for c, d in dist.items():
                 if d and c not in level:
-                    base = min(level.get(c2, 0) for c2 in low_cells[:1])
+                    base = origin[c]
                     z = base + (-base) * d / reach
                     slope[c] = round(round(z / 0.35) * 0.35, 3)
         tops = {}

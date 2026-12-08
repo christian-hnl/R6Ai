@@ -57,7 +57,14 @@ def test_no_open_band_between_floors_or_under_roof():
     b, boxes = _build()
     ext = [x for x in boxes if x["props"].get("exterior") and x["kind"] in ("wall", "soft_wall")]
     full = [x for x in ext if x["size"][2] > FLOOR_H - 0.1]
-    assert full and all(x["size"][2] >= FLOOR_H + 0.3 - 0.02 for x in full)
+    assert full and all(x["size"][2] >= FLOOR_H - 0.01 for x in full)
+    # keine zwei Außenwände in derselben Ebene übereinander (Flimmern Beton gegen Holz)
+    for p in full:
+        for q in full:
+            if p is q or p["size"][0] != q["size"][0] or p["loc"][:2] != q["loc"][:2]:
+                continue
+            (pz, ph), (qz, qh) = (p["loc"][2], p["size"][2]), (q["loc"][2], q["size"][2])
+            assert min(pz + ph / 2, qz + qh / 2) - max(pz - ph / 2, qz - qh / 2) <= 0.001, (p["name"], q["name"])
     roofs = [x for x in boxes if x["kind"] == "roof"]
     tops = [x for x in boxes if x["kind"] in ("roof", "floor", "outside")]
     for f, g in b.grid.items():
@@ -153,3 +160,62 @@ def test_attack_spawns_are_far_from_the_house():
             if ag[1] == "attack":
                 ds.append(min(math.dist((ag[2], ag[3]), c) for c in house))
     assert sum(ds) / len(ds) > 35 and min(ds) > 15
+
+
+def test_render_extras_do_not_change_simulator_data():
+    """Dach, Gelände, Stufen und Geländer sind nur Darstellung: Wandsegmente, Raster und Durchgänge
+    für den Simulator sind dieselben wie ohne sie."""
+    b, _ = _build()
+    plain = Builder(json.loads(json.dumps(DATA)))
+    for name in ("_roofs", "_ground", "_stair_rails", "_stair_geo"):
+        setattr(plain, name, lambda *a, **k: None)
+    plain.build()
+    assert dict(b.segs) == dict(plain.segs)
+    assert {f: dict(g) for f, g in b.grid.items()} == {f: dict(g) for f, g in plain.grid.items()}
+    assert b.portals == plain.portals
+
+
+def _climber(r, room, start):
+    a = next(x for x in r.agents if x.team == "attack")
+    a.room, (a.x, a.y), a.floor = room, start, r.L.rooms[room].floor
+    a.arrive_at = a.busy_until = 0.0
+    a.contacts = {}
+    return a
+
+
+def test_ladder_down_and_falling_off():
+    """Runter geht schneller als hoch; wer auf der Leiter zu Boden geht oder stirbt, liegt am
+    Fuß der Leiter und klettert nicht weiter."""
+    from r6brain.interface import Action
+    L = Layout.load(MAP)
+    r = Round(L, "gold", "gold", 2)
+    low, high = r.G.ladder_end("patio", "office_balcony")
+    a = _climber(r, "office_balcony", high)
+    n = 0
+    for _ in range(60):
+        r._move(a, Action(move_to="patio", path=["office_balcony", "patio"], speed="run"))
+        n += r.climbing(a)
+        r.t += DT
+        if a.room == "patio" and not a.transit:
+            break
+    assert a.room == "patio" and 1.5 <= n * DT < 3.6      # hoch dauert gut 4 s
+    # hoch und mittendrin getroffen
+    r2 = Round(L, "gold", "gold", 3)
+    b = _climber(r2, "patio", low)
+    for _ in range(40):
+        r2._move(b, Action(move_to="office_balcony", path=["patio", "office_balcony"], speed="run"))
+        r2.t += DT
+        if r2.climbing(b) and r2._floor_z(b) > 0.4:
+            break
+    assert r2.climbing(b)
+    enemy = next(x for x in r2.agents if x.team == "defend")
+    z_hit = r2._floor_z(b)
+    r2._down(enemy, b)
+    zs = []
+    for _ in range(6):          # kurzer Sturz ans untere Ende, kein Weiterklettern
+        r2._move(b, Action(move_to="office_balcony", path=["patio", "office_balcony"], speed="run"))
+        zs.append(r2._floor_z(b))
+        r2.t += DT
+    assert zs == sorted(zs, reverse=True) and zs[0] <= z_hit
+    assert not b.transit and b.room == "patio" and math.dist((b.x, b.y), low) < 0.3
+    assert r2._floor_z(b) == 0

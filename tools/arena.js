@@ -58,12 +58,19 @@ const TEXDEF = {
       const v = 0.7 + R() * 0.4; g.fillStyle = `rgb(${70 * v | 0},${58 * v | 0},${52 * v | 0})`; g.fillRect(c * w + (r % 2) * w / 2, r * h, w - 2, h - 2); } }],
 };
 function tex(name) { const d = TEXDEF[name]; return { map: canvasTex(name, 256, d[1]), tile: d[0] }; }
-// Planare Welt-UVs je Fläche: Wände laufen mit der Höhe (z), Böden mit dem Grundriss
-function worldUV(geo, mesh, tile) {
+// Planare Welt-UVs je Fläche: Wände laufen mit der Höhe (z), Böden mit dem Grundriss.
+// Kachelgröße je Fläche aus ihrem eigenen Material (Außenholz 1 m, Putz 2,5 m ...)
+function worldUV(geo, mesh, mat) {
   const pos = geo.attributes.position, nor = geo.attributes.normal, uv = geo.attributes.uv;
   mesh.updateMatrixWorld(true);
+  const tiles = new Float32Array(pos.count).fill(Array.isArray(mat) ? 1 : (mat.userData.tile || 1));
+  if (Array.isArray(mat) && geo.index) for (const gr of geo.groups) {
+    const t = mat[gr.materialIndex]?.userData.tile || 1;
+    for (let k = gr.start; k < gr.start + gr.count; k++) tiles[geo.index.getX(k)] = t;
+  }
   const v = new THREE.Vector3(), nn = new THREE.Vector3(), nm = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
   for (let i = 0; i < pos.count; i++) {
+    const tile = tiles[i];
     v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
     nn.fromBufferAttribute(nor, i).applyMatrix3(nm).normalize();
     const ax = Math.abs(nn.x), ay = Math.abs(nn.y), az = Math.abs(nn.z);
@@ -148,6 +155,8 @@ function floorOf(b) { const f = b.props && b.props.floor; return f != null ? f :
 
 // Index: zerstörbare Wände, Luken, Wandstücke pro Raumpaar, Öffnungs-Marker
 let idx = { soft: {}, hatch: {}, segs: {}, open: {}, ladder: {} };
+const holeMats = new Map();
+function holeMat(m) { if (!holeMats.has(m)) holeMats.set(m, holeCut(m.clone())); return holeMats.get(m); }
 function buildMap(data) {
   world.clear();
   boxes = [];
@@ -167,12 +176,13 @@ function buildMap(data) {
     }
     let mat = textured ? surfaceFor(b, kind, floorOf(b)) : null;
     if (!mat) mat = mats[kind];
-    if (kind === 'soft_wall' || kind === 'floor' || kind === 'hatch') (Array.isArray(mat) ? mat : [mat]).forEach(holeCut);
+    // Loch-Shader nur auf eigenen Kopien dieser Arena (nicht auf geteilten Materialien wie dem Außenholz)
+    if (kind === 'soft_wall' || kind === 'floor' || kind === 'hatch') mat = Array.isArray(mat) ? mat.map(holeMat) : holeMat(mat);
     const g = new THREE.BoxGeometry(Math.max(b.size[0], 0.02), Math.max(b.size[1], 0.02), Math.max(b.size[2], 0.02));
     const m = new THREE.Mesh(g, mat);
     m.position.set(b.loc[0], -b.loc[1], b.loc[2]);
     m.rotation.set(0, b.tilt || 0, -(b.rot || 0), 'ZYX');
-    if (mat !== mats[kind]) worldUV(g, m, (Array.isArray(mat) ? mat[0] : mat).userData.tile || 1);
+    if (mat !== mats[kind] && !(mats[kind] && holeMats.get(mats[kind]) === mat)) worldUV(g, m, mat);
     if (kind === 'ladder' && pr.link && !(pairKey(...pr.link.split('|')) in idx.ladder)) idx.ladder[pairKey(...pr.link.split('|'))] = b.rot || 0;
     m.castShadow = kind !== 'floor' && kind !== 'outside' && kind !== 'path' && kind !== 'terrain' && kind !== 'roof';
     m.receiveShadow = true;

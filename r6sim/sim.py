@@ -1766,7 +1766,31 @@ class Round:
                 by = self.agents[a.downed_by] if a.downed_by is not None else a
                 self._kill(by, a, False, weapon="bleed")
 
+    FALL_TIME = 0.6
+
+    def _fall(self, a: Agent, dead: bool = False):
+        """Wer an der Leiter (oder am Seil) zu Boden geht oder stirbt, fällt ans untere Ende:
+        kein Weiterklettern am Boden, keine Leiche in der Luft. Lebend als kurzer Sturz (Übergang),
+        damit die Position nicht springt."""
+        if not a.transit or a.transit[2][2] == a.transit[3][2]:
+            return      # ebener Übergang (Stufe, Hinübersteigen): wie bisher zu Ende führen
+        t0, t1, p0, p1, nxt, link = a.transit
+        a.wp, a.wp_room, a.stair = [], None, None
+        bottom, room = (p1, nxt) if p1[2] < p0[2] else (p0, a.room)
+        if dead:
+            a.transit = None
+            if room != a.room:
+                self._enter(a, room, link, (bottom[0], bottom[1]), 0.0)
+            a.x, a.y = bottom[0], bottom[1]
+            return
+        u = min(1.0, max(0.0, (self.t - t0) / max(t1 - t0, DT)))
+        z = p0[2] + (p1[2] - p0[2]) * u
+        dur = max(self.FALL_TIME, math.hypot(bottom[0] - a.x, bottom[1] - a.y) / TRANSIT_SPEED)
+        a.transit = (self.t, self.t + dur, (a.x, a.y, z), bottom, room, link)
+        a.busy_until = a.transit[1]
+
     def _down(self, by: Agent, e: Agent):
+        self._fall(e)
         e.down, e.was_down, e.downed_by, e.downed_at = True, True, by.id, self.t
         if self.first_contact is None:
             self.first_contact = round(self.t, 2)
@@ -2011,8 +2035,8 @@ class Round:
                         if e.room in self.L.hops(nxt, 1):
                             e.heard.append(EnemyInfo(a.id, nxt, self.t, "heard"))
                 dur = max(dur, gap / TRANSIT_SPEED + abs(nf - a.floor) * TRANSIT_FLOOR)
-                if link.kind == "ladder" and any(self.agents[c].alive for c in a.contacts):
-                    # niemand steigt auf die Leiter, während er einen Gegner vor sich hat (wehrlos)
+                if link.kind == "ladder" and (a.down or any(self.agents[c].alive for c in a.contacts)):
+                    # niemand steigt auf die Leiter, während er einen Gegner vor sich hat (wehrlos) oder am Boden liegt
                     a.moving = False
                     return
                 if link.kind == "ladder":
@@ -2704,6 +2728,7 @@ class Round:
     def _kill(self, killer: Agent, victim: Agent, hs: bool, weapon: str = "gun"):
         if not victim.alive:
             return
+        self._fall(victim, dead=True)
         victim.alive, victim.hp, victim._died_at = False, 0, self.t
         if self.first_contact is None:
             self.first_contact = round(self.t, 2)
