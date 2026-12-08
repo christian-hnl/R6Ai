@@ -1,6 +1,6 @@
 # Spielmechaniken: Vorbild gegen Simulator (Lückenanalyse)
 
-Stand: 2026-12-07. Diese Liste vergleicht die Mechaniken des Vorbilds (taktischer 5-gegen-5-Shooter
+Stand: 2026-12-08. Diese Liste vergleicht die Mechaniken des Vorbilds (taktischer 5-gegen-5-Shooter
 mit Bombe, Zerstörung und Aufklärung) mit dem, was `r6sim` heute abbildet, und legt fest, in welcher
 Reihenfolge der Rest gebaut wird.
 
@@ -136,9 +136,15 @@ oder wäre eine Inhaltskopie)
 2. **Paket 2 (fertig): Verteidiger-Kameras und Info-Spiel.** Verteidiger wissen im Vorbild viel früher,
    wo gepusht wird; Tote geben weiter Info.
 3. **Paket 3 (fertig):** Seitenwechsel, Punkte, Verlängerung, gespielte Vorbereitungsphase.
-4. **Paket 4: Gadget-Kategorien** (Fallen, Abwehr, Sprengsatz, Aufklärung, Heilen) mit eigenen Namen.
-5. **Paket 5: Aufsätze und Schild** (Schalldämpfer, Visier-Zoom, Schild in der Hand).
-6. **Paket 6: Vertikales Spiel** (Böden/Decken), abgestimmt mit dem Zerstörungs-Thread.
+4. **Paket 4 (größtenteils fertig): Gadget-Kategorien.** Fallen, Abwehr gegen den harten Durchbruch, EMP,
+   Wurfladung, Richtmine, Annäherungsmelder und Panzerkamera sind da. Offen: Heilen und Aufklärungs-Fähigkeiten.
+5. **Paket 5 (begonnen): Aufsätze und Schild.** Der Schalldämpfer ist da. Offen: Visiere, Griffe, Schild in der Hand.
+6. **Paket 6 (fertig): Vertikales Spiel** über die Schussbahn durch Böden und Decken (Zerstörungs-Thread).
+
+**Was am 8. Dezember 2026 noch fehlt** (nach Wirkung auf das Training geordnet): Fähigkeiten einzelner Operator als
+Kategorien (Heilen, Aufklärung, Schild in der Hand), Freundbeschuss durch Kugeln, Wurfladung durch Boden und
+Decke, Visiere und Griffe, Sichtblocker für Drohnen, Operator-Wahl und Bann. Bewegung und Wahrnehmung laufen
+weiter in Ticks von 0,25 s, nur das Gefecht hat eine feine Zeitachse. Fast alle Zahlen sind eigene Schätzwerte [S].
 
 ## Kalibrierung
 
@@ -208,6 +214,12 @@ unauffällig. Danach Wurfladung seltener und schwächer (rund 0,14 Kills pro Run
 Scorecard: 74 von 94 (Lagerhaus 36, Chalet 38; vorher 78). Die Angriffs-Siegquote liegt im Mittel 2 Punkte höher
 als vorher, im Lagerhaus in den mittleren Rängen jetzt eher über dem Band: Verteidiger haben seltener Draht und
 Schild dabei. Der Unterschied liegt im Rauschen der Scorecard, ist aber eher ein Rückschritt als ein Gewinn.
+
+**Training (2026-12-08):** Das Taktik-Netz kann jetzt auch `face_sound`, `aim`, `emp`, `c4` und `claymore` lernen.
+Ein neues Training auf diesem Stand (18.700 Runden) brachte gegen die reinen Regeln +1,2 Punkte Siegquote (im
+Messfehler) und eine schlechtere Scorecard (70 statt 74 von 94: mehr Rush, weniger Kopfschüsse, kürzere Runden).
+Es wurde deshalb **nicht übernommen**; aktiv bleibt das bisherige Netz, die neuen Entscheidungen folgen der
+Gewohnheit des Rangs. Einzelheiten in `LERNEN.md`.
 
 **Kampfmodell (2026-12-07):** `Action.aim` (`head`/`body`), gelernte Entscheidung `aim`. Replay unverändert.
 Scorecard mit dem neuen Kampfmodell: 78 von 94 (Lagerhaus 41, Chalet 37; vorher 79, Unterschied im Rauschen),
