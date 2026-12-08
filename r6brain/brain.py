@@ -53,6 +53,8 @@ STILL_BASE = 0.1  # Grundneigung, beim Halten bewusst stillzustehen
 # Verteidiger halten ohnehin die meiste Zeit; stünden sie so oft bewusst still wie Angreifer, wären
 # sie kaum noch zu hören oder zu sehen (Angriff gewinnt dann ~41 % statt ~47-50 %, Scorecard)
 DEF_STILL = 0.5
+CONTACT_SPEED = 2.0   # m/s: schneller geht niemand auf einen bekannten Gegner im Nachbarraum zu [B, eigene Replays]
+OPEN_RUN = 0.7    # Anteil der Angreifer, die gleich zum Gebäude laufen statt am Spawn zu drohnen [S, an Replays geeicht]
 PREP_LEAD = 4.0   # so viele Sekunden vor dem Reingehen am Eingang sein (Sichtloch, sammeln)
 
 
@@ -149,6 +151,7 @@ class Brain:
         self.vertical_room: str | None = None      # Raum über der Site (Vertikalspiel von oben)
         self.vertical_below: str | None = None
         self.staged = False
+        self.open_run = None                       # läuft zu Rundenbeginn gleich zum Gebäude (sonst: drohnt am Spawn)
 
     # ------------------------------------------------------- Gelernte Entscheidungen
     def _feats(self, obs: Observation | None, extra=()) -> list[float]:
@@ -555,15 +558,25 @@ class Brain:
         stage, entry, travel = self._entry(obs)
         if stage is None or entry is None:
             return False
-        if obs.t < self.go_time - travel - PREP_LEAD:
+        early = obs.t < self.go_time - travel - PREP_LEAD
+        if self.open_run is None:
+            # Aus echten Runden: Angreifer rennen in den ersten 30 s 29 % der Zeit und stehen nur 29 %.
+            # Die meisten laufen also erst zum Gebäude und drohnen dort weiter, statt am Spawn zu warten.
+            self.open_run = self.util_rng.random() < OPEN_RUN
+        if early and not self.open_run:
             return False                       # Drohnenphase am Spawn
         if obs.my_drones and obs.t >= self.redrive_t:
             self.redrive_t = obs.t + self.util_rng.uniform(5.0, 8.0)
             a.drone_to = self._next_drone_room(obs)
         if obs.me.room != stage:
-            self._go(obs, a, stage, "walk")
+            self._go(obs, a, stage, "sprint" if early else "walk")
             a.hold = False
-            a.note = "rückt zum Eingang vor"
+            a.note = "läuft zum Gebäude" if early else "rückt zum Eingang vor"
+            return True
+        if early:
+            # schon am Gebäude, aber noch nicht dran: hier in Deckung weiter drohnen
+            a.hold = True
+            a.note = "droht am Eingang"
             return True
         # am Eingang: Sichtloch in eine weiche Wand ins Gebäude, dann rein
         if self._open_sightline(obs, a, toward=[entry] + [n for n in self.L.neighbors(stage)
@@ -732,6 +745,12 @@ class Brain:
                     a.speed_ms = 0.0
                     a.note = (a.note + " | lauscht").strip(" |")
                     return
+                if v > CONTACT_SPEED:
+                    # Gegner gleich nebenan bekannt: nicht hineinrennen, sondern mit der Waffe im Anschlag gehen
+                    # (echte Runden: nur 13 % der Killer liefen in der Sekunde vor dem Kill schneller als 2 m/s)
+                    near = self.L.hops(obs.me.room, 1)
+                    if any(obs.t - e.t < 8 and e.room in near for e in self.known.values()):
+                        v = CONTACT_SPEED
                 a.speed_ms = v
                 a.speed = speed_class(v)
                 a.stance = "crouch" if a.speed == "sneak" else "stand"
