@@ -271,77 +271,86 @@ Werte zwischen Copper und Champion; der Bot-Thread interpoliert wie bisher.
 
 ## 10. Messung an eigenen Replays: so spielen Menschen wirklich (Stand 08.12.2026)
 
-Quelle: 73 eigene Runden aus 13 Matches (rund 68.000 Spielersekunden, 525 Kills), Position und Blickrichtung
-mit 5 Bildern pro Sekunde. Alles in diesem Abschnitt ist **[B] gemessen**, aber mit Grenzen: ein Rangbereich
-(die Lobbys des Nutzers), kein Rang in den Daten, keine Schüsse, kein Lehnen, keine Haltung, kein Blick nach
-oben oder unten, Karten unbekannt. Die Bot-Spalte stammt aus 80 Simulator-Runden (Lagerhaus und Chalet, alle
-Ränge gemischt, `main` vom 08.12.2026 vor dem Fadenkreuz-Umbau), gleich ausgewertet. Entfernungen hängen von
-der Karte ab und sind deshalb nur grob vergleichbar.
+Quelle: 73 eigene Runden aus 13 Matches (rund 68.000 Spielersekunden, 525 Kills, davon 481 auswertbar),
+Position und Blickrichtung mit 5 Bildern pro Sekunde. Alles in der Spalte „Menschen“ ist **[B] gemessen**, aber
+mit Grenzen: ein Rangbereich (die Lobbys des Nutzers), kein Rang in den Daten, keine Schüsse, kein Lehnen, keine
+Haltung, kein Blick nach oben oder unten, Karten unbekannt. Die Bot-Spalten stammen aus Simulator-Runden auf
+Lagerhaus und Chalet, alle Ränge gemischt: „vorher“ = `main` mit Fadenkreuz-Umbau (PR 33, 80 Runden), „jetzt“ =
+nach dem Umbau aus 10.2 (240 Runden). Entfernungen hängen von der Karte ab und sind nur grob vergleichbar.
 
-### 10.1 Bewegung
+Nachmessen: `python -m r6data.behavior replays/human` (Menschen, mit `--save` als Referenz
+`r6data/behavior_human.json`) und `python -m r6sim.humanlike --detail` (Bots daneben).
 
-| Messgröße | Menschen | Bots | Lesart |
+### 10.1 Kennzahlen
+
+| Messgröße | Menschen | Bots vorher | Bots jetzt |
 |---|---|---|---|
-| Angreifer, erste 30 s: rennt / steht | 29 % / 29 % | 3 % / 68 % | Menschen sprinten vom Spawn zum Gebäude, Bots warten. Größte Lücke. |
-| Rennen (ab 3,8 m/s) gesamt, Angriff / Verteidigung | 14 % / 8 % | 4 % / 5 % | nach den ersten 30 s rennen auch Menschen nur 5 bis 8 % |
-| Stillstand gesamt, Angriff / Verteidigung | 34 % / 43 % | 50 % / 38 % | |
-| Dauer einer Stillstand-Phase: Median / 90 % / über 10 s | 0,4 s / 3,2 s / 2 % | 1,25 s / 9,25 s / 9 % | Menschen stehen oft, aber kurz |
-| Dauer einer Bewegungs-Phase: Median / 90 % | 1,0 s / 6,0 s | 3,0 s / 11 s | Menschen bewegen sich in kurzen Stücken (Stop and Go) |
-| Sprint am Stück: Median / 90 % | 0,6 s / 2,4 s | 0,5 s / 2,0 s | passt |
-| Höchsttempo (99,5 %) | 5,05 m/s | 4,9 m/s | passt zu ~5 m/s für 3-Speed (Q26) |
-| Bei 4 bis 5 m/s: Blick nach vorn / seitlich | 78 % / 0 % | 61 % / 12 % | Sprinten geht nur vorwärts. Bots „sprinten“ seitwärts. |
-| Bei 1 bis 3 m/s: seitlich (Strafen) | 38 bis 44 % | 29 bis 33 % | langsames Gehen ist bei Menschen meist Strafen um Ecken |
-| Rückwärts laufen (alle Tempi) | 7 % | 15 % | |
-| Nächster Mitspieler auf der Etage, Median Angriff / Verteidigung | 9,9 m / 9,1 m | 5,7 m / 5,4 m | Bots kleben zusammen (unter 5 m: 45 % statt 20 bis 28 %) |
-| Bilder mit Höhenwechsel (Treppe, Luke, Abseilen) | 2,3 % | 0,04 % | Menschen wechseln viel öfter die Etage (auch kartenbedingt) |
+| Angreifer erste 30 s: rennt | 28.8 % | 2.5 % | 7.9 % |
+| Angreifer erste 30 s: steht | 29.3 % | 71.0 % | 62.9 % |
+| rennt (ab 3,8 m/s), Angriff | 13.7 % | 4.0 % | 7.2 % |
+| rennt, Verteidigung | 8.1 % | 5.1 % | 3.9 % |
+| steht, Angriff | 34.4 % | 50.3 % | 48.3 % |
+| steht, Verteidigung | 43.3 % | 37.7 % | 40.8 % |
+| Steh-Phase Median | 0.4 s | 1.25 s | 0.75 s |
+| Stehzeit in Phasen ab 10 s | 30.5 % | 50.8 % | 33.5 % |
+| Laufstück Median | 1 s | 3 s | 1.5 s |
+| Wechsel Stehen/Laufen pro Minute | 31.9 | 15.1 | 26.6 |
+| im Stand ohne Drehung | 92.4 % | 57.6 % | 80.7 % |
+| Drehung im Stand, 95 % | 5 °/s | 89.4 °/s | 103.1 °/s |
+| Drehung in Bewegung, Median | 15 °/s | 18.33 °/s | 20.63 °/s |
+| schnelle Drehungen pro Minute | 8.99 | 10.4 | 12.73 |
+| seitwärts bei Sprinttempo | 0.1 % | 17.6 % | 6.2 % |
+| läuft rückwärts | 7.0 % | 14.5 % | 12.5 % |
+| nächster Mitspieler, Angriff | 9.9 m | 5.49 m | 6.51 m |
+| nächster Mitspieler, Verteidigung | 9.07 m | 5.1 m | 4.98 m |
+| Kill-Entfernung Median | 8.86 m | 6.04 m | 6.29 m |
+| Kills unter 5 m | 15.9 % | 39.1 % | 36.7 % |
+| Kills über Etagen | 8.7 % | 0.2 % | 0.2 % |
+| Fadenkreuz-Abstand 2 s vor Kill | 14.38 ° | 22.84 ° | 20.84 ° |
+| … 1 s vorher | 5.79 ° | 5.86 ° | 5.65 ° |
+| … 0,5 s vorher | 2.42 ° | 0.25 ° | 1.88 ° |
+| Opfer schaut zum Killer | 75.0 % | 61.6 % | 62.8 % |
+| Opfer von hinten erwischt | 13.5 % | 12.2 % | 12.4 % |
+| Killer lief schnell (Sekunde davor) | 12.9 % | 33.6 % | 26.3 % |
+| Killer stand | 36.8 % | 34.8 % | 36.1 % |
+| Killer stirbt binnen 5 s | 7.8 % | 15.0 % | 11.9 % |
+| nächster Kill binnen 3 s | 19.5 % | 34.8 % | 31.3 % |
+| Rundendauer Median | 130.8 s | 102.12 s | 102 s |
+| Bilder mit Höhenwechsel | 2.3 % | 0.1 % | 0.0 % |
 
-### 10.2 Blick und Drehung
+Gegenproben: Die Blickrichtung im Stand ist echt und nicht eingefroren (Killer, die 2 s standen, lagen beim Kill
+1,7° neben dem Opfer und hatten in 57 % der Fälle vorher nachgezogen). Wer steht, hält also wirklich den Winkel.
+Bei 4 bis 5 m/s schauen Menschen zu 78 % genau nach vorn und nie zur Seite: Sprinten geht nur vorwärts. Bei
+1 bis 3 m/s sind 38 bis 44 % der Bewegung seitlich (Strafen um Ecken). 87 % der Killer standen oder gingen langsam.
 
-| Messgröße | Menschen | Bots |
+### 10.2 Was daraus gebaut wurde
+
+| Verhalten | Umsetzung | Wo |
 |---|---|---|
-| Drehung im Stillstand, 90 % / 95 % der Bilder | 0 °/s / 5 °/s | 30 °/s / 92 °/s |
-| Bilder im Stillstand ganz ohne Drehung | 92 % | deutlich weniger |
-| Drehung in Bewegung, Median / 90 % / 95 % | 15 / 135 / 225 °/s | 16 / 188 / 268 °/s |
-| Sehr schnelle Drehungen (ab 240 °/s) | 6 pro Minute | 10,5 pro Minute |
+| Winkel halten | Wer steht, setzt seinen Haltepunkt nur noch selten neu (`HOLD_XH_KEEP`) und zieht erst nach, wenn das Ziel mehr als ~6° wandert (`HOLD_DEADBAND`) | `Round._aim_yaw` |
+| Sprint nur vorwärts | Ab `SPRINT_LOOK` (3,6 m/s) oder wenn Sprint gewollt ist, geht der Blick zum nächsten Wegpunkt; der Blick führt die Bewegung (`Round._ahead`) | `Round._aim_yaw` |
+| Rückwärts nur langsam | Je schneller, desto enger darf der Blick von der Laufrichtung abweichen (180° bei 1,5 m/s, 95° ab 2,5 m/s) | `Round._aim_yaw` |
+| Anlaufen | Aus dem Stand braucht es einen Moment bis zum Höchsttempo (`ACCEL` 9 m/s²) | `Round._walk` |
+| Stop and Go | Kurze Halte an Türen und Ecken (`CORNER_PAUSE`) und mitten im langsamen Gehen (`WALK_PAUSE`), wenn es nicht eilt; kleine Bewegungen am Ort als kurze Schritte mit Pausen (`TAP_SPEED`) statt Dauerkriechen | `Round._move`, `Round._drift` |
+| Anlauf zum Gebäude | 70 % der Angreifer (`OPEN_RUN`) laufen gleich zum Eingang und drohnen dort weiter („droht am Eingang“), draußen wechseln sie alle 5 bis 12 s den Platz (`OUT_MOVE`) | `Brain._prep_attack`, `Round._drift` |
+| Vor dem Schuss bremsen | Auf einen bekannten Gegner im Nachbarraum geht niemand schneller als 2 m/s zu (`CONTACT_SPEED`); wer schießend nachrückt, höchstens 1,9 m/s (`FIGHT_SPEED`) | `Brain._human_tempo`, `Round._move` |
+| Zielen ist nie exakt | Kleiner Restfehler beim Nachführen, bei guten Spielern kleiner (`AIM_WOBBLE`, nur Blick, nicht die Trefferrechnung) | `Round._aim_yaw` |
+| Abstand im Team | Beim Aufstellen mindestens 4 m zum nächsten Mitspieler, wenn der Raum es hergibt (`MATE_GAP`) | `Round._drift` |
 
-Wer steht, hält den Winkel: das Fadenkreuz bleibt wie eingefroren. Dass die Daten im Stand trotzdem echt sind,
-zeigt die Gegenprobe: Killer, die 2 s lang standen, hatten beim Kill 1,7° Fehler zum Opfer und in 57 % der Fälle
-vorher noch nachgezogen. Bots schwenken im Stand zu viel.
+Die Spielstärke blieb dabei gleich: Angriff gewinnt 43,9 % statt 43,3 % (je 2.000 Runden, 5 Ränge, 2 Karten;
+einzelne Felder schwanken um ±7 Punkte).
 
-### 10.3 Gefechte
+### 10.3 Was offen bleibt und warum
 
-| Messgröße | Menschen | Bots |
-|---|---|---|
-| Kill-Entfernung, gleiche Etage: Median (25 % bis 75 %) | 8,9 m (6,4 bis 12,2) | 6,1 m (3,9 bis 8,9) |
-| Kills unter 5 m | 16 % | 39 % |
-| Kills über Etagen hinweg (Höhenunterschied ab 1,5 m) | 8,7 % | 0,2 % |
-| Killer: Winkel zum Opfer 2 s / 1 s / 0,4 s vorher (Median) | 14° / 6° / 2° | 21° / 3° / 0° |
-| Killer steht seit 2 s: Fadenkreuz schon 2 s vorher unter 10° am Opfer | 56 % | nicht gemessen |
-| Opfer schaut beim Tod zum Killer (unter 30°) / wird von hinten erwischt (über 90°) | 75 % / 14 % | 58 % / 17 % |
-| Killer in der Sekunde davor: steht / langsam / schnell (ab 2 m/s) | 37 % / 50 % / 13 % | 36 % / 33 % / 31 % |
-| Killer stirbt selbst binnen 2 s / 5 s | 3 % / 8 % | 6 % / 14 % |
-| Nächster Kill folgt binnen 3 s | 19 % | 36 % |
-| Erster Kill nach Aktionsstart, Median | 38 s | 43 s |
-| Rundendauer ab Aktionsstart, Median | 131 s | 104 s |
-| Kills pro Spieler und Runde: 0 / 1 / 2 / 3+ | 53 / 29 / 12 / 6 % | 54 / 29 / 11 / 6 % |
-
-Lesart: Menschen ziehen das Fadenkreuz über ein bis zwei Sekunden auf das Ziel zu (Vorzielen und Nachführen),
-Bots springen in der letzten Sekunde. Menschen bremsen vor dem Schuss fast immer ab. Gefechte der Menschen sind
-weiter weg, seltener gleichzeitig und es wird seltener sofort zurückgetauscht.
-
-### 10.4 Was daraus für die Bots folgt (Bauliste, nach Größe der Lücke)
-
-1. **Anlauf:** Angreifer sprinten in den ersten 20 bis 30 s zum Gebäude, statt zu stehen.
-2. **Stop and Go:** kurze Halte (meist unter 1 s, selten über 5 s) und kurze Laufstücke statt langer Blöcke.
-3. **Sprint nur vorwärts:** ab ~3,8 m/s Blick in Laufrichtung, kein Seit- oder Rückwärtssprint; langsames Tempo
-   dafür öfter seitlich (Strafen um die Ecke).
-4. **Winkel halten:** im Stand Blick ruhig lassen, nur gelegentlich umsetzen.
-5. **Zielen als Bewegung:** Fadenkreuz über 1 bis 2 s an den erwarteten Punkt führen; vor dem Schuss abbremsen.
-6. **Abstand:** Mitspieler im Schnitt ~9 m auseinander, nicht 5 m.
-7. **Entfernung und Vertikale:** Gefechte auf längere Linien (Median ~9 m), Kills durch Boden und Decke möglich.
-8. **Tempo der Runde:** weniger Kill-Ketten binnen 3 s, Runden im Median rund 130 s.
-
-Nachmessen: `python -m r6data.behavior replays/human` und `python -m r6sim.humanlike --detail`.
+- **Anlauf (rennt 8 % statt 29 %):** Die Spawns der beiden Karten liegen 0 bis 20 m vom Gebäude, in den echten
+  Runden sind es rund 40 bis 60 m. Ohne größere Außenflächen in den Karten gibt es nichts zu rennen.
+- **Kill-Entfernung und Kills über Etagen:** Bots kämpfen näher (6,3 statt 8,9 m) und fast nie durch Boden oder
+  Decke (0,2 statt 8,7 %). Das ist Taktik und Karte (lange Linien, vertikales Spiel), keine Bewegungsfrage.
+- **Höhenwechsel:** Menschen sind viel öfter auf Treppen und am Seil (2,3 % der Bilder, Bots unter 0,1 %).
+- **Gefechte ballen sich:** nächster Kill binnen 3 s 31 % statt 19,5 %; Killer läuft noch in 26 % statt 13 %.
+- **Abstand der Verteidiger:** 5 m statt 9 m, die Site-Räume der Karten sind dafür zu klein bzw. alle sitzen in
+  denselben Räumen.
+- **Drehen im Stand:** 81 % statt 92 % der Bilder ohne Drehung; der Rest sind Wechsel des gehaltenen Winkels.
 
 ---
 
@@ -378,7 +387,7 @@ Zielleistung etwa Faktor 2.
 | Winkel von weiter hinten halten: kleinere Silhouette, dafür kleineres Schussfenster. | [P] Q34 |
 
 Folgerung [S]: Wer rennt, braucht bis zum ersten gezielten Schuss etwa eine halbe Sekunde länger. Das erklärt
-die Messung aus 10.3 (87 % der Killer stehen oder gehen langsam) und sollte im Kampfmodell als Zuschlag gelten.
+die Messung aus 10.1 (87 % der Killer stehen oder gehen langsam) und sollte im Kampfmodell als Zuschlag gelten.
 
 ### 11.3 Was sich nicht belegen ließ
 

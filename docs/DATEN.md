@@ -59,6 +59,11 @@ zusammengefasste Häufigkeiten): Tempo in m/s, Stehenbleiben, Blick und Drehung 
 Bewegung der Bots direkt. Aus den Daten geeicht sind auch die Lauftempi des Simulators (Sprint 4,2 bis 4,7 m/s).
 Details und Messung im Simulator: `docs/LERNEN.md`.
 
+`python -m r6data.behavior replays/human` misst, wie Menschen in diesen Runden spielen (32 Kennzahlen: Rennen und
+Stehen, Stop and Go, Drehung, Blick gegen Laufrichtung, Abstand im Team, Lage bei jedem Kill). Mit `--save` landen die
+zusammengefassten Zahlen in `r6data/behavior_human.json` (keine Rohdaten); `python -m r6sim.humanlike --detail` stellt
+die Bots daneben. Ergebnisse und was daraus gebaut wurde: `docs/R6_VERHALTEN_RECHERCHE.md`, Abschnitt 10.
+
 ### Automatischer Import nach jedem Spielabend
 Siege speichert jede Runde selbst als `.rec` unter `…\Tom Clancy's Rainbow Six Siege\MatchReplay\Match-…\`
 (Einstellung „Match Replay“ muss an sein) und löscht ältere Matches nach einiger Zeit wieder. Deshalb gilt:

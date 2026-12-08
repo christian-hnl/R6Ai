@@ -88,6 +88,7 @@ CORNER_PAUSE = 0.45     # Anteil der Wegpunkte (Tür, Ecke), an denen kurz angeh
 WALK_PAUSE = 0.05       # je Tick: kurzer Halt mitten im langsamen Gehen (Menschen wechseln 32-mal pro Minute zwischen Stehen und Laufen)
 TAP_SPEED = 1.4         # m/s: kleine Bewegungen am Ort sind kurze Schritte in diesem Tempo, kein Dauerkriechen
 OUT_MOVE = (5.0, 12.0)  # s: so oft wechseln Angreifer draußen am Gebäude den Platz [S]
+MATE_GAP = 4.0          # m: so viel Abstand suchen Spieler beim Aufstellen zum nächsten Mitspieler [S, an Replays geeicht]
 ACCEL = 9.0             # m/s²: aus dem Stand braucht es einen Moment bis zum Sprint (Mensch: 99 % der Bilder unter ~11 m/s²)
 FIGHT_SPEED = 1.9       # m/s: mit angelegter Waffe im Gefecht läuft niemand schneller (87 % der Killer stehen oder gehen langsam)
 
@@ -2427,6 +2428,14 @@ class Round:
                     here = [(a.x, a.y)] if self.G.inside_inner(a.room, a.x, a.y) else []
                     near = [c for c in cands if math.dist(c, (a.x, a.y)) < 3.5]
                     cands = (near + here) or [min(cands, key=lambda c: math.dist(c, (a.x, a.y)))]
+                # Abstand halten: nicht direkt neben einen Mitspieler stellen (echte Runden: der nächste
+                # Mitspieler ist im Median ~9,5 m weg, unter 5 m nur in 20 bis 28 % der Zeit)
+                mates = [(m.x, m.y) for m in self.mates(a) if m.alive and m.room == a.room]
+                if mates:
+                    cands = cands + [self.G.spot(a.room, self.rng) for _ in range(4)] if not a.at_spawn and len(
+                        cands) > 1 else cands
+                    free = [c for c in cands if min(math.dist(c, m) for m in mates) >= MATE_GAP]
+                    cands = free or [max(cands, key=lambda c: min(math.dist(c, m) for m in mates))]
                 a.hold_spot = self._covered_spot(a.room, avoid, cands)
                 a.hold_home = a.hold_spot
                 a.next_reposition = self.t + (self.rng.uniform(OUT_MOVE[0], OUT_MOVE[1]) if a.team == "attack" and r.outside
