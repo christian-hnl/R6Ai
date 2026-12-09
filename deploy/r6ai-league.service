@@ -1,0 +1,43 @@
+# R6Ai: Taktik-Netz-Training (PPO-Liga) auf allen freien Kernen, niedrigste Priorität.
+# Schreibt nur nach /var/lib/r6ai/tactic_weights_server.json (Kandidat, wird NICHT automatisch übernommen).
+# Läuft in Blöcken von 4 h (danach Auswertung + Speichern) und startet dann von selbst neu.
+[Unit]
+Description=R6Ai Liga-Training (nur freie Rechenzeit)
+After=network-online.target
+
+[Service]
+User=r6ai
+Group=r6ai
+WorkingDirectory=/opt/r6ai/app
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+# Warmstart vom ausgelieferten Netz, falls noch kein Server-Stand existiert
+ExecStartPre=/bin/sh -c 'test -f /var/lib/r6ai/tactic_weights_server.json || cp /opt/r6ai/app/r6brain/tactic_weights.json /var/lib/r6ai/tactic_weights_server.json'
+ExecStart=/opt/r6ai/venv/bin/python -m r6sim.league --minutes 240 --resume --out /var/lib/r6ai/tactic_weights_server.json
+Restart=always
+RestartSec=60
+StateDirectory=r6ai
+
+# --- Nur Leerlauf-Ressourcen: alles andere auf dem Server hat sofort Vorrang ---
+Slice=r6ai.slice
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+IOSchedulingPriority=7
+CPUWeight=1
+IOWeight=1
+MemoryHigh=25%
+MemoryMax=35%
+OOMScoreAdjust=1000
+
+# --- Absicherung ---
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/r6ai
+
+[Install]
+WantedBy=multi-user.target
