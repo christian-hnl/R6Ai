@@ -54,7 +54,7 @@ chown r6ai:r6ai "$STATE"
 if [ -d "$APP/.git" ]; then
     git -C "$APP" fetch -q origin main && git -C "$APP" reset -q --hard origin/main
 else
-    git clone -q --depth 50 "$REPO" "$APP"
+    git clone -q --depth 50 --branch main "$REPO" "$APP"
 fi
 echo "Stand: $(git -C "$APP" log -1 --format='%h %s')"
 [ -x "$BASE/venv/bin/python" ] || python3 -m venv "$BASE/venv"
