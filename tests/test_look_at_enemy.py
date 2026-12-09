@@ -82,7 +82,8 @@ def test_brain_engages_the_enemy_in_front_not_the_one_behind():
 
 
 def test_bots_rarely_stare_past_a_visible_enemy():
-    """Ganze Runden: wer einen Gegner frei vor sich hat (unter 20 Grad, unter 15 m), bemerkt ihn bald;
+    """Ganze Runden: wer einen Gegner frei vor sich hat (unter 20 Grad, unter 15 m), bemerkt ihn bald
+    (Summe der Zeit je Paar und Runde unter 5 s);
     und wer Gegner bemerkt hat, schaut fast nie mehr als 45 Grad an allen vorbei."""
     from r6sim.sim import EYE
     stare, contact, away = {}, 0, 0

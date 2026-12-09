@@ -188,6 +188,7 @@ class Agent:
     bleed_until: float = 0.0
     revive_t: float = 0.0
     reviving: int | None = None
+    look_at: int | None = None  # Gegner, auf den der Blick gerade geht (Replay-Ziellinie)
     observing: bool = False     # schaut gerade auf die Kameras
     tasks: list = field(default_factory=list)   # Vorbereitungsphase: (Art, Schlüssel/Raum) der Reihe nach
     prep_goal: str | None = None
@@ -1428,6 +1429,7 @@ class Round:
             if live:
                 target = min(live, key=lambda c: (self.agents[c].down,
                                                   self._off_axis(a, self.agents[c].x, self.agents[c].y)))
+        a.look_at = target
         if target is not None:
             e = self.agents[target]
             tx, ty = e.x, e.y
@@ -1597,7 +1599,8 @@ class Round:
                             if a.observing:
                                 far *= 0.3   # Blick auf dem Kamerabild
                             # wer genau hinschaut, wo er steht, sieht ihn schnell; aus dem Augenwinkel dauert es
-                            focus = max(0.0, 1.0 - self._off_axis(a, e.x, e.y) / FOCUS_DEG)
+                            # (auf dem Kamerabild zählt der Körperblick nicht)
+                            focus = 0.0 if a.observing else max(0.0, 1.0 - self._off_axis(a, e.x, e.y) / FOCUS_DEG)
                             if self.rng.random() < far * fov * a.brain.human.spot_chance(
                                     DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
                                     self.t < a.blinded_until, e.room in self.smoke, focus):
@@ -1724,8 +1727,8 @@ class Round:
                 [g.id, g.team, round(g.x, 2), round(g.y, 2), self._floor_z(g), g.room, g.hp, int(g.alive),
                  int(g.has_defuser), g.note, g.cover, g.stance, g.lean, g.move, g.gadget_hand]
                 for g in self.agents],
-                "aim": {g.id: actions[g.id].engage for g in self.agents
-                        if g.id in actions and actions[g.id].engage is not None},
+                "aim": {g.id: g.look_at for g in self.agents
+                        if g.id in actions and g.alive and g.look_at is not None},
                 "yaw": {g.id: round(g.yaw, 2) for g in self.agents if g.alive},
                 "pitch": {g.id: round(g.pitch, 2) for g in self.agents if g.alive},
                 "drones": [[d.id, d.owner.id, round(d.x, 2), round(d.y, 2), d.floor, int(d.alive)]
