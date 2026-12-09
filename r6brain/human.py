@@ -11,6 +11,10 @@ import random
 from .profiles import RankProfile
 
 
+# Zentrales Sehen: mitten im Bild wird ein Gegner bis zu (1 + FOCUS_GAIN)-mal schneller bemerkt [S]
+FOCUS_GAIN = 3.0
+
+
 class HumanModel:
     def __init__(self, profile: RankProfile, rng: random.Random):
         self.p = profile
@@ -81,10 +85,14 @@ class HumanModel:
 
     def spot_chance(self, dt: float, same_room: bool, target_moving: bool, expected: bool,
                     target_cover: str | None = None, target_stance: str = "stand",
-                    target_lean: int = 0, blinded: bool = False, smoke: bool = False) -> float:
+                    target_lean: int = 0, blinded: bool = False, smoke: bool = False,
+                    focus: float = 0.0) -> float:
+        """focus: 0 am Rand des Sichtfelds .. 1 mitten im Bild. Wer genau dorthin schaut, wo der Gegner
+        steht, bemerkt ihn viel schneller als aus dem Augenwinkel (zentrales Sehen) [S]."""
         if blinded:
             return 0.0
         rate = 1.8 * self.p.spot * (1.6 if same_room else 0.8)
+        rate *= 1.0 + FOCUS_GAIN * max(0.0, min(1.0, focus))
         if smoke:
             rate *= 0.2
         if target_stance == "crouch":

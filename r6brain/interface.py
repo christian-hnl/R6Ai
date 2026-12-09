@@ -32,6 +32,7 @@ class EnemyInfo:
     dist: float | None = None   # nur bei "seen": Entfernung in Metern
     kind: str = ""              # nur bei "heard": Art des Geräuschs (step, crawl, shot, breach, barricade, hole,
                                 # climb, rappel, wire, trap, alarm, melee, gadget, build); siehe r6brain/memory.py
+    off: float | None = None    # nur bei "seen": Grad neben der eigenen Blickrichtung (0 = mitten im Fadenkreuz)
 
 
 @dataclass
