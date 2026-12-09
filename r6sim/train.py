@@ -18,6 +18,7 @@ import json
 import math
 import os
 import random
+import signal
 import threading
 import time
 from collections import OrderedDict, deque
@@ -394,6 +395,8 @@ def main():
     if args.fresh and os.path.exists(args.state):
         os.remove(args.state)
     tr = Trainer(args.maps, args.state, seed=args.seed, air_speed=args.speed)
+    # systemd beendet mit SIGTERM: Schleife sauber verlassen, run_forever speichert zum Schluss
+    signal.signal(signal.SIGTERM, lambda *_: setattr(tr, "running", False))
     if args.no_serve:
         tr.run_forever(args.rounds or 2000, featured=False)
         print(json.dumps({k: v for k, v in tr.snapshot().items() if k in

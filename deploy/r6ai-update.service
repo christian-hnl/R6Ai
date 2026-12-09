@@ -1,0 +1,8 @@
+[Unit]
+Description=R6Ai: neuesten Stand von main holen und Dienste neu starten, falls sich etwas geändert hat
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/opt/r6ai/app/deploy/update.sh

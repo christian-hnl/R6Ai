@@ -1,0 +1,10 @@
+# Gemeinsame Gruppe für alle R6Ai-Dienste: zusammen höchstens 50 % RAM,
+# CPU nur aus dem Leerlauf (CPUWeight=idle wird von install.sh gesetzt, wenn systemd >= 252).
+[Unit]
+Description=R6Ai (nur freie Ressourcen)
+
+[Slice]
+CPUWeight=1
+IOWeight=1
+MemoryHigh=40%
+MemoryMax=50%
