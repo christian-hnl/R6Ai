@@ -85,6 +85,24 @@ class MapGeometry:
                     continue
                 self.open_floor.setdefault(f, {})[c] = (rid, low, stair_of.get((c, rid)))
 
+    def open_floor_pairs(self) -> set:
+        """Raumpaare (beide Richtungen), die sich durch eine Bodenöffnung sehen könnten: jeder Raum
+        mit Durchgang zum Raum über bzw. unter dem Loch zählt mit. Grober Vorfilter für die Sim."""
+        near: dict[str, set] = {}
+        for k in self.portals:
+            a, b = k[0], k[1]
+            near.setdefault(a, {a}).add(b)
+            near.setdefault(b, {b}).add(a)
+        out = set()
+        for cells in self.open_floor.values():
+            for up, low, _ in set(cells.values()):
+                for u in near.get(up, {up}):
+                    for lo in near.get(low, {low}):
+                        if u != lo:
+                            out.add((u, lo))
+                            out.add((lo, u))
+        return out
+
     STAIR_HALF_W = 0.8
 
     def _stair_blocks(self, stair, pu, zu, pl, zl) -> bool:
@@ -126,8 +144,14 @@ class MapGeometry:
         if hole is None:
             return False
         up, low, stair = hole
-        if stair is not None and self._stair_blocks(stair, pu, hu + FLOOR_H, pl, hl):
-            return False
+        if stair is not None:
+            # nur durch die Öffnung über dem Lauf, nicht durch den Schlitz hinter dem Treppenkopf
+            (lx, ly), (hx, hy) = stair
+            ax, ay = hx - lx, hy - ly
+            if ((c[0] - lx) * ax + (c[1] - ly) * ay) / (ax * ax + ay * ay or 1.0) > 1.0:
+                return False
+            if self._stair_blocks(stair, pu, hu + FLOOR_H, pl, hl):
+                return False
         return self.clear(pu, ru, c, up, destroyed, (), dest, hu, 0.0) and             self.clear(c, low, pl, rl, destroyed, (), dest, FLOOR_H, hl)
 
     BODY_R = 0.3   # halbe Körperbreite: so weit bleibt man von Möbeln weg

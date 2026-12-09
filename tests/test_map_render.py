@@ -231,8 +231,8 @@ def test_see_between_floors_through_stairwell():
     assert len(stairs) >= 40
     hatch = {(math.floor(p["x"] / CELL), math.floor(p["y"] / CELL)) for p in g.portals.values() if p["kind"] == "hatch"}
     assert not (hatch & {c for cs in g.open_floor.values() for c in cs})
-    # oben im Flur, unten 9 m vom Treppenfuß: nur durch das Loch zu sehen
-    up, low = ((0.75, 25.25), "f2_west_hall", 1), ((10.75, 27.25), "gaming_hall", 0)
+    # oben im Flur, unten 7,5 m vom Treppenfuß: nur durch das Loch zu sehen
+    up, low = ((0.75, 25.25), "f2_west_hall", 1), ((9.25, 25.25), "gaming_hall", 0)
     assert g.see_open_floor(*up, *low, set())
     assert g.los(*up, *low, set()) and g.los(*low, *up, set())
     # der Treppenlauf selbst verdeckt: oben vor dem Loch, unten hinter dem Treppenkopf

@@ -115,8 +115,8 @@ class Builder:
         # Für Simulator: Wandsegmente (volle Höhe) und Durchgänge ("Portale") pro Verbindung
         self.segs = defaultdict(list)    # floor -> [(x0, y0, x1, y1, kind, link_key|None, rooms)]
         self.portals = {}                # (a, b) sortiert -> {"x", "y", "floor", "kind", ...}
-        self.stair_cells = defaultdict(set)
-        self.hatch_cells = defaultdict(set)   # room -> Zellen unter einer (geschlossenen) Luke   # (unten, oben) -> Lochzellen über der Treppe (für Geländer)
+        self.stair_cells = defaultdict(set)   # (unten, oben) -> Lochzellen über der Treppe (für Geländer)
+        self.hatch_cells = defaultdict(set)   # room -> Zellen unter einer (geschlossenen) Luke
 
     def z(self, rid):
         return self.rooms[rid]["floor"] * FLOOR_H
