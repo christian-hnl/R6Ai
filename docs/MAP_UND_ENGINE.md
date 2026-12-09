@@ -53,6 +53,29 @@ import blender_blockout; blender_blockout.place(json.load(open(R + "/maps/chalet
 
 oder `blender --python tools/blender_blockout.py -- maps/chalet_approx.json`.
 
+### Qualitäts-Pass (`tools/blender_lookdev.py`)
+
+```
+blender --python tools/blender_lookdev.py -- maps/chalet_approx.json ../R6Ai_Chalet/chalet_v3.blend
+```
+
+Baut den Blockout und wendet übliche Best Practices für Spiel-Level an:
+
+| Thema | Umsetzung | Warum |
+|---|---|---|
+| Normalen | Würfel mit Normalen nach außen (vorher zeigten alle nach innen) | Engines blenden Rückseiten aus, Licht stimmt nur so |
+| Benennung | `COL_*`, `SM_*`, `MAT_*`, `LGT_*`, `CAM_*` | Unity/Unreal ordnen Meshes und Materialien sauber zu |
+| Kanten | Bevel 1,5 cm mit „Harden Normals“ + Weighted-Normal-Modifier, nicht destruktiv | Kanten fangen Licht, Flächen bleiben plan |
+| Materialien | prozedurales PBR (Putz, Holzbohlen, Dielen, Beton, Schnee, Schindeln, Metall) in Weltkoordinaten mit Box-Projektion | keine UV-Nähte, gleiche Kachelgröße überall, keine fremden Assets |
+| Rauheit/Bump | leichte Variation aus Rauschen | kein Plastik-Look |
+| Licht | physikalischer Himmel + Sonne (weicher Schatten), AgX, EEVEE mit Raytracing, warmes Flächenlicht je Raum | glaubwürdiger Kontrast innen/außen |
+| Lichtsonde | Volumen-Sonde über dem Haus, gebacken | ohne sie leuchtet der Himmel in EEVEE auch innen (Räume blau und flach) |
+| Export | `export_fbx()`: Modifier angewendet, 1 m, Y oben, −Z vorne, nur Meshes | Unity-Import ohne Drehen/Skalieren |
+
+Prüf-Kameras: `CAM_Aussen_SO`, `CAM_Aussen_NW`, `CAM_Fassade`, `CAM_Innen`, `CAM_Treppe`.
+Für echte Fotoqualität später: CC0-Texturen von ambientCG oder Poly Haven als Bildtexturen statt der
+prozeduralen Muster, und Trim-Sheets für Zierleisten (Lizenz im Ordner vermerken).
+
 ## Engine: Empfehlung
 
 **Für das Ziel dieses Repos (Bots trainieren) ist keine Engine nötig.** Simulator und three.js-Viewer
