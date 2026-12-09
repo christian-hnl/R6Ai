@@ -80,6 +80,7 @@ DOWN_OVERKILL = 30      # so viel Schaden über null hinaus: sofort tot statt am
 # Sichtfeld: volle Wahrnehmung bis FOV_FULL Grad neben der Blickrichtung, danach fällt sie bis FOV_EDGE
 # auf FOV_RIM ab, dahinter sieht man nichts (Bildschirm rund 100 Grad breit, Rand nur beiläufig) [S]
 FOV_FULL, FOV_EDGE, FOV_RIM = 50.0, 80.0, 0.25
+FOCUS_DEG = 25.0        # bis so weit neben der Blickrichtung zählt ein Gegner als "mitten im Bild" (zentrales Sehen) [S]
 FOV_KEEP = 1.0          # so lange bleibt ein Kontakt bestehen, nachdem er aus dem Bild gewandert ist [S]
 TRANSIT_SPEED = 3.0     # so schnell geht es höchstens über Leiter, Seil oder Stufe (m/s im Grundriss) [S]
 TRANSIT_FLOOR = 1.2     # und so lange dauert jede Etage Höhenunterschied mindestens (s) [S]
@@ -187,6 +188,7 @@ class Agent:
     bleed_until: float = 0.0
     revive_t: float = 0.0
     reviving: int | None = None
+    look_at: int | None = None  # Gegner, auf den der Blick gerade geht (Replay-Ziellinie)
     observing: bool = False     # schaut gerade auf die Kameras
     tasks: list = field(default_factory=list)   # Vorbereitungsphase: (Art, Schlüssel/Raum) der Reihe nach
     prep_goal: str | None = None
@@ -1419,8 +1421,17 @@ class Round:
         heading = a.yaw
         # wer gerade zu seinem Platz läuft, schaut dabei, wohin er läuft (nicht schon auf den Haltewinkel)
         face = act.face if act.face is not None else (a.watch if a.holding and not a.relocating else None)
-        if act.engage is not None and act.engage in a.contacts:
-            e = self.agents[act.engage]
+        target = act.engage if act.engage is not None and act.engage in a.contacts else None
+        if target is None and a.contacts and not (act.plant or act.defuse or a.observing):
+            # sichtbarer Gegner geht immer vor (Geräusch, Gedächtnis, Laufrichtung): auch wenn er erst in
+            # diesem Tick dazukam (z. B. hat gerade geschossen), wird der nächste am Fadenkreuz angeschaut
+            live = [c for c in a.contacts if self.agents[c].alive]
+            if live:
+                target = min(live, key=lambda c: (self.agents[c].down,
+                                                  self._off_axis(a, self.agents[c].x, self.agents[c].y)))
+        a.look_at = target
+        if target is not None:
+            e = self.agents[target]
             tx, ty = e.x, e.y
             # auf den Gegner: Kopf bzw. Brust je nach Haltung, mit der Höhe seines Bodens
             tz = self._floor_z(e) * FLOOR_H + EYE.get(e.stance, 1.6) - 0.2
@@ -1587,9 +1598,12 @@ class Round:
                                 far *= 0.5   # Hell/Dunkel-Kontrast und kleine Fensteröffnung [S]
                             if a.observing:
                                 far *= 0.3   # Blick auf dem Kamerabild
+                            # wer genau hinschaut, wo er steht, sieht ihn schnell; aus dem Augenwinkel dauert es
+                            # (auf dem Kamerabild zählt der Körperblick nicht)
+                            focus = 0.0 if a.observing else max(0.0, 1.0 - self._off_axis(a, e.x, e.y) / FOCUS_DEG)
                             if self.rng.random() < far * fov * a.brain.human.spot_chance(
                                     DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
-                                    self.t < a.blinded_until, e.room in self.smoke):
+                                    self.t < a.blinded_until, e.room in self.smoke, focus):
                                 # Crosshair-Placement: stand das Fadenkreuz schon fast auf ihm (Kopfhöhe, Winkel),
                                 # ist das wie Vorzielen; zu tief/daneben kostet die Korrektur Zeit und Genauigkeit
                                 pitch_off = a.pitch - xh.pitch_to((a.x, a.y, self._eye_z(a)),
@@ -1623,7 +1637,8 @@ class Round:
                 t=self.t, time_left=tl, team=a.team, slot=a.slot, me=self.view(a),
                 teammates=[self.view(m) for m in self.mates(a)],
                 visible_enemies=[EnemyInfo(cid, self.agents[cid].room, self.t, "seen", self.agents[cid].down,
-                                           round(math.dist((a.x, a.y), (self.agents[cid].x, self.agents[cid].y)), 1))
+                                           round(math.dist((a.x, a.y), (self.agents[cid].x, self.agents[cid].y)), 1),
+                                           off=round(self._off_axis(a, self.agents[cid].x, self.agents[cid].y)))
                                  for cid in a.contacts],
                 heard=a.heard, callouts=a.inbox, damaged_by=a.damaged_by,
                 destroyed=self.destroyed, reinforced=self.reinforced, planted=self.planted,
@@ -1712,8 +1727,8 @@ class Round:
                 [g.id, g.team, round(g.x, 2), round(g.y, 2), self._floor_z(g), g.room, g.hp, int(g.alive),
                  int(g.has_defuser), g.note, g.cover, g.stance, g.lean, g.move, g.gadget_hand]
                 for g in self.agents],
-                "aim": {g.id: actions[g.id].engage for g in self.agents
-                        if g.id in actions and actions[g.id].engage is not None},
+                "aim": {g.id: g.look_at for g in self.agents
+                        if g.id in actions and g.alive and g.look_at is not None},
                 "yaw": {g.id: round(g.yaw, 2) for g in self.agents if g.alive},
                 "pitch": {g.id: round(g.pitch, 2) for g in self.agents if g.alive},
                 "drones": [[d.id, d.owner.id, round(d.x, 2), round(d.y, 2), d.floor, int(d.alive)]

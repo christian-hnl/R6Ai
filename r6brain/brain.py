@@ -1267,8 +1267,11 @@ class Brain:
                     a.note = "zieht sich zurück"
                     return a
             return None
-        # erst die, die noch schießen können; wer am Boden liegt, kommt danach dran
-        tgt = min(targets, key=lambda e: (e.downed, 0 if e.room == obs.me.room else 1))
+        # erst die, die noch schießen können; wer am Boden liegt, kommt danach dran. Sonst der, der dem
+        # Fadenkreuz am nächsten ist (nah und im selben Raum zählt mit): niemand dreht sich von einem Gegner
+        # vor der Nase weg zu einem anderen im Rücken
+        tgt = min(targets, key=lambda e: (e.downed, (e.off or 0.0) / 30.0 + (e.dist or 0.0) / 15.0
+                                          + (0.0 if e.room == obs.me.room else 0.5)))
         a.engage = tgt.id
         if tgt.dist is not None and tgt.dist <= 1.5 and not tgt.downed and (obs.ammo <= 0 or obs.reloading):
             a.melee = tgt.id          # auf Armlänge mit leerer Waffe: zuschlagen statt nachladen
