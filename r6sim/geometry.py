@@ -51,6 +51,7 @@ class MapGeometry:
             for (i, j), rid in g.items():
                 self.cells.setdefault(rid, []).append(((i + 0.5) * CELL, (j + 0.5) * CELL))
         self._outdoor_cells(b)
+        self._open_floor(b)
         # Raumfläche (für "steht im Raum") bleibt vollständig; begehbar sind nur Zellen ohne Möbel
         self.area = {rid: set(cs) for rid, cs in self.cells.items()}
         self._block_props(data.get("props", []))
@@ -60,6 +61,98 @@ class MapGeometry:
             inner = [c for c in cs if all((c[0] + dx, c[1] + dy) in s
                                           for dx, dy in ((CELL, 0), (-CELL, 0), (0, CELL), (0, -CELL)))]
             self._inner[rid] = inner or cs
+
+    def _open_floor(self, b):
+        """Dauerhaft offene Stellen im Boden (Treppenlöcher, Galerien): dort sieht man zwischen
+        zwei Etagen hindurch. Luken zählen nicht, die sind zu, bis sie zerstört werden.
+        open_floor[etage][(i, j)] = (oberer Raum, unterer Raum, Treppe oder None)"""
+        stair_of = {}
+        for (lo, hi), cs in b.stair_cells.items():
+            p = self.portals.get(tuple(sorted((lo, hi))))
+            if p and "low" in p:
+                for c in cs:
+                    stair_of[c, hi] = (p["low"], p["high"])
+        self.open_floor: dict[int, dict] = {}
+        for rid, cs in b.stair_holes.items():
+            r = self.rooms.get(rid)
+            if r is None or r.get("outside"):
+                continue
+            f = r["floor"]
+            below = b.grid.get(f - 1, {})
+            for c in cs - b.hatch_cells.get(rid, set()):
+                low = below.get(c)
+                if low is None:
+                    continue
+                self.open_floor.setdefault(f, {})[c] = (rid, low, stair_of.get((c, rid)))
+
+    def open_floor_pairs(self) -> set:
+        """Raumpaare (beide Richtungen), die sich durch eine Bodenöffnung sehen könnten: jeder Raum
+        mit Durchgang zum Raum über bzw. unter dem Loch zählt mit. Grober Vorfilter für die Sim."""
+        near: dict[str, set] = {}
+        for k in self.portals:
+            a, b = k[0], k[1]
+            near.setdefault(a, {a}).add(b)
+            near.setdefault(b, {b}).add(a)
+        out = set()
+        for cells in self.open_floor.values():
+            for up, low, _ in set(cells.values()):
+                for u in near.get(up, {up}):
+                    for lo in near.get(low, {low}):
+                        if u != lo:
+                            out.add((u, lo))
+                            out.add((lo, u))
+        return out
+
+    STAIR_HALF_W = 0.8
+
+    def _stair_blocks(self, stair, pu, zu, pl, zl) -> bool:
+        """Verdeckt der Treppenlauf unter dem Loch die Linie? Höhen relativ zur unteren Etage.
+        Treppe als schräge Platte (0,45 m dick) von low (z=0) nach high (z=FLOOR_H)."""
+        (lx, ly), (hx, hy) = stair
+        ax, ay = hx - lx, hy - ly
+        L2 = ax * ax + ay * ay or 1.0
+        L = math.sqrt(L2)
+        for k in range(1, 24):
+            t = k / 24
+            x, y = pu[0] + (pl[0] - pu[0]) * t, pu[1] + (pl[1] - pu[1]) * t
+            z = zu + (zl - zu) * t
+            sp = ((x - lx) * ax + (y - ly) * ay) / L2
+            if not 0.0 <= sp <= 1.0:
+                continue
+            if abs((x - lx) * ay - (y - ly) * ax) / L > self.STAIR_HALF_W:
+                continue
+            top = sp * FLOOR_H
+            if top - 0.45 < z < top - 0.02:
+                return True
+        return False
+
+    def see_open_floor(self, p1, r1, f1, p2, r2, f2, destroyed, dest=None, h1=1.6, h2=1.6) -> bool:
+        """Sicht zwischen zwei benachbarten Etagen durch ein Treppenloch oder eine Galerie."""
+        if abs(f1 - f2) != 1:
+            return False
+        (pu, ru, hu, pl, rl, hl, fu) = ((p1, r1, h1, p2, r2, h2, f1) if f1 > f2 else
+                                        (p2, r2, h2, p1, r1, h1, f2))
+        cells = self.open_floor.get(fu)
+        if not cells:
+            return False
+        zl = hl - FLOOR_H
+        if hu <= zl:
+            return False
+        t = hu / (hu - zl)
+        c = (pu[0] + (pl[0] - pu[0]) * t, pu[1] + (pl[1] - pu[1]) * t)
+        hole = cells.get((math.floor(c[0] / CELL), math.floor(c[1] / CELL)))
+        if hole is None:
+            return False
+        up, low, stair = hole
+        if stair is not None:
+            # nur durch die Öffnung über dem Lauf, nicht durch den Schlitz hinter dem Treppenkopf
+            (lx, ly), (hx, hy) = stair
+            ax, ay = hx - lx, hy - ly
+            if ((c[0] - lx) * ax + (c[1] - ly) * ay) / (ax * ax + ay * ay or 1.0) > 1.0:
+                return False
+            if self._stair_blocks(stair, pu, hu + FLOOR_H, pl, hl):
+                return False
+        return self.clear(pu, ru, c, up, destroyed, (), dest, hu, 0.0) and             self.clear(c, low, pl, rl, destroyed, (), dest, FLOOR_H, hl)
 
     BODY_R = 0.3   # halbe Körperbreite: so weit bleibt man von Möbeln weg
 
@@ -389,6 +482,8 @@ class MapGeometry:
                     if self.clear(pu, ru, c, ru, destroyed, (), dest, hu, 0.0) and \
                             self.clear(c, rl, pl, rl, destroyed, (), dest, FLOOR_H, hl):
                         return True
+        if f1 != f2 and self.see_open_floor(p1, r1, f1, p2, r2, f2, destroyed, dest, h1, h2):
+            return True
         if f1 != f2:
             # zwischen Etagen nur über den direkten Durchgang und nur nahe daran
             # (Treppe, Luke, Galerie); nie durch Decken oder Böden

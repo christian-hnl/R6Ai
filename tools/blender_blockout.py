@@ -53,7 +53,9 @@ def place(data, root_name="Blockout"):
         mesh = bpy.data.meshes.new(b["name"])
         mesh.from_pydata([(-sx, -sy, -sz), (sx, -sy, -sz), (sx, sy, -sz), (-sx, sy, -sz),
                           (-sx, -sy, sz), (sx, -sy, sz), (sx, sy, sz), (-sx, sy, sz)], [],
-                         [(0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)])
+                         # Wicklung gegen den Uhrzeigersinn von außen: Normalen zeigen nach außen
+                         # (wichtig für Backface-Culling und Licht in Unity/Unreal)
+                         [(3, 2, 1, 0), (5, 6, 7, 4), (1, 5, 4, 0), (2, 6, 5, 1), (3, 7, 6, 2), (0, 4, 7, 3)])
         mesh.materials.append(mats[k])
         ob = bpy.data.objects.new(b["name"], mesh)
         x, y, z = b["loc"]

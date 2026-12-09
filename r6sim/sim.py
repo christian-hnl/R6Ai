@@ -251,6 +251,7 @@ class Round:
         self.reinforced: set = set()
         self.barricades: dict = {}      # Link-Key -> Segment (Holzbarrikade an Tür/Fenster)
         self.peek: set = set()          # Wände mit Löchern, durch die man nur sieht (kein Durchgang)
+        self._open_pairs = self.G.open_floor_pairs()
         self.D = Destruction(layout, self.G)   # echte Löcher in weichen Wänden und Böden
         self.bar_hits: dict = {}        # Barrikade -> Einschüsse
         self.bar_open: set = set()      # Barrikaden mit so vielen Einschüssen, dass man durchsieht
@@ -662,6 +663,8 @@ class Round:
             return False
         if self.D.vert and ((ra, rb) in self.D.vert or (rb, ra) in self.D.vert):
             return True
+        if (ra, rb) in self._open_pairs:
+            return True   # durch ein Treppenloch: die Geometrie (G.los) entscheidet
         return self.L.los(ra, rb, self._open())
 
     def _bars(self) -> list:

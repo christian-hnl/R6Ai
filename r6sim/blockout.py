@@ -116,6 +116,7 @@ class Builder:
         self.segs = defaultdict(list)    # floor -> [(x0, y0, x1, y1, kind, link_key|None, rooms)]
         self.portals = {}                # (a, b) sortiert -> {"x", "y", "floor", "kind", ...}
         self.stair_cells = defaultdict(set)   # (unten, oben) -> Lochzellen über der Treppe (für Geländer)
+        self.hatch_cells = defaultdict(set)   # room -> Zellen unter einer (geschlossenen) Luke
 
     def z(self, rid):
         return self.rooms[rid]["floor"] * FLOOR_H
@@ -439,6 +440,7 @@ class Builder:
         i0, j0 = int(cx / CELL) - n // 2, int(cy / CELL) - n // 2
         cells = {(i0 + di, j0 + dj) for di in range(n) for dj in range(n)}
         holes[upper["id"]] |= cells
+        self.hatch_cells[upper["id"]] |= cells
         self.portals[tuple(sorted((upper["id"], lower["id"])))] = {
             "x": (i0 + n / 2) * CELL, "y": (j0 + n / 2) * CELL, "floor": upper["floor"], "kind": "hatch"}
         z = self.z(upper["id"])
@@ -635,8 +637,11 @@ class Builder:
             self.portals[tuple(sorted((upper["id"], lower["id"])))] = {
                 "x": (edge[len(edge) // 2] + 0.5) * CELL, "y": (ys[min(2, len(ys) - 1)] + 0.5) * CELL,
                 "floor": upper["floor"], "kind": "overlook"}
-        self.box(f"railing_{upper['id']}", FLOOR_NAMES.get(upper["floor"], "x"), "railing",
-                 (min(xs) + max(xs) + 1) / 2 * CELL, yr, z, z + 1.0, (max(xs) - min(xs) + 1) * CELL, 0.08)
+        x0, x1 = min(xs) * CELL, (max(xs) + 1) * CELL
+        n = max(1, round((x1 - x0) / 1.0))
+        posts = set()
+        for k in range(n):
+            self._rail(upper, (x0 + (x1 - x0) * k / n, yr), (x0 + (x1 - x0) * (k + 1) / n, yr), z, posts)
 
     def _floors(self, floor, holes):
         g = self.grid[floor]
@@ -798,6 +803,7 @@ class Builder:
             dx, dy = hx - lx, hy - ly
             n = math.hypot(dx, dy) or 1.0
             dx, dy = dx / n, dy / n
+            posts = set()
             for (i, j) in hs:
                 for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     o = (i + di, j + dj)
@@ -808,12 +814,28 @@ class Builder:
                         continue
                     if di:
                         x = (i + (1 if di > 0 else 0)) * CELL
-                        self.box(f"rail_{hi['id']}_{len(self.boxes)}", FLOOR_NAMES.get(hi["floor"], "x"), "railing",
-                                 x, (j + 0.5) * CELL, z, z + 1.0, 0.06, CELL)
+                        self._rail(hi, (x, j * CELL), (x, (j + 1) * CELL), z, posts)
                     else:
                         y = (j + (1 if dj > 0 else 0)) * CELL
-                        self.box(f"rail_{hi['id']}_{len(self.boxes)}", FLOOR_NAMES.get(hi["floor"], "x"), "railing",
-                                 (i + 0.5) * CELL, y, z, z + 1.0, CELL, 0.06)
+                        self._rail(hi, (i * CELL, y), ((i + 1) * CELL, y), z, posts)
+
+    def _rail(self, room, a, b, z, posts):
+        """Offenes Geländer von a nach b: Handlauf, Knieleiste und Pfosten an den Enden.
+        Man sieht hindurch (Sicht zwischen den Etagen), nur Darstellung."""
+        coll = FLOOR_NAMES.get(room["floor"], "x")
+        (ax, ay), (bx, by) = a, b
+        L = math.hypot(bx - ax, by - ay)
+        alx = abs(by - ay) < 1e-9
+        for zz, h in ((z + 0.95, 0.06), (z + 0.48, 0.04)):
+            self.box(f"rail_{room['id']}_{len(self.boxes)}", coll, "railing", (ax + bx) / 2, (ay + by) / 2,
+                     zz, zz + h, L if alx else 0.05, 0.05 if alx else L)
+        for q in (a, b):
+            k = (round(q[0], 2), round(q[1], 2), round(z, 2))
+            if k in posts:
+                continue
+            posts.add(k)
+            self.box(f"rail_post_{room['id']}_{len(self.boxes)}", coll, "railing", q[0], q[1], z, z + 1.01,
+                     0.07, 0.07)
 
 
 def build_boxes(data):

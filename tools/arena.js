@@ -171,8 +171,7 @@ function buildMap(data) {
       continue;
     }
     if (!mats[kind]) {
-      mats[kind] = new THREE.MeshStandardMaterial({ color: KIND_COL[kind] ?? 0x555555, roughness: 0.85, metalness: 0.05,
-        transparent: kind === 'railing', opacity: kind === 'railing' ? 0.6 : 1 });
+      mats[kind] = new THREE.MeshStandardMaterial({ color: KIND_COL[kind] ?? 0x555555, roughness: 0.85, metalness: 0.05 });
     }
     let mat = textured ? surfaceFor(b, kind, floorOf(b)) : null;
     if (!mat) mat = mats[kind];
@@ -905,6 +904,8 @@ function render(st) {
   const P0 = Object.fromEntries((FR[Math.max(0, fi - 1)] || a).agents.map(x => [x[0], x]));
   const P3 = Object.fromEntries((FR[Math.min(FR.length - 1, fi + 2)] || b).agents.map(x => [x[0], x]));
   const pos = {};
+  // Ego-Sicht: Namen nur auf der eigenen Etage (sonst schienen sie durch die Decke)
+  const selAg = mode === 'pov' && sel != null ? B[sel] : null, selF = selAg ? Math.round(selAg[4]) : null;
   for (const ag of a.agents) {
     const p = players[ag[0]]; if (!p) continue;
     const nb = B[ag[0]] || ag;
@@ -958,7 +959,8 @@ function render(st) {
     ud.defu.rotation.z += dt * 2;
     const key = nb[6] + '|' + alive;
     if (key !== ud.key) { ud.key = key; ud.label.material.map?.dispose(); ud.label.material.map = labelTexture(ud.name, nb[6], ud.col, alive); ud.label.material.needsUpdate = true; }
-    ud.label.visible = (xray || mode === 'pov') && !(mode === 'pov' && ag[0] === sel);
+    ud.label.visible = (xray || mode === 'pov') && !(mode === 'pov' && ag[0] === sel) &&
+      !(selF != null && !xray && Math.round(nb[4]) !== selF);
     ud.label.material.opacity = alive ? 1 : 0.45;
     // in der Ego-Sicht den eigenen Körper ausblenden
     ud.pose.visible = !(mode === 'pov' && ag[0] === sel);

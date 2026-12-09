@@ -219,3 +219,34 @@ def test_ladder_down_and_falling_off():
     assert zs == sorted(zs, reverse=True) and zs[0] <= z_hit
     assert not b.transit and b.room == "patio" and math.dist((b.x, b.y), low) < 0.3
     assert r2._floor_z(b) == 0
+
+
+def test_see_between_floors_through_stairwell():
+    """Durch ein Treppenloch sieht man zwischen zwei Etagen, auch weiter als 6 m von der Treppe,
+    aber nicht durch Decken, Luken oder Wände."""
+    from r6sim.geometry import MapGeometry
+    data = json.load(open(MAP, encoding="utf-8"))
+    g = MapGeometry(data)
+    stairs = {c for cs in g.open_floor.values() for c, (_, _, st) in cs.items() if st}
+    assert len(stairs) >= 40
+    hatch = {(math.floor(p["x"] / CELL), math.floor(p["y"] / CELL)) for p in g.portals.values() if p["kind"] == "hatch"}
+    assert not (hatch & {c for cs in g.open_floor.values() for c in cs})
+    # oben im Flur, unten 7,5 m vom Treppenfuß: nur durch das Loch zu sehen
+    up, low = ((0.75, 25.25), "f2_west_hall", 1), ((9.25, 25.25), "gaming_hall", 0)
+    assert g.see_open_floor(*up, *low, set())
+    assert g.los(*up, *low, set()) and g.los(*low, *up, set())
+    # der Treppenlauf selbst verdeckt: oben vor dem Loch, unten hinter dem Treppenkopf
+    assert not g.see_open_floor(*up, (5.75, 25.25), "gaming_hall", 0, set())
+    # Räume ohne Loch dazwischen sehen sich nie
+    a, b = "dining", "b_hall"
+    assert not any(g.los(p, a, 0, q, b, -1, set()) for p in g.cells[a][::2] for q in g.cells[b][::2])
+
+
+def test_railings_are_open():
+    """Geländer sind Handlauf, Knieleiste und Pfosten, keine Platten: man sieht hindurch."""
+    _, boxes = _build()
+    rails = [x for x in boxes if x["kind"] == "railing"]
+    assert rails
+    for x in rails:
+        sx, sy, sz = x["size"]
+        assert sz <= 0.1 or max(sx, sy) <= 0.1, (x["name"], x["size"])
