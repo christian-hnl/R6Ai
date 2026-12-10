@@ -57,7 +57,9 @@ STILL_BASE = 0.1  # Grundneigung, beim Halten bewusst stillzustehen
 # sie kaum noch zu hören oder zu sehen (Angriff gewinnt dann ~41 % statt ~47-50 %, Scorecard)
 DEF_STILL = 0.5
 CONTACT_SPEED = 2.0   # m/s: schneller geht niemand auf einen bekannten Gegner im Nachbarraum zu [B, eigene Replays]
-OPEN_RUN = 0.7    # Anteil der Angreifer, die gleich zum Gebäude laufen statt am Spawn zu drohnen [S, an Replays geeicht]
+WATCH_KEEP = (4.0, 9.0)   # s: so lange bleibt ein Haltewinkel ohne neue Info [S, an Replays geeicht]
+WATCH_INFO_GAP = 4.0      # s: frühestens so lange nach der letzten Wahl dreht fremde Info den Haltewinkel [S]
+OPEN_RUN = 0.9    # Anteil der Angreifer, die gleich zum Gebäude laufen statt am Spawn zu drohnen [S, an Replays geeicht]
 LISTEN_MAX = 4    # so oft pro Runde bleibt man höchstens stehen, um auf Schritte nebenan zu lauschen [S]
 LISTEN_KINDS = ("step", "crawl", "climb", "rappel", "barricade", "hole", "breach", "wire")
 PREP_LEAD = 4.0   # so viele Sekunden vor dem Reingehen am Eingang sein (Sichtloch, sammeln)
@@ -99,6 +101,7 @@ class Brain:
         self.speed_pick = (None, -1.0)   # gewähltes Lauftempo bleibt ein paar Sekunden gleich
         self.sprint_roll = self.rng.random()
         self.watch_pick = (None, -1.0, None, -1.0)
+        self.watch_t = -1e9
         self.aim_choice: dict[int, str] = {}     # pro Gegner: auf Kopf oder Körper zielen
         self.hw_play: bool | None = None        # spielt diese Runde den harten Durchbruch im Team
         self.hw_wait = 25.0                      # so lange wartet man an der Wand aufeinander (s)
@@ -334,9 +337,15 @@ class Brain:
             # Pre-Aim-Winkel bleibt ein paar Sekunden, außer es kommt neue Info (sonst zuckt der Blick)
             newest = max((e.t for e in self.known.values()), default=-1.0)
             w, until, room, info_t = self.watch_pick
-            if room != obs.me.room or obs.t >= until or newest > info_t:
+            # neue Info (Callout, Kamera, Geräusch eines Mitspielers) dreht den Blick nicht jedes Mal sofort
+            # um: nach einer Wahl bleibt der Winkel mindestens WATCH_INFO_GAP s, außer man hört selbst etwas
+            fresh = newest > info_t and (obs.t >= self.watch_t + WATCH_INFO_GAP or bool(self.heard_now))
+            if room != obs.me.room or obs.t >= until or fresh:
+                self.watch_t = obs.t
                 w = self._watch(obs)
-                self.watch_pick = (w, obs.t + self.rng.uniform(2.0, 5.0) * (1.4 - 0.6 * self.skill),
+                # Menschen halten einen Winkel lange (im Stand 92 % der Bilder ohne jede Drehung): ohne neue
+                # Info wird der Haltewinkel nur alle paar Sekunden neu überlegt (WATCH_KEEP)
+                self.watch_pick = (w, obs.t + self.rng.uniform(*WATCH_KEEP) * (1.4 - 0.6 * self.skill),
                                    obs.me.room, newest)
             a.watch = w
         self._face(obs, a)
@@ -625,8 +634,9 @@ class Brain:
         laufend weiter und klärt Raum für Raum auf, statt geparkt zu stehen). So spät wie nötig zum
         Eingang vorrücken, dort noch Arbeit erledigen (Sichtloch in eine weiche Außenwand) und
         dann rein, ohne am Eingang herumzustehen."""
-        if self.lone or self.strat == "rush" or obs.planted:
+        if self.strat == "rush" or obs.planted:
             return False
+        # Einzelgänger warten auch nicht am Spawn: sie laufen zu ihrem eigenen Eingang und drohnen dort
         stage, entry, travel = self._entry(obs)
         if stage is None or entry is None:
             return False

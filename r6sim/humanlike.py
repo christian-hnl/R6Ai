@@ -25,7 +25,7 @@ from r6brain import RANKS, Layout
 from r6brain.motion import default_motion
 from r6data.behavior import FILE as BEHAVIOR_FILE, YAW_TO_HEADING, load_dir as load_rounds, measure as measure_behavior, table
 from r6data.train_motion import hists, load_dir, round_rows
-from r6sim.sim import DT, simulate_round
+from r6sim.sim import DT, FLOOR_H, simulate_round
 
 import numpy as np
 
@@ -51,7 +51,9 @@ def to_round(res) -> dict:
     frames = []
     for fr in res.replay["frames"]:
         yaw = fr["yaw"]
-        frames.append({"t": fr["t"], "agents": [[g[0], g[2], g[3], g[4], math.degrees(yaw[g[0]]) - YAW_TO_HEADING]
+        # Höhe in Metern wie in den echten Runden (der Simulator zählt Etagen): sonst zählten Kills über
+        # Etagen erst ab 1,5 Etagen Unterschied und Höhenwechsel auf Treppen fast nie
+        frames.append({"t": fr["t"], "agents": [[g[0], g[2], g[3], g[4] * FLOOR_H, math.degrees(yaw[g[0]]) - YAW_TO_HEADING]
                                                 for g in fr["agents"] if g[7] and g[0] in yaw]})
     return {"fps": round(1 / DT), "players": [{"slot": a[0], "side": a[1]} for a in res.agents],
             "events": [{"type": "kill", "t": k[0], "killer": k[1], "victim": k[3]} for k in res.kills],
@@ -143,7 +145,7 @@ def main():
             bots = detail(args.rounds, pool)
         print(f"Menschen: {human['rounds']} Runden, {human['kills']} Kills | Bots: {bots['rounds']} Runden, "
               f"{bots['kills']} Kills")
-        print(table({"Menschen": human, "Bots": bots}))
+        print(table({"Menschen": human, "Bots": bots}, ref="Menschen"))
         if args.json:
             Path(args.json).write_text(json.dumps({"human": human, "bots": bots}, indent=1), encoding="utf-8")
         return

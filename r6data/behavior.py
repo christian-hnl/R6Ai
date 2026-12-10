@@ -174,17 +174,42 @@ LABELS = [
 ]
 
 
+def gap(key: str, human: float, bot: float) -> float:
+    """Abstand einer Bot-Kennzahl zur menschlichen, 0 = gleich, 1 = völlig daneben (gedeckelt). Relativ zum
+    Menschenwert; bei Anteilen nahe null zählt ein Sockel von 5 Prozentpunkten, damit 0,1 % gegen 0 % nicht
+    als riesiger Fehler zählt."""
+    unit = next(u for k, _, u in LABELS if k == key)
+    if human != human or bot != bot:
+        return float("nan")
+    floor = 0.05 if unit == "%" else 0.5
+    return round(min(1.0, abs(bot - human) / max(abs(human), floor)), 3)
+
+
+def score(human: dict, bots: dict) -> dict:
+    """Menschlichkeit über alle Kennzahlen: mittlerer Abstand und wie viele innerhalb von 20 % liegen."""
+    g = [gap(k, human[k], bots[k]) for k, _, _ in LABELS]
+    g = [x for x in g if x == x]
+    return {"mean_gap": round(float(np.mean(g)), 3), "within_20": sum(x <= 0.2 for x in g), "n": len(g)}
+
+
 def fmt(v: float, unit: str) -> str:
     if v != v:
         return "–"
     return f"{100 * v:.1f} %" if unit == "%" else f"{v:g} {unit}".strip()
 
 
-def table(cols: dict[str, dict]) -> str:
+def table(cols: dict[str, dict], ref: str | None = None) -> str:
+    """Kennzahlen nebeneinander; mit ref (Name der Menschen-Spalte) dahinter der Abstand jeder Bot-Spalte."""
     names = list(cols)
-    lines = [f"{'':<38}" + "".join(f"{n:>16}" for n in names)]
+    others = [n for n in names if ref and n != ref]
+    lines = [f"{'':<38}" + "".join(f"{n:>16}" for n in names) + "".join(f"{'Abstand ' + n:>16}" for n in others)]
     for key, label, unit in LABELS:
-        lines.append(f"{label:<38}" + "".join(f"{fmt(cols[n][key], unit):>16}" for n in names))
+        lines.append(f"{label:<38}" + "".join(f"{fmt(cols[n][key], unit):>16}" for n in names)
+                     + "".join(f"{gap(key, cols[ref][key], cols[n][key]):>16.2f}" for n in others))
+    for n in others:
+        sc = score(cols[ref], cols[n])
+        lines.append(f"{n}: mittlerer Abstand {sc['mean_gap']:.3f}, {sc['within_20']} von {sc['n']} Kennzahlen "
+                     f"innerhalb von 20 % der Menschen")
     return "\n".join(lines)
 
 

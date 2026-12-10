@@ -352,6 +352,55 @@ einzelne Felder schwanken um ±7 Punkte).
   denselben Räumen.
 - **Drehen im Stand:** 81 % statt 92 % der Bilder ohne Drehung; der Rest sind Wechsel des gehaltenen Winkels.
 
+### 10.4 Zweiter Umbau: näher an den Menschen (10.12.2026)
+
+Ziel: Bots so nah wie möglich an die gemessenen Menschen. Gemessen mit `python -m r6sim.humanlike --detail
+--rounds 240`, das jetzt hinter jeder Kennzahl den **Abstand** zum Menschen zeigt (0 = gleich, 1 = völlig
+daneben; relativ zum Menschenwert, bei Anteilen mit 5 Prozentpunkten Sockel) und am Ende den mittleren Abstand.
+
+**Messfehler behoben:** Der Simulator zählt die Höhe in Etagen, die echten Runden in Metern. Die Bot-Seite
+rechnet jetzt in Meter um (`r6sim/humanlike.py`). Vorher galten Kills über Etagen erst ab 1,5 Etagen
+Unterschied: Die alten 0,2 % „Kills über Etagen“ und 0,0 % „Höhenwechsel“ waren ein Messartefakt. Richtig
+gemessen liegen die Bots bei 14 % bzw. 1,1 %.
+
+| Messgröße | Menschen | Bots vorher (richtig gemessen) | Bots jetzt |
+|---|---|---|---|
+| Angreifer erste 30 s: rennt | 28.8 % | 13.4 % | 20.4 % |
+| Angreifer erste 30 s: steht | 29.3 % | 61.0 % | 48.0 % |
+| steht, Angriff | 34.4 % | 47.5 % | 39.3 % |
+| Steh-Phase Median | 0.4 s | 0.75 s | 0.5 s |
+| Laufstück Median | 1 s | 1.5 s | 1.25 s |
+| Wechsel Stehen/Laufen pro Minute | 31.9 | 25.7 | 30.3 |
+| im Stand ohne Drehung | 92.4 % | 80.5 % | 90.5 % |
+| Drehung im Stand, 95 % | 5 °/s | 100.8 °/s | 45.8 °/s |
+| seitwärts bei Sprinttempo | 0.1 % | 4.7 % | 0.0 % |
+| Kills unter 5 m | 15.9 % | 29.8 % | 27.1 % |
+| Fadenkreuz-Abstand 1 s vor Kill | 5.79 ° | 4.51 ° | 5.6 ° |
+| Killer lief schnell (Sekunde davor) | 12.9 % | 24.0 % | 11.1 % |
+| Killer stirbt binnen 5 s | 7.8 % | 11.6 % | 10.3 % |
+| **mittlerer Abstand (32 Kennzahlen)** | 0 | **0.415** | **0.300** |
+| **Kennzahlen innerhalb von 20 %** | 32 | **9** | **14** |
+
+Was gebaut wurde (Regler in `r6sim/sim.py` bzw. `r6brain/brain.py`):
+
+| Verhalten | Umsetzung |
+|---|---|
+| Im Stand in einem Zug schwenken | Wer steht, dreht nicht mehr langsam über mehrere Ticks hinüber, sondern schwenkt sofort auf den neuen Winkel (`Round._aim_yaw`) |
+| Neuer Winkel mit Schritt | Muss im Stand mehr als ~30° umgeschwenkt werden (`TURN_STEP`), macht der Bot dabei einen kleinen Schritt zur Seite und schaut währenddessen schon auf den neuen Winkel (`Agent.shift_until`, `shift_aim`, `Round._drift`) |
+| Winkel länger halten | Haltepunkt wird seltener neu gesetzt (`HOLD_XH_KEEP` 8 → 20 s), Haltewinkel ohne neue Info 4 bis 9 s (`WATCH_KEEP`), fremde Info dreht ihn frühestens nach 4 s wieder (`WATCH_INFO_GAP`), eigene Geräusche sofort |
+| Kein Seitwärts-Sprint | Liegt der nächste Wegpunkt mehr als ~57° neben dem Blick (`SIDE_OFF`), höchstens 3,4 m/s (`SIDE_SPEED`), bis gedreht ist (`Round._walk`); der Blick schaut so weit voraus, wie der Bot im nächsten Tick kommt (`Round._ahead`) |
+| Duell mit angelegter Waffe | Wer hält und einen Gegner im Bild hat, nimmt Deckung oder Platz nur noch mit `FIGHT_SPEED` ein; pro Gegner swingt ein Teil offensiv mit vollem Tempo (`SWING` + 0,4 × overpeek) |
+| Winkel mit Abstand halten | Halter suchen ihren Platz mindestens `HOLD_DEEP` (5 m) vom bewachten Durchgang entfernt, wenn der Raum es hergibt |
+| Angreifer am Anfang in Bewegung | `OPEN_RUN` 0,7 → 0,9, Platzwechsel draußen alle 2,5 bis 7 s (`OUT_MOVE`), Einzelgänger laufen zu ihrem Eingang statt am Spawn zu warten |
+
+Spielstärke: Angriff gewinnt 45,2 % statt 42,1 % (je 960 Runden, alle Ränge, beide Karten, gleiche Seeds;
+das Rauschen liegt bei etwa ±3 Punkten).
+
+Weiter offen: Drehen im Stand (95-%-Wert 46 statt 5 °/s; der Rest sind Bots, die bewusst lautlos stehen und
+trotzdem auf neue Info umschwenken), Gefechte ballen sich (nächster Kill binnen 3 s 31 statt 19,5 %),
+Verteidiger rennen selten (3 statt 8 %) und stehen zu dicht (5,4 statt 9 m), Kills über Etagen jetzt zu oft
+(13 statt 9 %), Rundendauer 98 statt 131 s, Anlauf weiterhin durch die kurzen Wege von den Spawns begrenzt.
+
 ---
 
 ## 11. Zielen und Bewegung: ergänzende Recherche (08.12.2026)
