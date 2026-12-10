@@ -4,9 +4,9 @@ import math
 import os
 
 from r6brain import Layout
-from r6data.behavior import FILE, LABELS, measure, table
+from r6data.behavior import FILE, LABELS, gap, measure, score, table
 from r6sim.humanlike import to_round
-from r6sim.sim import ACCEL, DT, SPRINT_LOOK, simulate_round
+from r6sim.sim import ACCEL, DT, FLOOR_H, SIDE_OFF, SIDE_SPEED, SPRINT_LOOK, simulate_round
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAP = os.path.join(ROOT, "maps", "lagerhaus.json")
@@ -83,3 +83,28 @@ def test_bots_behave_closer_to_humans():
     assert m["switch_per_min"] > 19
     assert m["still_bout_med"] <= 1.0
     assert abs(m["turn_still_zero"] - ref["turn_still_zero"]) < 0.2
+
+
+def test_gap_and_score():
+    # relativ zum Menschenwert, gedeckelt bei 1; Anteile nahe null mit 5 Prozentpunkten Sockel
+    assert gap("kill_dist_med", 10.0, 8.0) == 0.2
+    assert gap("fast_sideways", 0.001, 0.0) < 0.05
+    assert gap("turn_still_p95", 5.0, 100.0) == 1.0
+    h = json.loads(open(FILE, encoding="utf-8").read())
+    sc = score(h, h)
+    assert sc["mean_gap"] == 0.0 and sc["within_20"] == sc["n"] == len(LABELS)
+    assert "mittlerer Abstand" in table({"M": h, "B": h}, ref="M")
+
+
+def test_bot_height_in_metres_and_no_sideways_sprint():
+    L = Layout.load(os.path.join(ROOT, "maps", "chalet_approx.json"))
+    res = simulate_round(L, "gold", "gold", 11, record=True)
+    rnd = to_round(res)
+    floors = {g[4] for fr in res.replay["frames"] for g in fr["agents"]}
+    zs = {a[3] for fr in rnd["frames"] for a in fr["agents"]}
+    # die Messung rechnet Etagen in Meter um wie in den echten Runden
+    if max(floors) >= 1:
+        assert max(zs) >= FLOOR_H * 0.99
+    m = measure([rnd])
+    assert m["fast_sideways"] != m["fast_sideways"] or m["fast_sideways"] <= 0.02
+    assert SIDE_SPEED < SPRINT_LOOK and 0.8 < SIDE_OFF < 1.3
