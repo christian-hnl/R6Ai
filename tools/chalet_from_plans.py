@@ -269,8 +269,12 @@ link("patio", "solarium", "window", at=(990, 775), w=2.0, guess=True)
 # ====================================================================== Treppen
 # Main Stairs: nur EG <-> Keller. Ins OG führen nur Library Stairs (West) und Trophy Stairs (Nord).
 stairs("b_hall", "f_lobby", (870, 395), (870, 335))
-stairs("b_blue", "gaming_hall", (632, 581), (570, 581))
-stairs("gaming_hall", "f2_west_hall", (575, 548), (645, 548))
+# Library Stairs (West): im Spiel ein Treppenhaus mit Wendepodest an der Westwand, man betritt es auf
+# jeder Etage vom Flur im Osten. Hier ein gerader Lauf je Etage, darum liegt der Antritt im EG für
+# beide Läufe am Flur (Osten). Andersherum (Antritt am Podest im Westen) kam man im EG nur quer über
+# das Treppenloch oder durch den anderen Lauf an die Treppe.
+stairs("b_blue", "gaming_hall", (570, 581), (632, 581))
+stairs("gaming_hall", "f2_west_hall", (645, 548), (575, 548))
 stairs("trophy", "f2_north", (865, 60), (950, 60))
 
 # ====================================================================== Luken (nur nach unten)

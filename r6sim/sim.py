@@ -10,7 +10,7 @@ from r6brain import (Action, AgentView, EnemyInfo, Layout, Observation, individu
 from r6brain.personality import Personality, sample_personality
 from r6brain.layout import CROSS_COST
 from r6sim.geometry import MapGeometry
-from r6sim.blockout import FLOOR_H
+from r6sim.blockout import FLOOR_H, WIN_SILL, Builder
 from r6sim import crosshair as xh
 from r6sim.aim import BODY_AIM, SHOT_CONE, TRADE_WINDOW, Aim, aim_point, hit_zone, zones
 from r6sim.weapons import (BUILDS, LIMB_FACTOR, RESERVE_MAGS, SPRINT_OUT, SUPPRESSOR_BLIND, SUPPRESSOR_LOUD,
@@ -85,6 +85,7 @@ TRACK_KEEP = 1.5        # s: so lange nach einer kurzen Verdeckung hat man dense
 REACQUIRE = 0.1         # s: Nachziehen aufs wieder sichtbare Ziel, das man verfolgt hat [S]
 FOV_KEEP = 1.0          # so lange bleibt ein Kontakt bestehen, nachdem er aus dem Bild gewandert ist [S]
 TRANSIT_SPEED = 3.0     # so schnell geht es höchstens über Leiter, Seil oder Stufe (m/s im Grundriss) [S]
+WIN_STAND = 0.55        # so weit vor der Wand bleibt man am Fenster stehen (Brüstung, Seil hängt bei 0,4 m)
 TRANSIT_FLOOR = 1.2     # und so lange dauert jede Etage Höhenunterschied mindestens (s) [S]
 # Leiter: hoch mit beiden Händen an den Sprossen (~1 m/s), runter schneller (rutschen/greifen).
 # Auf der Leiter kann man nicht schießen und ist gut zu hören. [S]
@@ -142,6 +143,9 @@ class Agent:
     vel: float = 0.0                            # tatsächliches Tempo im letzten Tick (m/s), für das Anlaufen
     route_key: tuple | None = None
     stair: tuple | None = None  # ((x, y, Etage) unten/oben) solange man auf der Treppe ist
+    tz: float | None = None     # Höhe auf dem Übergang (Etagen), zusammen mit x, y gesetzt
+    arc: tuple | None = None    # Fenster: (Brüstungshöhe in Etagen, Anteil hoch, Anteil hoch + hinüber) des Übergangs
+    ramp: tuple | None = None   # Schlüssel der Verbindung, solange man auf deren Rampe läuft (Tür höher/tiefer als draußen)
     wp_switch: int = 2          # bei wie vielen restlichen Wegpunkten der Raum wechselt
     prev_room: str | None = None
     arrive_at: float = 0.0      # Angreifer: Anmarsch vom (weiter entfernten) Spawn
@@ -469,6 +473,7 @@ class Round:
         while self.t < -1e-9:
             for d in defs:
                 self._prep_step(d)
+                self._off_walls(d)
             self._drones_step()
             if self.record:
                 self.prep_frames.append({"t": round(self.t, 2), "agents": [
@@ -1733,6 +1738,7 @@ class Round:
         for a in alive:
             self._hands(a, actions[a.id])
             self._move(a, actions[a.id])
+            self._off_walls(a)
         if not self.planted:
             if self.planting_room:
                 self.plant_possible = self.plant_tried = True
@@ -1880,15 +1886,16 @@ class Round:
         a.wp, a.wp_room, a.stair = [], None, None
         bottom, room = (p1, nxt) if p1[2] < p0[2] else (p0, a.room)
         if dead:
-            a.transit = None
+            a.transit = a.arc = a.tz = None
             if room != a.room:
                 self._enter(a, room, link, (bottom[0], bottom[1]), 0.0)
             a.x, a.y = bottom[0], bottom[1]
             return
-        u = min(1.0, max(0.0, (self.t - t0) / max(t1 - t0, DT)))
-        z = p0[2] + (p1[2] - p0[2]) * u
+        z = a.tz if a.tz is not None else self._transit_at(a)[2]
+        a.arc = None
         dur = max(self.FALL_TIME, math.hypot(bottom[0] - a.x, bottom[1] - a.y) / TRANSIT_SPEED)
         a.transit = (self.t, self.t + dur, (a.x, a.y, z), bottom, room, link)
+        a.tz = z
         a.busy_until = a.transit[1]
 
     def _down(self, by: Agent, e: Agent):
@@ -1937,13 +1944,15 @@ class Round:
             # statt am Durchgang zu springen
             t0, t1, p0, p1, nxt, link = a.transit
             u = min(1.0, max(0.0, (self.t - t0) / max(t1 - t0, DT)))
-            a.x, a.y = p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u
+            a.x, a.y, a.tz = self._transit_at(a)
             a.moving = True
             if u >= 1.0:
-                a.transit = None
+                a.transit = a.arc = a.tz = None
                 self._enter(a, nxt, link, (p1[0], p1[1]), 0.0)
                 if a.wp:
                     a.wp.pop(0)
+                if a.ramp is not None and a.ramp == getattr(link, "key", None) and nxt == self.G.ramps[a.ramp]["room"]:
+                    a.wp.insert(0, self.G.ramps[a.ramp]["outer"])
                 if len(a.wp) <= 1:
                     a.stair = None
                 if not a.wp:
@@ -2038,6 +2047,19 @@ class Round:
                     if len(a.wp) <= 1:
                         a.stair = None
                 return
+        if a.ramp is not None and a.wp and a.wp[0] == self.G.ramps[a.ramp]["outer"] and self._ramp_on(a) is not None:
+            # auf der Rampe nach draußen (oder umentschieden): erst bis zu ihrem freien Ende, nicht seitlich
+            # hinunter; wer hält, bleibt auf der Rampe stehen
+            if act.hold:
+                return
+            step = SPEED.get(act.speed, 2.8) * BUILDS[a.build].speed * DT
+            if self._walk(a, a.wp[0][0], a.wp[0][1], step, direct=True):
+                a.wp.pop(0)
+                a.ramp = None
+                if not a.wp:
+                    a.wp_room = None
+            a.moving = True
+            return
         if act.hold or not act.path or a.room not in act.path:
             # im Duell (Gegner im Bild, man hält): Deckung oder Platz nur langsam mit angelegter Waffe
             # einnehmen, nicht hinlaufen (Menschen: 87 % der Killer standen oder gingen langsam)
@@ -2076,6 +2098,12 @@ class Round:
             elif link.kind == "soft_wall" and link.key in self.D.walls:
                 x0, y0, x1, y1, _ = self.D.walls[link.key]
                 pts = [((x0 + x1) / 2, (y0 + y1) / 2)]      # an die Wand selbst, nicht zur Tür daneben
+            own = self.G.portals.get(link.key)
+            if own and len(link.key) > 2 and own.get("kind") != "stairs" and "x" in own and len(pts) == 1 \
+                    and not (link.kind == "soft_wall" and link.key in self.D.walls):
+                pts = [(own["x"], own["y"])]    # zweite Tür/zweites Fenster zwischen denselben Räumen: die eigene Stelle
+            if link.kind == "window" and len(pts) == 1:
+                pts = [self._window_stand(a, link, nxt, pts[0])]
             a.wp_via = link.key
             if len(pts) == 2:
                 # Treppe: Raumwechsel auf halber Höhe, dann weiter bis zum Treppenende
@@ -2084,9 +2112,25 @@ class Round:
                 a.wp_switch = 3
                 a.stair = ((pts[0][0], pts[0][1], a.floor), (pts[1][0], pts[1][1], self.L.rooms[nxt].floor))
             else:
-                a.wp = self._approach(a, nxt, link, pts[0]) + pts + [self._entry_spot(a, nxt, pts[0])]
+                rp = self.G.ramps.get(link.key)
+                on = self._ramp_on(a)
+                if rp and a.room == rp["room"]:
+                    # Tür liegt höher oder tiefer als das Gelände: erst ans freie Ende der Rampe, dann
+                    # die Rampe entlang zur Tür (nicht von der Seite durch den Graben oder unter der Rampe).
+                    # Wer schon auf dieser Rampe steht, geht gleich weiter zur Tür.
+                    here = on is not None and on[0] == link.key
+                    a.wp = ([] if here else [rp["outer"]]) + pts + [self._entry_spot(a, nxt, pts[0])]
+                    a.ramp = link.key if here else None
+                else:
+                    a.wp = self._approach(a, nxt, link, pts[0]) + pts + [self._entry_spot(a, nxt, pts[0])]
+                    a.ramp = None
                 a.wp_switch = 2
                 a.stair = None
+                if on is not None and a.ramp != on[0]:
+                    # mitten auf einer Rampe umentschieden: erst zu ihrem freien Ende, nicht seitlich hinunter
+                    a.ramp = on[0]
+                    if a.wp[0] != self.G.ramps[on[0]]["outer"]:
+                        a.wp.insert(0, self.G.ramps[on[0]]["outer"])
             a.wp_room = nxt
         speed = SPEED.get(act.speed, 2.8) if act.speed_ms is None else min(act.speed_ms, SPEED["sprint"] + 0.3)
         if act.engage is not None and act.engage in a.contacts and act.path[-1] == self.agents[act.engage].room:
@@ -2105,11 +2149,15 @@ class Round:
         tx, ty = a.wp[0]
         # auf der Treppe selbst geradeaus (der Lauf liegt in beiden Räumen)
         crossing = a.wp_switch == 3 and len(a.wp) in (2, 3)
+        rp = self.G.ramps.get(link.key) if self.G.ramps else None
         x0, y0 = a.x, a.y
-        if not self._walk(a, tx, ty, speed, direct=crossing):
+        if not self._walk(a, tx, ty, speed, direct=crossing or self._ramp_on(a) is not None):
             a.cover = None
             return
         # Wegpunkt erreicht
+        if rp and a.room == rp["room"] and len(a.wp) == a.wp_switch + 1 \
+                and math.hypot(tx - rp["outer"][0], ty - rp["outer"][1]) < 0.05:
+            a.ramp = link.key       # am freien Ende der Rampe angekommen: ab hier auf ihr entlang zur Tür
         if len(a.wp) == a.wp_switch and a.room != nxt:
             # am Durchgang: Wand/Treppe/Luke passieren
             if link.kind == "soft_wall" and link.key in self.destroyed:
@@ -2135,12 +2183,26 @@ class Round:
             ladder = self.G.ladder_end(a.room, nxt) if a.wp_switch == 2 else None
             if ladder:
                 into = ladder[1]    # auf der Leiter bis zum anderen Ende, nicht zur nächsten Zelle
-            gap = math.hypot(into[0] - a.x, into[1] - a.y)
             cross = CROSS_COST.get(link.kind, 0.3) * 0.6
+            if rp and a.wp_switch == 2:
+                # Rampe: der Höhenunterschied wird auf der Rampe gelaufen, an der Tür selbst nur der Schritt
+                # durch die Öffnung (kein Schweben an der Wand, keine doppelte Zeit). Nach draußen geht es
+                # von der Tür auf das Rampenende und von dort die Rampe entlang.
+                door_f = self.L.rooms[nxt if a.room == rp["room"] else a.room].floor
+                if nxt == rp["room"]:
+                    into = rp["door"]
+                dur = max(cross, math.hypot(into[0] - a.x, into[1] - a.y) / TRANSIT_SPEED)
+                a.busy_until = self.t + dur
+                a.transit = (self.t, a.busy_until, (a.x, a.y, door_f), (into[0], into[1], door_f), nxt, link)
+                a.arc, a.tz = None, door_f
+                a.ramp = link.key if nxt == rp["room"] else None
+                a.moving = True
+                return
+            gap = math.hypot(into[0] - a.x, into[1] - a.y)
             # mit vollem Sprintschritt plus Einstieg wäre man in einem Tick weiter als ein Mensch laufen kann:
             # dann zählt auch der kurze Einstieg als Hinübersteigen (kein Sprung im Replay)
             room_left = SPEED["sprint"] * 1.15 * DT + 0.1 - math.hypot(a.x - x0, a.y - y0)
-            if a.wp_switch == 2 and (gap > min(0.8, max(0.05, room_left)) or nf != a.floor):
+            if a.wp_switch == 2 and (gap > min(0.8, max(0.05, room_left)) or nf != a.floor or link.kind == "window"):
                 # der Einstieg liegt nicht direkt hier (Leiter, Abseilen, Geländestufe): hinübersteigen.
                 # Bis man drüben ankommt, ist man noch im alten Raum (am Seil hängt man draußen).
                 dur = cross
@@ -2165,6 +2227,18 @@ class Round:
                                         "link": [link.a, link.b], "t1": round(self.t + dur, 2)})
                 a.busy_until = self.t + dur
                 a.transit = (self.t, a.busy_until, (a.x, a.y, a.floor), (into[0], into[1], nf), nxt, link)
+                a.arc, a.tz = None, a.floor
+                if link.kind == "window":
+                    # durchs Fenster: vor der Wand hoch auf Brüstungshöhe (am Seil oder als Schwung), hinüber,
+                    # drinnen hinunter. Nicht schräg durch Brüstung und Decke.
+                    ins = [self.L.rooms[r].floor for r in (a.room, nxt) if not self.L.rooms[r].outside]
+                    fs = max(ins) if ins else max(a.floor, nf)
+                    zs = fs + WIN_SILL / FLOOR_H
+                    qa, qb = self._window_cross(a, link, fs, into)
+                    la = math.hypot(abs(zs - a.floor) * FLOOR_H, math.dist(qa, (a.x, a.y)))
+                    lb = math.dist(qa, qb)
+                    lc = math.hypot(abs(zs - nf) * FLOOR_H, math.dist(qb, into))
+                    a.arc = (zs, la / (la + lb + lc), (la + lb) / (la + lb + lc), qa, qb)
                 a.moving = True
                 return
             self._enter(a, nxt, link, into, cross)
@@ -2181,7 +2255,8 @@ class Round:
             # aber nur mit dem Rest des Schritts, sonst wäre man an jedem Wegpunkt doppelt so schnell
             rest = speed - math.hypot(a.x - x0, a.y - y0)
             if rest > 0.05:
-                self._walk(a, a.wp[0][0], a.wp[0][1], rest, direct=a.wp_switch == 3 and len(a.wp) in (2, 3))
+                self._walk(a, a.wp[0][0], a.wp[0][1], rest,
+                           direct=(a.wp_switch == 3 and len(a.wp) in (2, 3)) or self._ramp_on(a) is not None)
 
     def climbing(self, a: Agent) -> bool:
         """Hängt a gerade an einer Leiter?"""
@@ -2324,20 +2399,123 @@ class Round:
     def _floor_z(self, a: Agent):
         """Etage für die Darstellung; auf der Treppe anteilig zwischen den Etagen."""
         if a.transit and a.alive:
-            t0, t1, p0, p1 = a.transit[:4]
-            u = min(1.0, max(0.0, (self.t - t0) / max(t1 - t0, DT)))
-            return round(p0[2] + (p1[2] - p0[2]) * u, 2)
+            # die Höhe gehört zur Position desselben Ticks (am Fenster sonst schon im Abstieg, während man
+            # im Grundriss noch in der Öffnung ist)
+            return round(a.tz if a.tz is not None else self._transit_at(a)[2], 2)
+        on = self._ramp_on(a)
+        if on is not None:
+            return on[1]
         st = a.stair
         # nur auf dem Lauf selbst (zwischen unterem und oberem Ende), nicht schon auf dem Weg dorthin:
         # sonst schwebte ein Bot, der hinter dem Treppenende steht, eine Etage zu hoch
         if not st or not a.alive or not (a.wp_switch == 3 and len(a.wp) in (2, 3)):
-            return a.floor
+            return self._stand_z(a)
         if not self._on_stair(a):
-            return a.floor      # von der Treppe weggegangen (z. B. ins Gefecht): steht auf seiner Etage
+            return self._stand_z(a)     # von der Treppe weggegangen (z. B. ins Gefecht): steht auf seiner Etage
         (x0, y0, f0), (x1, y1, f1) = st
         L2 = (x1 - x0) ** 2 + (y1 - y0) ** 2 or 1.0
         u = max(0.0, min(1.0, ((a.x - x0) * (x1 - x0) + (a.y - y0) * (y1 - y0)) / L2))
         return round(f0 + (f1 - f0) * u, 2)
+
+    def _stand_z(self, a: Agent):
+        """Standhöhe abseits von Treppe, Rampe und Übergang (in Etagen): auf den ersten Stufen einer Treppe,
+        die man von der Seite betreten hat, die Stufenhöhe; draußen die Höhe des Geländes (Terrassen,
+        Böschung zur Einfahrt), sonst die Etage."""
+        for ax, ay, ux, uy, run, rise in self.G.stair_feet.get(a.room, ()):
+            x, y = a.x - ax, a.y - ay
+            sv, lat = x * ux + y * uy, -x * uy + y * ux
+            if 0.0 <= sv <= run and abs(lat) <= Builder.STAIR_W / 2 and rise * sv / run <= Builder.STEP_OVER:
+                return round(a.floor + rise * sv / run / FLOOR_H, 2)
+        if a.floor <= 0 and self.L.rooms[a.room].outside:
+            z = self.G.ground.get((math.floor(a.x / 0.5), math.floor(a.y / 0.5)))
+            if z is not None and abs(z - a.floor * FLOOR_H) <= 1.2:
+                return round(z / FLOOR_H, 3)
+        return a.floor
+
+    def _transit_at(self, a: Agent) -> tuple:
+        """Wo man auf dem Übergang gerade ist: (x, y, Höhe in Etagen). Gerade Linie, am Fenster in drei
+        Stücken (vor der Wand hoch auf Brüstungshöhe, gerade durch die Öffnung, drinnen hinunter)."""
+        t0, t1, p0, p1 = a.transit[:4]
+        u = min(1.0, max(0.0, (self.t - t0) / max(t1 - t0, DT)))
+        if a.arc is None:
+            return p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u, p0[2] + (p1[2] - p0[2]) * u
+        zs, ua, ub, qa, qb = a.arc
+        if u < ua:
+            v = u / ua
+            return p0[0] + (qa[0] - p0[0]) * v, p0[1] + (qa[1] - p0[1]) * v, p0[2] + (zs - p0[2]) * v
+        if u < ub:
+            v = (u - ua) / (ub - ua)
+            return qa[0] + (qb[0] - qa[0]) * v, qa[1] + (qb[1] - qa[1]) * v, zs
+        v = (u - ub) / max(1.0 - ub, 1e-9)
+        return qb[0] + (p1[0] - qb[0]) * v, qb[1] + (p1[1] - qb[1]) * v, zs + (p1[2] - zs) * v
+
+    def _window_stand(self, a: Agent, link, nxt: str, pt) -> tuple:
+        """Am Fenster bleibt man vor der Brüstung stehen (und hängt am Seil vor der Wand), nicht in der Wand.
+        Welche Seite die eigene ist, sagt die Zelle dort: sie gehört nicht zum Raum hinter dem Fenster."""
+        p = self.G.portals.get(link.key) or self.G.portals.get(tuple(sorted(link.key[:2]))) or {}
+        if p.get("orient") not in ("v", "h"):
+            c = self.G.nearest_cell(a.room, pt)
+            d = math.hypot(c[0] - pt[0], c[1] - pt[1]) or 1.0
+            return (pt[0] + (c[0] - pt[0]) / d * WIN_STAND, pt[1] + (c[1] - pt[1]) / d * WIN_STAND)
+        nx, ny = (1.0, 0.0) if p["orient"] == "v" else (0.0, 1.0)
+        cands = [(pt[0] + sg * nx * WIN_STAND, pt[1] + sg * ny * WIN_STAND) for sg in (1.0, -1.0)]
+        cell = lambda q: ((math.floor(q[0] / 0.5) + 0.5) * 0.5, (math.floor(q[1] / 0.5) + 0.5) * 0.5)
+        far, own = self.G.area.get(nxt, ()), self.G.area.get(a.room, ())
+        return min(cands, key=lambda q: (cell(q) in far, cell(q) not in own, math.dist(q, (a.x, a.y))))
+
+    def _window_cross(self, a: Agent, link, floor: int, into) -> tuple:
+        """Die zwei Punkte, zwischen denen man gerade durch die Fensteröffnung steigt: vor und hinter der
+        Wand, seitlich innerhalb der Öffnung (auch wenn der freie Platz drinnen schräg daneben liegt)."""
+        p = self.G.portals.get(link.key) or self.G.portals.get(tuple(sorted(link.key[:2]))) or {}
+        if p.get("orient") not in ("v", "h"):
+            return (a.x, a.y), into
+        k = 0 if p["orient"] == "v" else 1         # Achse quer zur Wand
+        wall, mid, half = p["x" if k == 0 else "y"], p["y" if k == 0 else "x"], 0.85
+        for x0, y0, x1, y1, *_ in self.G.sills.get(floor, ()):
+            lo, hi = ((y0, y1) if k == 0 else (x0, x1))
+            if abs((x0 if k == 0 else y0) - wall) < 0.05 and lo - 0.05 <= mid <= hi + 0.05:
+                mid, half = (lo + hi) / 2, (hi - lo) / 2
+                break
+        here = (a.x, a.y)
+        side = 1.0 if here[k] >= wall else -1.0
+        lat = mid + max(-(half - 0.35), min(half - 0.35, here[1 - k] - mid)) if half > 0.35 else mid
+        out = wall + side * max(0.35, abs(here[k] - wall))
+        qa = (out, lat) if k == 0 else (lat, out)
+        qb = (wall - side * 0.35, lat) if k == 0 else (lat, wall - side * 0.35)
+        return qa, qb
+
+    def _off_walls(self, a: Agent):
+        """Niemand steht in der Wand: nach jeder Bewegung den Körper von Wänden und Brüstungen abrücken
+        (nicht auf Treppe, Rampe, Leiter oder im Übergang: die liegen an oder in der Wandlinie)."""
+        if not a.alive or a.transit or self._ramp_on(a) is not None:
+            return
+        if a.stair and a.wp_switch == 3 and len(a.wp) in (2, 3):
+            return
+        a.x, a.y = self.G.wall_push(a.room, a.x, a.y, self.destroyed)
+
+    def _ramp_on(self, a: Agent):
+        """Steht a auf einer Rampe? Dann (Verbindung, Höhe dort in Etagen), sonst None. Die abgesenkte
+        Einfahrt gilt für jeden, der dort steht (der Boden ist die Rampe); auf der Rampe zu einer höheren
+        Tür steht nur, wer sie gerade benutzt, alle anderen gehen darunter durch. Nur ihr flaches Ende
+        (bis Stufenhöhe) überquert jeder obenauf statt durch die Platte."""
+        if not self.G.ramps or not a.alive:
+            return None
+        for key, rp in self.G.ramps.items():
+            if a.room != rp["room"]:
+                continue
+            raised = rp["z_door"] > rp["z_outer"]
+            (ox, oy), (dx, dy) = rp["outer"], rp["door"]
+            L2 = (dx - ox) ** 2 + (dy - oy) ** 2 or 1.0
+            u = ((a.x - ox) * (dx - ox) + (a.y - oy) * (dy - oy)) / L2
+            lat = abs((a.x - ox) * (dy - oy) - (a.y - oy) * (dx - ox)) / math.sqrt(L2)
+            # die Brücke ist so breit wie ihre Platte, der Graben der Einfahrt etwas breiter
+            if -0.02 <= u <= 1.05 and lat <= rp["w"] / 2 + (0.0 if raised else 0.15):
+                u = min(1.0, max(0.0, u))
+                z = rp["z_outer"] + (rp["z_door"] - rp["z_outer"]) * u
+                if raised and a.ramp != key and z - rp["z_outer"] > Builder.STEP_OVER:
+                    continue        # hier geht man unter der Rampe durch
+                return key, round(z / FLOOR_H, 2)
+        return None
 
     def _on_stair(self, a: Agent) -> bool:
         """Steht der Agent wirklich auf dem Treppenlauf (zwischen den Enden, nicht daneben)?"""
@@ -2376,7 +2554,10 @@ class Round:
             if off > SIDE_OFF:
                 step = SIDE_SPEED * DT
         while True:
-            while len(pts) > 1 and math.hypot(pts[0][0] - a.x, pts[0][1] - a.y) <= 0.3:
+            # Zwischenpunkt schon 0,3 m vorher abhaken, aber nur, wenn es von hier aus frei weitergeht:
+            # sonst schneidet man die Ecke und streift die Wand oder die Kante eines Treppenlochs
+            while len(pts) > 1 and math.hypot(pts[0][0] - a.x, pts[0][1] - a.y) <= 0.3 \
+                    and self.G._clear_body((a.x, a.y), pts[1], a.room):
                 pts.pop(0)
             px, py = pts[0]
             d = math.hypot(px - a.x, py - a.y)

@@ -318,6 +318,14 @@ const FLOOR_DE = {'-1': 'Keller', '0': 'EG', '1': 'OG', '2': 'Dach'};
 let S = null, rankOn = new Set(['copper','gold','diamond','champion']);
 let evalOn = new Set(['learned','base']);
 let createArena = null, activeViewer = null;
+// Welches 3D-Modell gezeichnet wird: Standard ist das Sculta-Modell (kein Teil steckt in einem anderen)
+function modelNote(m) {
+  if (!m) return '';
+  const sc = m.source === 'sculta';
+  const tip = sc ? `Sculta-Modell: ${m.parts} Teile, ${m.trimmed} davon beschnitten, ${m.checked_pairs} Paare nachgemessen, keins steckt ineinander`
+    : `Das Sculta-Modell ${m.why === 'veraltet' ? 'passt nicht mehr zur Map' : 'fehlt'}: es werden die Quader gezeichnet. Neu bauen: python tools/sculta_chalet.py <Map> --install`;
+  return `<span title="${tip}" style="margin-left:8px;font-size:11px;opacity:.65;white-space:nowrap">Modell: ${sc ? 'Sculta' : 'Quader (' + (m.why || 'kein Sculta-Modell') + ')'}</span>`;
+}
 const viewers = [];
 
 // ================================================================== Viewer
@@ -402,7 +410,7 @@ class Viewer {
   }
   attach3D() {
     if (this.arena || !createArena) return;
-    try { this.arena = createArena(this.r.v3d, {onPick: id => this.select(id), onFloors: f => this.floors(f)}); }
+    try { this.arena = createArena(this.r.v3d, {onPick: id => this.select(id), onFloors: f => this.floors(f), onModel: m => { this.model3d = m; }}); }
     catch (e) { console.warn(e); this.fail3D(); return; }
     this.arena.setMode(this.mode);
     if (this.F) this.arena.setReplay(this.F);
@@ -453,7 +461,8 @@ class Viewer {
   floors(list) {
     const box = this.r.floors;
     box.innerHTML = [`<button class="btn on" data-f="auto" title="Beim Verfolgen automatisch die Etage des Spielers schneiden">Auto</button>`, `<button class="btn" data-f="">Alle</button>`]
-      .concat(list.map(f => `<button class="btn" data-f="${f}" title="Etagen darüber ausblenden">${FLOOR_DE[f] || 'E' + f}</button>`)).join('');
+      .concat(list.map(f => `<button class="btn" data-f="${f}" title="Etagen darüber ausblenden">${FLOOR_DE[f] || 'E' + f}</button>`)).join('')
+      + modelNote(this.model3d);
     box.onclick = e => {
       const d = e.target.dataset; if (!d || d.f === undefined) return;
       this.autoCut = d.f === 'auto'; this.cut = d.f === '' || d.f === 'auto' ? null : +d.f;

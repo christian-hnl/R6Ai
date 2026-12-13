@@ -117,6 +117,10 @@ class Builder:
         self.portals = {}                # (a, b) sortiert -> {"x", "y", "floor", "kind", ...}
         self.stair_cells = defaultdict(set)   # (unten, oben) -> Lochzellen über der Treppe (für Geländer)
         self.hatch_cells = defaultdict(set)   # room -> Zellen unter einer (geschlossenen) Luke
+        # Für die Laufwege: Zellen, auf denen niemand stehen kann (Treppenloch, Treppenkörper), je Etage;
+        # Geländehöhe je Außenzelle (Graben unter der Einfahrt, Damm unter der Rampe, Podest an der Treppe)
+        self.blocked: dict[int, set] = defaultdict(set)
+        self.ground_top: dict[tuple, float] = {}
 
     def z(self, rid):
         return self.rooms[rid]["floor"] * FLOOR_H
@@ -192,9 +196,11 @@ class Builder:
             elif l["kind"] == "overlook":
                 self._overlook(a, b, holes)
         self.stair_holes = holes
+        self._block_cells(holes)
         for floor in sorted(self.grid):
             self._walls(floor)
             self._floors(floor, holes)
+        self._block_ramps()
         self._roofs()
         self._stair_rails(holes)
         for p in self.data.get("props", []):
@@ -205,6 +211,61 @@ class Builder:
                      cover=p.get("height", "low"))
         self._ground()
         return self.boxes
+
+    HEAD_ROOM = 2.25      # unter der Treppe kann man durchgehen, sobald sie so hoch über dem Boden ist
+    STEP_OVER = 0.45      # bis zu dieser Höhe steigt man seitlich auf die Stufen, darüber steht man im Treppenkörper
+
+    def _block_cells(self, holes):
+        """Wo kann niemand stehen? Oben: Zellen ohne Boden (Treppenloch, Galerie; Luken sind zu und tragen).
+        Unten: Zellen im Treppenkörper (Stufen höher als ein Schritt, darunter noch keine Kopfhöhe).
+        Vorher liefen Bots quer über das Treppenloch und seitlich durch die Stufen."""
+        for rid, cs in holes.items():
+            r = self.rooms.get(rid)
+            if r is not None and not r.get("outside"):
+                self.blocked[r["floor"]] |= cs - self.hatch_cells.get(rid, set())
+        for p in self.portals.values():
+            if p.get("kind") != "stairs" or p.get("ladder") or "low" not in p:
+                continue
+            (ax, ay), (bx, by) = p["low"], p["high"]
+            run = math.hypot(bx - ax, by - ay)
+            if run < 1e-6:
+                continue
+            ux, uy = (bx - ax) / run, (by - ay) / run
+            lo, hi = self.rooms[p["low_room"]], self.rooms[p["high_room"]]
+            dz = self.z(hi["id"]) - self.z(lo["id"])
+            r = run + self.STAIR_W
+            for i in range(math.floor((min(ax, bx) - r) / CELL), math.ceil((max(ax, bx) + r) / CELL)):
+                for j in range(math.floor((min(ay, by) - r) / CELL), math.ceil((max(ay, by) + r) / CELL)):
+                    x, y = (i + 0.5) * CELL - ax, (j + 0.5) * CELL - ay
+                    s, lat = x * ux + y * uy, -x * uy + y * ux
+                    # auch Zellen, in die der Treppenkörper nur hineinragt (ab 5 cm): sonst läuft man an
+                    # der Kante entlang mit der Schulter durch die Stufen
+                    if abs(lat) > self.STAIR_W / 2 + CELL / 2 - 0.05 or not 0.0 <= s <= run:
+                        continue
+                    h = dz * s / run
+                    if self.STEP_OVER < h < self.HEAD_ROOM:
+                        self.blocked[lo["floor"]].add((i, j))
+
+    def _block_ramps(self):
+        """Rampe zu einer höheren Tür: quer darunter durch geht es erst, wo Kopfhöhe ist. (Die abgesenkte
+        Einfahrt regelt die Geländehöhe: dort liegt der Boden nicht auf der Höhe des Außenbereichs.)"""
+        for p in self.portals.values():
+            rp = p.get("ramp")
+            if not rp or rp["z_door"] <= rp["z_outer"]:
+                continue
+            (ax, ay), (bx, by) = rp["outer"], rp["door"]
+            run = math.hypot(bx - ax, by - ay)
+            ux, uy = (bx - ax) / run, (by - ay) / run
+            dz = rp["z_door"] - rp["z_outer"]
+            f = self.rooms[rp["room"]]["floor"]
+            r = run + rp["w"]
+            for i in range(math.floor((min(ax, bx) - r) / CELL), math.ceil((max(ax, bx) + r) / CELL)):
+                for j in range(math.floor((min(ay, by) - r) / CELL), math.ceil((max(ay, by) + r) / CELL)):
+                    x, y = (i + 0.5) * CELL - ax, (j + 0.5) * CELL - ay
+                    s, lat = x * ux + y * uy, -x * uy + y * ux
+                    if abs(lat) <= rp["w"] / 2 + 0.25 and 0.0 <= s <= run \
+                            and self.STEP_OVER < dz * s / run < self.HEAD_ROOM + 0.25:
+                        self.blocked[f].add((i, j))
 
     @staticmethod
     def _run_pt(key, s, e, at):
@@ -281,7 +342,10 @@ class Builder:
                     sign = -1 if g.get((key[1], math.floor(c / CELL))) == ins["id"] else 1
                 else:
                     sign = -1 if g.get((math.floor(c / CELL), key[1])) == ins["id"] else 1
-                self._path(ins, out, px, py, key[0], sign, kind, w)
+                ramp = self._path(ins, out, px, py, key[0], sign, kind, w)
+                if ramp:
+                    # Rampe (Tür liegt höher oder tiefer als draußen): die Sim läuft sie entlang
+                    self.portals[link_key(l)]["ramp"] = ramp
         # Wo endet ein Wandlauf, ohne dass auf derselben Linie ein anderer weitergeht? Dort trifft er
         # auf eine Querwand oder eine Außenecke: ohne Verlängerung bliebe an der Ecke ein Spalt
         # von halber Wandstärke (Licht und Blicke fielen durch die Ecke).
@@ -398,7 +462,7 @@ class Builder:
         off = WALL_T / 2 + 0.05
         if kind == "window":
             if abs(dz) < 0.1:
-                return
+                return None
             # Seil 0,4 m vor der Wand, vom Fenster bis zum Boden oder bis zum Dach darunter
             x, y = (px + sign * 0.4, py) if orient == "v" else (px, py + sign * 0.4)
             bottom = self.z(out["id"])
@@ -410,17 +474,33 @@ class Builder:
             top = self.z(ins["id"]) + WIN_TOP
             self.box(f"rope_{ins['id']}_{out['id']}_{len(self.boxes)}", "Außen", "path", x, y, bottom, top,
                      0.12, 0.12, link=f"{ins['id']}|{out['id']}", rope=True)
-            return
+            return None
         length = max(3.0, abs(dz) * 1.8)
         if orient == "v":
             cx, cy, rot = px + sign * (off + length / 2), py, 0.0
+            door, outer = (px + sign * off, py), (px + sign * (off + length), py)
         else:
             cx, cy, rot = px, py + sign * (off + length / 2), math.pi / 2
+            door, outer = (px, py + sign * off), (px, py + sign * (off + length))
         z = self.z(ins["id"]) + dz / 2
         tilt = -math.atan2(dz, length) * sign
-        self.box(f"path_{ins['id']}_{out['id']}_{len(self.boxes)}", "Außen", "path", cx, cy, z - 0.1, z + 0.1,
-                 math.hypot(length, dz), min(1.8, max(0.8, width - 0.1)), rot=rot, tilt=tilt,
+        W = min(1.8, max(0.8, width - 0.1))
+        # Oberseite der Rampe liegt genau auf der Linie Tür - Wegende (darauf laufen die Bots)
+        tv = 0.1 / math.cos(tilt)
+        self.box(f"path_{ins['id']}_{out['id']}_{len(self.boxes)}", "Außen", "path", cx, cy, z - tv - 0.1, z - tv + 0.1,
+                 math.hypot(length, dz), W, rot=rot, tilt=tilt,
                  link=f"{ins['id']}|{out['id']}")
+        if abs(dz) < 0.3:
+            return None
+        if dz < 0:
+            # Türschwelle: die Rampe beginnt vor der Wand, der Boden endet in der Wandmitte. Dazwischen
+            # (in der Türöffnung) fehlte ein Streifen, durch den man nach unten sah.
+            sx, sy = ((px + door[0]) / 2, py) if orient == "v" else (px, (py + door[1]) / 2)
+            self.box(f"path_{ins['id']}_{out['id']}_schwelle_{len(self.boxes)}", "Außen", "path", sx, sy,
+                     self.z(ins["id"]) - 0.2, self.z(ins["id"]), off, W, rot=rot,
+                     link=f"{ins['id']}|{out['id']}", sill=True)
+        return {"door": door, "outer": outer, "z_door": self.z(ins["id"]), "z_outer": self.z(out["id"]),
+                "w": W, "room": out["id"]}
 
     def _cells_of(self, rid):
         f = self.rooms[rid]["floor"]
@@ -445,7 +525,7 @@ class Builder:
             "x": (i0 + n / 2) * CELL, "y": (j0 + n / 2) * CELL, "floor": upper["floor"], "kind": "hatch"}
         z = self.z(upper["id"])
         self.box(f"hatch_{upper['id']}_{lower['id']}", "Destructible", "hatch",
-                 (i0 + n / 2) * CELL, (j0 + n / 2) * CELL, z - SLAB, z - SLAB + 0.08, n * CELL, n * CELL,
+                 (i0 + n / 2) * CELL, (j0 + n / 2) * CELL, z - SLAB, z, n * CELL, n * CELL,
                  destructible=True, link=f"{upper['id']}|{lower['id']}")
 
     def _stair_line(self, lo, hi):
@@ -513,10 +593,13 @@ class Builder:
             "kind": "stairs", "low": ends[0], "high": ends[1], "low_room": lo["id"], "high_room": hi["id"]}
         # Loch in jedem Raum der oberen Etage, der über der Treppe liegt
         g = self.grid[hi["floor"]]
+        cut = set()
         for i in range(int(hole[0] / CELL), int(math.ceil(hole[2] / CELL))):
             for j in range(int(hole[1] / CELL), int(math.ceil(hole[3] / CELL))):
                 if (i, j) in g:
                     holes[g[(i, j)]].add((i, j))
+                    cut.add((i, j))
+        self._landing(hi, cut, ends[0], ends[1], f"{lo['id']}_{hi['id']}")
 
     def _stairs_on(self, lo, hi, line, holes):
         (ax, ay), (bx, by) = line
@@ -543,6 +626,27 @@ class Builder:
                 if g.get(c) == hi["id"]:
                     holes[hi["id"]].add(c)
                     self.stair_cells[(lo["id"], hi["id"])].add(c)
+        self._landing(hi, self.stair_cells[(lo["id"], hi["id"])], (ax, ay), (bx, by), f"{lo['id']}_{hi['id']}")
+
+    def _landing(self, hi, cells, low, high, name):
+        """Das Treppenloch endet an Zellgrenzen, die Treppe meist mitten in einer Zelle: zwischen der
+        letzten Stufe und dem Boden klaffte ein Spalt, über den die Bots liefen. Diesen Rest hinter dem
+        oberen Ende schließt ein Stück Boden (nur bei geraden Läufen längs x oder y)."""
+        (ax, ay), (bx, by) = low, high
+        if not cells or (abs(bx - ax) > 1e-6 and abs(by - ay) > 1e-6):
+            return
+        x0, x1 = min(c[0] for c in cells) * CELL, (max(c[0] for c in cells) + 1) * CELL
+        y0, y1 = min(c[1] for c in cells) * CELL, (max(c[1] for c in cells) + 1) * CELL
+        if abs(by - ay) <= 1e-6:
+            x0, x1 = (max(x0, bx), x1) if bx > ax else (x0, min(x1, bx))
+        else:
+            y0, y1 = (max(y0, by), y1) if by > ay else (y0, min(y1, by))
+        if x1 - x0 < 0.02 or y1 - y0 < 0.02:
+            return
+        z = self.z(hi["id"])
+        self.box(f"floor_{hi['id']}_podest_{name}", FLOOR_NAMES.get(hi["floor"], str(hi["floor"])), "floor",
+                 (x0 + x1) / 2, (y0 + y1) / 2, z - SLAB, z, x1 - x0, y1 - y0, room=hi["id"],
+                 room_name=hi.get("name", hi["id"]), landing=True)
 
     STAIR_W = 1.6
     RISE = 0.18
@@ -627,21 +731,40 @@ class Builder:
         # 1,5 m Laufsteg an der Kante zur Etage bleibt, der Rest ist offen
         ys = sorted({c[1] for c in over})
         keep = set(ys[:3])
-        holes[upper["id"]] |= {c for c in over if c[1] not in keep}
-        xs = [c[0] for c in over]
+        xs = sorted({c[0] for c in over})
+        # Geht der obere Raum hinter der Öffnung weiter, bleiben links und rechts Stege von 1,5 m:
+        # sonst wäre der hintere Teil nur quer durch die Luft zu erreichen
+        side = set(xs[:3]) | set(xs[-3:]) if any(c[1] > ys[-1] for c in cu) and len(xs) > 8 else set()
+        hole = {c for c in over if c[1] not in keep and c[0] not in side}
+        holes[upper["id"]] |= hole
         z = self.z(upper["id"])
-        yr = (ys[0] + 3) * CELL
         # Durchgang zum Runterspringen: an der Geländerkante, auf dem Laufsteg
         edge = sorted(c[0] for c in over if c[1] == ys[min(2, len(ys) - 1)])
         if edge:
             self.portals[tuple(sorted((upper["id"], lower["id"])))] = {
                 "x": (edge[len(edge) // 2] + 0.5) * CELL, "y": (ys[min(2, len(ys) - 1)] + 0.5) * CELL,
                 "floor": upper["floor"], "kind": "overlook"}
-        x0, x1 = min(xs) * CELL, (max(xs) + 1) * CELL
-        n = max(1, round((x1 - x0) / 1.0))
+        # Geländer an jeder Kante zwischen Öffnung und Boden des oberen Raums, in Stücken von etwa 1 m
+        lines = defaultdict(list)
+        for (i, j) in hole:
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                o = (i + di, j + dj)
+                if o in hole or o not in cu:
+                    continue
+                if di:
+                    lines[("v", i + (1 if di > 0 else 0))].append(j)
+                else:
+                    lines[("h", j + (1 if dj > 0 else 0))].append(i)
         posts = set()
-        for k in range(n):
-            self._rail(upper, (x0 + (x1 - x0) * k / n, yr), (x0 + (x1 - x0) * (k + 1) / n, yr), z, posts)
+        for (orient, pos), idx in sorted(lines.items()):
+            for a0, a1 in _runs(sorted(idx)):
+                n = max(1, round((a1 - a0) * CELL / 1.0))
+                for k in range(n):
+                    u0, u1 = (a0 + (a1 - a0) * k / n) * CELL, (a0 + (a1 - a0) * (k + 1) / n) * CELL
+                    if orient == "v":
+                        self._rail(upper, (pos * CELL, u0), (pos * CELL, u1), z, posts)
+                    else:
+                        self._rail(upper, (u0, pos * CELL), (u1, pos * CELL), z, posts)
 
     def _floors(self, floor, holes):
         g = self.grid[floor]
@@ -711,26 +834,63 @@ class Builder:
                 continue
             if b["kind"] == "stairs" and b["coll"] != "Außen":
                 continue
-            L, W = b["size"][0], b["size"][1]
-            run = L * math.cos(b["tilt"])
-            lk = b["props"].get("link", "")
-            ends_z = [self.z(r) for r in lk.split("|") if r in self.rooms]
-            zlow = (min(ends_z) if ends_z else b["loc"][2] - abs(L * math.sin(b["tilt"])) / 2) - 0.02
-            if abs(L * math.sin(b["tilt"])) < 0.3:
+            if abs(b["size"][0] * math.sin(b["tilt"])) < 0.3:
                 continue        # flacher Weg auf gleicher Höhe: Gelände bleibt
-            ca, sa = math.cos(b["rot"]), math.sin(b["rot"])
-            for k in range(int(run / CELL * 2) + 3):
-                t = k / (run / CELL * 2 + 2) - 0.5
-                for lat in (-W / 2 - 0.35, -W / 4, 0, W / 4, W / 2 + 0.35):
-                    x = b["loc"][0] + ca * run * t - sa * lat
-                    y = b["loc"][1] + sa * run * t + ca * lat
-                    groups[b["props"].get("link", b["name"])].append((x, y, zlow))
-        sunk = {}
-        for pts in groups.values():
-            zlow = min(p[2] for p in pts)
-            for i in range(math.floor(min(p[0] for p in pts) / CELL), math.floor(max(p[0] for p in pts) / CELL) + 1):
-                for j in range(math.floor(min(p[1] for p in pts) / CELL), math.floor(max(p[1] for p in pts) / CELL) + 1):
-                    sunk[(i, j)] = min(sunk.get((i, j), 1e9), zlow)
+            lk = b["props"].get("link", b["name"])
+            ends = [r for r in lk.split("|") if r in self.rooms]
+            if b["kind"] == "path" and len(ends) == 2 and self.z(ends[0]) > self.z(ends[1]):
+                continue        # Rampe hinauf zur Tür: eine Brücke über dem Gelände, kein Graben (auch nicht am Fuß)
+            groups[(lk, round(b["rot"], 2))].append(b)
+        # je Durchgang ein Streifen in Laufrichtung (zwei Garagentore = eine Einfahrt, keine Rippe
+        # dazwischen), nur unter dem Lauf selbst: vorher war es das achsparallele Rechteck um den Lauf,
+        # bei der schrägen Außentreppe also ein breiter Graben, über dem das obere Treppenende frei hing
+        strips = []
+        for (lk, _), bs in groups.items():
+            ca, sa = math.cos(bs[0]["rot"]), math.sin(bs[0]["rot"])
+            ends_z = [self.z(r) for r in lk.split("|") if r in self.rooms]
+            runs = []
+            for b in bs:
+                L, W = b["size"][0], b["size"][1]
+                run = L * math.cos(b["tilt"])
+                sc = b["loc"][0] * ca + b["loc"][1] * sa
+                lc = -b["loc"][0] * sa + b["loc"][1] * ca
+                tv = b["size"][2] / math.cos(b["tilt"])       # Dicke senkrecht gemessen
+                runs.append({"s0": sc - run / 2, "s1": sc + run / 2, "l0": lc - W / 2, "l1": lc + W / 2, "sc": sc,
+                             "under": b["loc"][2] - tv / 2, "tv": tv, "slope": -math.tan(b["tilt"])})
+            slope = runs[0]["slope"]
+            s0, s1 = min(r["s0"] for r in runs), max(r["s1"] for r in runs)
+            strips.append({"ca": ca, "sa": sa, "s0": s0, "s1": s1, "runs": runs, "slope": slope,
+                           "l0": min(r["l0"] for r in runs) - 0.35, "l1": max(r["l1"] for r in runs) + 0.35,
+                           "top_s": s1 if slope > 0 else s0,       # oberes Ende des Laufs
+                           "z_high": max(ends_z) if ends_z else None, "z_low": min(ends_z) if ends_z else None, "stairs": bs[0]["kind"] == "stairs"})
+        sunk, landing = {}, {}
+        half = CELL * 0.71      # halbe Diagonale einer Zelle
+        for st in strips:
+            ca, sa = st["ca"], st["sa"]
+            cx = [sv * ca - l * sa for sv in (st["s0"], st["s1"]) for l in (st["l0"], st["l1"])]
+            cy = [sv * sa + l * ca for sv in (st["s0"], st["s1"]) for l in (st["l0"], st["l1"])]
+            lc = (st["l0"] + st["l1"]) / 2
+            for i in range(math.floor(min(cx) / CELL) - 3, math.floor(max(cx) / CELL) + 4):
+                for j in range(math.floor(min(cy) / CELL) - 3, math.floor(max(cy) / CELL) + 4):
+                    x, y = (i + 0.5) * CELL, (j + 0.5) * CELL
+                    s, l = x * ca + y * sa, -x * sa + y * ca
+                    if st["s0"] <= s <= st["s1"] and st["l0"] <= l <= st["l1"]:
+                        # Gelände nie höher als der Lauf, an der tiefsten Stelle der Zelle gemessen: unter
+                        # dem Lauf knapp unter der Unterseite, daneben (Rand, Streifen zwischen zwei
+                        # Einfahrten) auf Höhe der Lauffläche. Nur absenken: eine Rampe zu einer höheren
+                        # Tür bleibt eine Brücke, unter der man an der Wand entlang durchkommt.
+                        r = min(st["runs"], key=lambda r: max(r["l0"] - l, l - r["l1"], 0.0))
+                        line = r["under"] + r["slope"] * (s - r["sc"]) - abs(r["slope"]) * half
+                        z = line - 0.05 if r["l0"] <= l <= r["l1"] else line + r["tv"]
+                        if st["z_low"] is not None:
+                            z = max(z, st["z_low"])     # nie tiefer als das untere Ende: keine Grube am Fuß
+                        sunk[(i, j)] = min(sunk.get((i, j), 1e9), z)
+                    elif st["stairs"] and st["z_high"] is not None:
+                        # Podest: hinter dem oberen Ende einer Außentreppe liegt das Gelände auf der oberen
+                        # Höhe, damit man von der letzten Stufe auf festen Boden tritt
+                        beyond = (s - st["top_s"]) * (1 if st["slope"] > 0 else -1)
+                        if -0.25 < beyond and math.hypot(s - st["top_s"], l - lc) <= 0.8:
+                            landing[(i, j)] = st["z_high"]
         # Freies Gelände fällt zu tiefer liegenden Außenbereichen hin als Hang ab (Terrassen),
         # statt als 3,5 m tiefe Grube mit senkrechten Wänden
         low_cells = [c for c, z in level.items() if z < 0]
@@ -765,7 +925,33 @@ class Builder:
                 z = level.get(c, slope.get(c, 0.0))
                 if c in sunk:
                     z = max(lo + 0.05, min(z, sunk[c]))
-                tops[c] = round(z, 3)
+                elif c in landing:
+                    z = max(z, landing[c])
+                tops[c] = round(z, 2)
+        # Überstand: ragt das Haus über tieferes Gelände hinaus (Erdgeschoss 0,5 m vor der Kellerwand),
+        # läuft das Gelände darunter bis an die Wand weiter. Sonst klafft dort ein Spalt ohne Boden,
+        # genau dort, wo man an der Kellerwand steht.
+        self.ground_top = dict(tops)        # Standhöhe draußen: ohne die Zellen unter dem Haus
+        low_floor = {}
+        for f, g in self.grid.items():
+            for c in g:
+                low_floor[c] = min(low_floor.get(c, f), f)
+        for _ in range(4):
+            add = {}
+            for c, f in low_floor.items():
+                if c in tops:
+                    continue
+                for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    n = (c[0] + d[0], c[1] + d[1])
+                    z = tops.get(n)
+                    if z is not None and z <= f * FLOOR_H - 2.0 and z < add.get(c, (1e9,))[0]:
+                        add[c] = (z, owner.get(n))
+            if not add:
+                break
+            for c, (z, rid) in add.items():
+                tops[c] = z
+                if rid:
+                    owner[c] = rid
         by_level = defaultdict(set)
         for c, z in tops.items():
             by_level[(z, owner.get(c))].add(c)
@@ -773,10 +959,11 @@ class Builder:
             room = self.rooms.get(rid, {})
             for n, ((i0, i1), j0, j1) in enumerate(_rects(cells)):
                 props = {"room": rid, "room_name": room.get("name", rid)} if rid else {"terrain": True}
-                # 1 cm Überlappung, sonst blitzen an den Stoßkanten feine Linien durch
+                # 1 cm Überlappung, sonst blitzen an den Stoßkanten feine Linien durch (lap: das Modell
+                # ohne Durchdringungen, r6sim/model.py, nimmt sie wieder heraus)
                 self.box(f"ground_{rid or 'gelaende'}_{len(self.boxes)}", "Außen", "outside" if rid else "terrain",
                          (i0 + i1) / 2 * CELL, (j0 + j1) / 2 * CELL, lo - 0.5 if z > lo else lo - 0.3, z,
-                         (i1 - i0) * CELL + 0.01, (j1 - j0) * CELL + 0.01, **props)
+                         (i1 - i0) * CELL + 0.01, (j1 - j0) * CELL + 0.01, lap=0.01, **props)
         # Außenbereiche über dem Boden (Balkon): Platte wie bisher, ohne die Zellen von Innenräumen
         for r in outs:
             if r["floor"] <= 0:

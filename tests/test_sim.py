@@ -155,7 +155,10 @@ def test_agents_never_walk_through_walls():
                                       for k, p in G.portals.items() if a.room in k)
                     outside += not near_portal
                 climbing = a.transit is not None and a.transit[2][2] != a.transit[3][2]
-                if pf != a.floor or climbing or math.dist((px, py), (a.x, a.y)) < 0.05:
+                # über die Rampe zur höheren Tür: man ist auf Türhöhe, die Wände des Außenbereichs stehen darunter
+                ramp = a.ramp is not None or (a.transit is not None and a.transit[5] is not None
+                                              and a.transit[5].key in G.ramps)
+                if pf != a.floor or climbing or ramp or math.dist((px, py), (a.x, a.y)) < 0.05:
                     continue    # Etagenwechsel (Treppe, Leiter, am Seil die Fassade hoch) ist kein Lauf durch die Wand
                 segs = G.room_segs.get(pr, []) + (G.room_segs.get(a.room, []) if a.room != pr else [])
                 for x0, y0, x1, y1, kind, lk, _ in segs:
@@ -213,16 +216,20 @@ def test_chalet_stairs_and_ramps_do_not_cross_walls():
         L, W = s["size"][0], s["size"][1]
         cx, cy, cz = s["loc"]
         run, rise = L * math.cos(s["tilt"]), -L * math.sin(s["tilt"])
+        # Lauffläche: bei Treppen die Stufenlinie (die Unterplatte liegt 0,2 m rechtwinklig darunter),
+        # beim Weg die Oberseite der Platte. Vorher wurde ab Plattenmitte gemessen; bei einer steilen
+        # Treppe lag die tiefer als der Boden am Antritt, und eine Kellerwand darunter zählte als Treffer.
+        up = (0.2 if s["kind"] == "stairs" else s["size"][2] / 2) / math.cos(s["tilt"])
         for k in range(41):
             t = k / 40 - 0.5
             for lat in (-W / 2 + 0.1, 0, W / 2 - 0.1):
                 x = cx + math.cos(s["rot"]) * run * t - math.sin(s["rot"]) * lat
                 y = cy + math.sin(s["rot"]) * run * t + math.cos(s["rot"]) * lat
-                z = cz + rise * t
+                z = cz + rise * t + up
                 for o in solids:
                     (ox, oy, oz), (sx, sy, sz) = o["loc"], o["size"]
                     if abs(x - ox) < sx / 2 and abs(y - oy) < sy / 2:
-                        foot = 0.25 if "wall" in o["kind"] else 0.45
+                        foot = 0.02 if "wall" in o["kind"] else 0.2
                         assert not (oz - sz / 2 < z + 1.7 and oz + sz / 2 > z + foot), (s["name"], o["name"])
 
 

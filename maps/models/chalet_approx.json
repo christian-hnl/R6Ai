@@ -1,0 +1,28 @@
+{
+ "map": "chalet_approx.json",
+ "hash": "2575e53923a933af46f1b57c132ca0cd659025b0",
+ "sculta": "sculta 0.4.6",
+ "parts": 1351,
+ "trimmed": 565,
+ "cuts": 1441,
+ "dropped": [
+  "rail_post_f2_north_851",
+  "rail_post_f2_west_hall_821",
+  "rail_post_f_lobby_751",
+  "rail_post_f_lobby_758",
+  "rail_post_gaming_hall_771",
+  "wall_dining_kitchen_367_369",
+  "wall_kitchen_kitchen_hall_456_461"
+ ],
+ "flipped": [
+  [
+   "ground_campfire_1411",
+   "stairs_ext_stairs_campfire"
+  ]
+ ],
+ "checked_pairs": 1363,
+ "sampled_pairs": 1,
+ "worst_overlap_cm3": 0.0876,
+ "contact_film_mm": 0.1502,
+ "not_watertight": 0
+}

@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 
-from .blockout import CELL, FLOOR_H, Builder
+from .blockout import CELL, FLOOR_H, WIN_SILL, Builder
 
 
 def _cross(ax, ay, bx, by, cx, cy):
@@ -54,6 +54,7 @@ class MapGeometry:
         self._open_floor(b)
         # Raumfläche (für "steht im Raum") bleibt vollständig; begehbar sind nur Zellen ohne Möbel
         self.area = {rid: set(cs) for rid, cs in self.cells.items()}
+        self._block_floor(b)
         self._block_props(data.get("props", []))
         self._inner: dict[str, list] = {}
         for rid, cs in self.cells.items():
@@ -155,6 +156,166 @@ class MapGeometry:
         return self.clear(pu, ru, c, up, destroyed, (), dest, hu, 0.0) and             self.clear(c, low, pl, rl, destroyed, (), dest, FLOOR_H, hl)
 
     BODY_R = 0.3   # halbe Körperbreite: so weit bleibt man von Möbeln weg
+
+    def _block_floor(self, b):
+        """Begehbar ist nur, wo man stehen kann: nicht über dem Treppenloch, nicht im Treppenkörper oder
+        unter der niedrigen Rampe, und draußen nur dort, wo das Gelände auf der Höhe des Außenbereichs
+        liegt (nicht im Graben der Einfahrt, nicht über dem tieferen Hof der Außentreppe). Solche Zellen
+        fallen aus den Laufwegen, und gerade Wegstücke dürfen sie nicht queren. Die Treppe selbst und
+        die Rampe läuft die Sim auf ihrer Linie (r6sim/sim.py)."""
+        self.nowalk: dict[int, set] = {f: set(cs) for f, cs in b.blocked.items()}
+        self.ramps = {k: p["ramp"] for k, p in b.portals.items() if p.get("ramp")}
+        for f in {r["floor"] for r in self.rooms.values() if r.get("outside") and r["floor"] <= 0}:
+            lvl = f * FLOOR_H
+            self.nowalk.setdefault(f, set()).update(c for c, z in b.ground_top.items() if abs(z - lvl) > 0.4)
+        for rid, cs in self.cells.items():
+            nw = self.nowalk.get(self.rooms[rid]["floor"])
+            if not nw:
+                continue
+            keep = [c for c in cs if (math.floor(c[0] / CELL), math.floor(c[1] / CELL)) not in nw]
+            if len(keep) >= 4:
+                self.cells[rid] = keep
+        # Abgeschnittene Reste (der Winkel unter dem hohen Teil einer Treppe, das Podest hinter dem Loch)
+        # sind keine Ziele: begehbar bleibt je Innenraum das zusammenhängende Stück mit den Durchgängen.
+        # Lässt sich ein Durchgang so nicht erreichen, ist die Map dort widersprüchlich: dann bleibt
+        # alles begehbar, und nav_issues nennt den Raum (Test: für die mitgelieferten Maps leer).
+        # Für die Standhöhe: Geländehöhe je Zelle (draußen steht man auf dem Gelände, nicht auf der Soll-Höhe
+        # des Außenbereichs) und der Fuß jeder Treppe (die ersten Stufen betritt man auch von der Seite)
+        self.ground = dict(b.ground_top)
+        self.stair_feet: dict[str, list] = {}
+        for p in b.portals.values():
+            if p.get("kind") != "stairs" or p.get("ladder") or "low" not in p:
+                continue
+            (ax, ay), (bx, by) = p["low"], p["high"]
+            run = math.hypot(bx - ax, by - ay)
+            if run > 1e-6:
+                self.stair_feet.setdefault(p["low_room"], []).append(
+                    (ax, ay, (bx - ax) / run, (by - ay) / run, run, b.z(p["high_room"]) - b.z(p["low_room"])))
+        # Fensterbrüstungen je Etage: in den Sichtlinien sind Fenster Lücken, für den Körper nicht
+        self.sills: dict[int, list] = {}
+        for bx in b.boxes:
+            if bx["kind"] != "wall" or bx["props"].get("link_kind") != "window":
+                continue
+            top = bx["loc"][2] + bx["size"][2] / 2
+            f = round((top - WIN_SILL) / FLOOR_H)
+            if abs(top - WIN_SILL - f * FLOOR_H) > 0.05:
+                continue        # das Stück über dem Fenster
+            (cx, cy), (sx, sy) = bx["loc"][:2], bx["size"][:2]
+            seg = (cx - sx / 2, cy, cx + sx / 2, cy) if sx >= sy else (cx, cy - sy / 2, cx, cy + sy / 2)
+            self.sills.setdefault(f, []).append(seg + ("sill", None))
+        self.nav_issues: list = []
+        for rid, cs in self.cells.items():
+            if self.rooms[rid].get("outside") or not cs:
+                continue
+            comps = self._components(cs)
+            if len(comps) < 2:
+                continue
+            main = comps[0]
+            ok = True
+            for k, p in self.portals.items():
+                if rid not in k[:2] or "x" not in p:
+                    continue
+                q = (p["x"], p["y"])
+                if p.get("kind") == "stairs" and "low" in p:
+                    q = p["low"] if p["low_room"] == rid else p["high"]
+                near = min(cs, key=lambda c: (c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2)
+                if (round(near[0], 3), round(near[1], 3)) not in main:
+                    ok = False
+                    self.nav_issues.append((rid, k))
+            if ok:
+                self.cells[rid] = [c for c in cs if (round(c[0], 3), round(c[1], 3)) in main]
+            else:
+                self.cells[rid] = list(self.area[rid])
+
+    def wall_push(self, room: str, x: float, y: float, destroyed=(), keep: float = 0.22) -> tuple:
+        """Körpermitte von Wänden und Fensterbrüstungen fernhalten: wer näher als keep an einer Wandlinie
+        steht (Deckung suchen, Ecke schneiden, an der Wand arbeiten), rückt auf seine Raumseite heraus.
+        Türen und offene Durchgänge sind Lücken, aufgesprengte Wände zählen nicht."""
+        f = self.rooms[room]["floor"]
+        cache = self.__dict__.setdefault("_wall_idx", {})
+        idx = cache.get(f)
+        if idx is None:
+            idx = cache[f] = {}
+            segs = set(self.sills.get(f, ()))
+            for rid, r in self.rooms.items():
+                if r["floor"] == f:
+                    segs.update(sg[:6] for sg in self.room_segs.get(rid, ()))
+            for sg in sorted(segs, key=lambda sg: sg[:4]):
+                x0, y0, x1, y1 = sg[:4]
+                for i in range(math.floor((min(x0, x1) - keep) / CELL), math.floor((max(x0, x1) + keep) / CELL) + 1):
+                    for j in range(math.floor((min(y0, y1) - keep) / CELL), math.floor((max(y0, y1) + keep) / CELL) + 1):
+                        idx.setdefault((i, j), []).append(sg)
+        home = None
+        for _ in range(2):
+            segs = idx.get((math.floor(x / CELL), math.floor(y / CELL)))
+            if not segs:
+                break
+            moved = False
+            for x0, y0, x1, y1, kind, lk in segs:
+                if kind == "soft_wall" and lk in destroyed:
+                    continue
+                dx, dy = x1 - x0, y1 - y0
+                L2 = dx * dx + dy * dy
+                t = 0.0 if L2 < 1e-9 else max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / L2))
+                px, py = x0 + dx * t, y0 + dy * t
+                d = math.hypot(x - px, y - py)
+                if d >= keep - 1e-6:
+                    continue
+                if home is None:
+                    c = ((math.floor(x / CELL) + 0.5) * CELL, (math.floor(y / CELL) + 0.5) * CELL)
+                    ok = c in self.area.get(room, ()) or (self.rooms[room].get("outside") and c in self._path_cells(room))
+                    # in der eigenen Zelle bleibt man auf seiner Seite; wer daneben geraten ist, rückt zum Raum
+                    home = (x, y) if ok and d > 0.02 else c if ok else self.nearest_cell(room, (x, y))
+                if 0.0 < t < 1.0:
+                    # neben der Wand: senkrecht heraus, auf die eigene Seite
+                    n = math.sqrt(L2)
+                    nx, ny = -dy / n, dx / n
+                    if (home[0] - px) * nx + (home[1] - py) * ny < 0:
+                        nx, ny = -nx, -ny
+                elif d > 0.02:
+                    nx, ny = (x - px) / d, (y - py) / d        # am Wandende (Türpfosten, Ecke): radial weg
+                else:
+                    hd = math.hypot(home[0] - px, home[1] - py) or 1.0
+                    nx, ny = (home[0] - px) / hd, (home[1] - py) / hd
+                x, y = px + nx * keep, py + ny * keep
+                moved = True
+            if not moved:
+                break
+        return x, y
+
+    @staticmethod
+    def _components(cs) -> list:
+        """Zusammenhängende Stücke einer Zellenmenge (über die Kanten), größtes zuerst."""
+        left = {(round(c[0], 3), round(c[1], 3)) for c in cs}
+        out = []
+        while left:
+            st = left.pop()
+            seen, stack = {st}, [st]
+            while stack:
+                c = stack.pop()
+                for dx, dy in ((CELL, 0), (-CELL, 0), (0, CELL), (0, -CELL)):
+                    n = (round(c[0] + dx, 3), round(c[1] + dy, 3))
+                    if n in left:
+                        left.discard(n)
+                        seen.add(n)
+                        stack.append(n)
+            out.append(seen)
+        return sorted(out, key=len, reverse=True)
+
+    def _crosses_nowalk(self, p, q, room: str) -> bool:
+        """Führt die Strecke p-q über Zellen, auf denen man nicht stehen kann? Die Enden zählen nicht
+        (ein Treppenende liegt genau an der Kante des Lochs)."""
+        nw = self.nowalk.get(self.rooms[room]["floor"])
+        if not nw:
+            return False
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        n = math.hypot(dx, dy)
+        k = int(n / 0.2)
+        for t in range(2, k - 1):
+            u = t / k
+            if (math.floor((p[0] + dx * u) / CELL), math.floor((p[1] + dy * u) / CELL)) in nw:
+                return True
+        return False
 
     def _block_props(self, props):
         """Möbel und Deckungsobjekte haben Kollision: Zellen unter dem Objekt (plus Körperbreite)
@@ -346,12 +507,22 @@ class MapGeometry:
         if room not in self.cells:
             return [q]
         a, b = self.nearest_cell(room, p), self.nearest_cell(room, q)
-        if self.rooms[room].get("outside") and math.dist(b, q) > 1.0:
-            # Ziel liegt außerhalb des eigenen Außenbereichs (z. B. Fenster im Obergeschoss an einer
-            # anderen Hausseite): draußen ums Haus herum, über die Zellen aller Außenbereiche
-            b = min(self._path_cells(room), key=lambda c: (c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2)
-        start = [] if self.inside(room, *p) and math.dist(a, p) < 0.3 else [a]
+        here = self.inside(room, *p)
+        if self.rooms[room].get("outside"):
+            pc = self._path_cells(room)
+            if math.dist(b, q) > 1.0:
+                # Ziel liegt außerhalb des eigenen Außenbereichs (z. B. Fenster im Obergeschoss an einer
+                # anderen Hausseite): draußen ums Haus herum, über die Zellen aller Außenbereiche
+                b = min(pc, key=lambda c: (c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2)
+            c = ((math.floor(p[0] / CELL) + 0.5) * CELL, (math.floor(p[1] / CELL) + 0.5) * CELL)
+            if c in pc:
+                a, here = c, True       # unterwegs ums Haus: von hier weiter, nicht erst zurück in den eigenen Bereich
+        start = [] if here and math.dist(a, p) < 0.3 else [a]
         if self._clear_body(a, q, room) and self._clear_body(a, b, room):
+            # geprüft ist die Linie ab der Zellenmitte: wer bis zu 0,3 m daneben steht, läuft sonst
+            # knapp an der Ecke durch die Wand oder über die Kante des Treppenlochs
+            if not start and not self._clear_body(p, q, room):
+                start = [a]
             return start + [q]
         cache = self.__dict__.setdefault("_routes", {})
         key = (room, a, b)
@@ -361,6 +532,8 @@ class MapGeometry:
                 cache.clear()      # vorher leeren: sonst fehlte der gerade berechnete Weg (KeyError in langen Läufen)
             path = cache[key] = self._grid_path(room, a, b)
         last = path[-1] if path else a
+        if not start and path and not self._clear_body(p, path[0], room):
+            start = [a]
         # das letzte Stück nur gehen, wenn es frei ist: nie geradeaus durch eine Wand zum Ziel
         if math.dist(last, q) < 1.0 or self._clear_body(last, q, room):
             return start + list(path) + [q]
@@ -376,6 +549,13 @@ class MapGeometry:
                 rnd = lambda c: (round(c[0], 3), round(c[1], 3))
                 cache[room] = {rnd(c) for o in self.rooms.values()
                                if o.get("outside") and o["floor"] == r["floor"] for c in self.cells.get(o["id"], ())}
+                if r["floor"] <= 0:
+                    # dazu das Gelände auf gleicher Höhe zwischen den Außenbereichen (deren Rechtecke
+                    # schließen nicht überall ums Haus): sonst endet der Weg zu einem Fenster an der
+                    # Hausseite ohne Außenbereich an der nächsten Ecke
+                    lvl, nw = r["floor"] * FLOOR_H, self.nowalk.get(r["floor"], ())
+                    cache[room] |= {rnd(((i + 0.5) * CELL, (j + 0.5) * CELL)) for (i, j), z in self.ground.items()
+                                    if abs(z - lvl) <= 0.4 and (i, j) not in nw}
             else:
                 cache[room] = {(round(c[0], 3), round(c[1], 3)) for c in self._cellset(room)}
         return cache[room]
@@ -387,7 +567,7 @@ class MapGeometry:
         if n < 1e-6:
             return True
         ox, oy = -dy / n * r, dx / n * r
-        if self._hits_prop(p, q, room, r * 0.6):
+        if self._hits_prop(p, q, room, r * 0.6) or self._crosses_nowalk(p, q, room):
             return False
         return all(self.clear((p[0] + k * ox, p[1] + k * oy), room, (q[0] + k * ox, q[1] + k * oy), room, set())
                    for k in (0, 1, -1))
