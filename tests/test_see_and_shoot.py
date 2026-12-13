@@ -35,18 +35,37 @@ def test_shotgun_does_not_swap_to_an_empty_pistol():
         assert a.weapon != "secondary"
 
 
+def test_shotgun_swaps_to_a_loaded_pistol_at_range():
+    far = EnemyInfo(7, ROOM, 30.0, "seen", dist=15.0, off=2.0)
+    swapped = 0
+    for seed in range(20):
+        a = Action()
+        _brain(seed=seed)._weapon_choice(_obs(30.0, [far], weapon="primary", weapon_class="shotgun", ammo=6,
+                                              mag=7, primary_ammo=6, secondary_ammo=12), a)
+        swapped += a.weapon == "secondary"
+    assert swapped >= 15
+
+
+def test_empty_pistol_is_reloaded_after_the_fight():
+    b = _brain()
+    a = Action()
+    b._weapon_choice(_obs(40.0, [], weapon="secondary", weapon_class="pistol", ammo=0, mag=12,
+                          primary_ammo=0, secondary_ammo=0), a)
+    assert a.reload and a.weapon is None
+
+
 def test_pistol_stays_in_hand_while_the_enemy_just_ducked_away():
     b = _brain()
     seen = EnemyInfo(7, ROOM, 30.0, "seen", dist=6.0, off=2.0)
-    b._weapon_choice(_obs(30.0, [seen], weapon="secondary", weapon_class="pistol", ammo=10, mag=12,
-                          primary_ammo=0, secondary_ammo=10), Action())
+    b._weapon_choice(_obs(30.0, [seen], weapon="secondary", weapon_class="pistol", ammo=12, mag=12,
+                          primary_ammo=0, secondary_ammo=12), Action())
     a = Action()
-    b._weapon_choice(_obs(31.0, [], weapon="secondary", weapon_class="pistol", ammo=10, mag=12,
-                          primary_ammo=0, secondary_ammo=10), a)
+    b._weapon_choice(_obs(31.0, [], weapon="secondary", weapon_class="pistol", ammo=12, mag=12,
+                          primary_ammo=0, secondary_ammo=12), a)
     assert a.weapon is None                    # eine Sekunde später: kein Wechsel mitten im Duell
     a = Action()
-    b._weapon_choice(_obs(36.0, [], weapon="secondary", weapon_class="pistol", ammo=10, mag=12,
-                          primary_ammo=0, secondary_ammo=10), a)
+    b._weapon_choice(_obs(36.0, [], weapon="secondary", weapon_class="pistol", ammo=12, mag=12,
+                          primary_ammo=0, secondary_ammo=12), a)
     assert a.weapon == "primary"               # Gefecht vorbei: zurück zur Hauptwaffe
 
 
@@ -71,9 +90,7 @@ class Still:
         return Action(hold=True, still=True)
 
 
-def test_short_occlusion_keeps_the_contact():
-    """Gegner kurz verdeckt (ein Tick ohne Sichtlinie): danach ist er sofort wieder Kontakt, mit kurzem
-    Nachziehen statt neuer Reaktionszeit."""
+def _occlusion_round():
     r = Round(L, "gold", "gold", 3)
     d = next(x for x in r.agents if x.team == "defend")
     e = next(x for x in r.agents if x.team == "attack")
@@ -89,6 +106,25 @@ def test_short_occlusion_keeps_the_contact():
     e.room, e.floor = room, d.floor
     d.brain, e.brain = Still(d.brain), Still(e.brain)
     d.yaw = math.atan2(e.y - d.y, e.x - d.x)
+    return r, d, e
+
+
+def test_occlusion_does_not_shorten_a_pending_reaction():
+    r, d, e = _occlusion_round()
+    d.contacts[e.id] = {"react": r.t + 2.0, "shots": 0, "expected": False, "seen": r.t}
+    orig = r._hidden
+    r._hidden = lambda a, x: True
+    r.step()
+    r._hidden = orig
+    r.step()
+    c = d.contacts[e.id]
+    assert c["react"] >= 2.0 - 1e-9 and c["expected"] is False
+
+
+def test_short_occlusion_keeps_the_contact():
+    """Gegner kurz verdeckt (ein Tick ohne Sichtlinie): danach ist er sofort wieder Kontakt, mit kurzem
+    Nachziehen statt neuer Reaktionszeit."""
+    r, d, e = _occlusion_round()
     d.contacts[e.id] = {"react": 0.0, "shots": 3, "expected": False, "seen": 0.0}
     orig = r._hidden
     r._hidden = lambda a, x: True                # ein Tick lang verdeckt

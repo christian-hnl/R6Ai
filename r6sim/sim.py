@@ -1605,11 +1605,14 @@ class Round:
                           and e.room not in self.smoke and not a.observing):
                         # eben erst kurz verdeckt (Säule, Kante, Lehnen): wer ihn verfolgt, hat ihn sofort
                         # wieder und schießt nach kurzem Nachziehen weiter, ohne neu zu bemerken und zu reagieren
-                        c = a.lost.pop(e.id)[1]
+                        lost_t, c = a.lost.pop(e.id)
                         c.pop("aim", None)
                         off = self._off_axis(a, e.x, e.y)
-                        c.update(react=self.t + self.rng.uniform(0.0, DT) + REACQUIRE
-                                 + math.radians(off) / TURN_FLICK, expected=True, seen=self.t,
+                        # war die erste Reaktion noch nicht durch, läuft sie weiter (kein Abkürzen)
+                        reacted = c["react"] <= lost_t
+                        c.update(react=max(c["react"], self.t + self.rng.uniform(0.0, DT) + REACQUIRE
+                                           + math.radians(off) / TURN_FLICK),
+                                 expected=c["expected"] or reacted, seen=self.t,
                                  flick=math.radians(off), pitch_off=0.0)
                         a.contacts[e.id] = c
                     else:

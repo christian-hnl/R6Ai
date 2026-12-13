@@ -544,7 +544,12 @@ class Brain:
         if obs.weapon == "secondary":
             # zurück zur Hauptwaffe erst, wenn das Gefecht wirklich vorbei ist: wer den Gegner eben noch gesehen
             # hat (er ist nur kurz hinter eine Kante), behält die Waffe in der Hand, statt mitten im Duell zu wechseln
-            if obs.t - self.fight_seen >= SWAP_BACK or obs.ammo <= 0:
+            if obs.reloading:
+                return
+            if obs.ammo < obs.mag:
+                a.reload = True        # Pistole nach dem Gefecht nachladen, sonst bleibt sie leer
+                return
+            if obs.t - self.fight_seen >= SWAP_BACK:
                 a.weapon = "primary"
             return
         if obs.reloading or obs.ammo >= obs.mag:
