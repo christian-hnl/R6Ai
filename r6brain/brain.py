@@ -24,6 +24,7 @@ from .tempo import Tempo
 from .motion import default_motion, features as motion_features, speed_class
 from .policy import N_BASE, DecisionPolicy, default_policy
 from .tactic import default_tactic
+from . import teamplan
 
 USE_MOTION = True    # Bewegungsnetz aus echten Runden nutzen (für Vergleiche abschaltbar)
 USE_MOTION_LOOK = True   # Blick beim Laufen aus dem Netz (sonst regelbasiertes Umschauen der Engine)
@@ -69,7 +70,7 @@ class Brain:
     def __init__(self, layout: Layout, team: str, slot: int, profile: RankProfile,
                  seed: int, team_seed: int, plan: dict | None = None,
                  personality: Personality | None = None, policy=None, explore: float = 0.0,
-                 log: bool = False):
+                 log: bool = False, squad: dict | None = None):
         self.L = layout
         self.plan = plan or {}   # gelernter Team-Plan (r6brain.learn), leer = eigene Wahl
         self.team = team
@@ -80,6 +81,10 @@ class Brain:
         self.p = apply_personality(profile, self.pers)
         self.skill = (1.2 - profile.temperature) / 0.95   # ~0 (Copper) .. ~1 (Champion)
         self.team_rng = random.Random(team_seed)   # gleiche Zahlen fürs ganze Team = gemeinsamer Plan
+        self.team_seed = team_seed
+        # Absprache im Team (ein Dict für alle fünf): wer zuerst plant (Platz 0, der Ansager), legt Site,
+        # Taktik und Angriffsplan fest, die anderen übernehmen sie. Ohne Dict plant jeder für sich.
+        self.squad = squad if squad is not None else {}
         self.human = HumanModel(profile, self.rng)
         self.known: dict[int, EnemyInfo] = {}
         self.pending_callouts: list[tuple[float, EnemyInfo]] = []
@@ -168,6 +173,15 @@ class Brain:
         self.loc: dict[int, tuple] = {}            # je Gegner: (echter Raum, georteter Raum, gilt bis)
         self.own_noise = (-1e9, 30, {})            # (wann zuletzt selbst geschossen/geworfen, Munition, Gadgets)
         self.open_run = None                       # läuft zu Rundenbeginn gleich zum Gebäude (sonst: drohnt am Spawn)
+        # Angriffsplan des Teams (r6brain/teamplan.py): Gruppen, je Gruppe ein eigener Eingang in die Site
+        self.lanes: list = []                      # je Gruppe: Lane (Bereitstellungsraum, Site-Raum, Durchgang)
+        self.groups: list = []                     # je Gruppe: Plätze (slots) im Team
+        self.lane = None                           # meine Lane
+        self.stage_t: float | None = None          # seit wann ich an meinem Bereitstellungsraum stehe
+        self.ready_t: float | None = None          # seit wann das Execute-Timing erreicht ist
+        self.lane_droned = False
+        self.lane_util = False
+        self.pushing = False                       # gerade im Execute am eigenen Eingang (Engine: nicht umstellen)
 
     # ------------------------------------------------------- Gelernte Entscheidungen
     def _feats(self, obs: Observation | None, extra=()) -> list[float]:
@@ -324,7 +338,9 @@ class Brain:
         if obs.t < self.pause_until and not a.plant and not a.defuse:
             a.hold = True
             a.note = (a.note + " | zögert").strip(" |")
-        if a.hold and not a.plant and not a.defuse:
+        pushing = self.pushing = bool(self.lane and self.executed and obs.me.room == self.lane["stage"])
+        if a.hold and not a.plant and not a.defuse and not pushing:
+            # (im Execute am eigenen Eingang: kurz anhalten ja, aber nicht erst zur nächsten Deckung laufen)
             a.cover = self._cover(obs)
             if a.cover:
                 a.note = (a.note + " | Deckung " + self.L.props[a.cover].name).strip(" |")
@@ -1067,7 +1083,7 @@ class Brain:
                 d[r] = d.get(r, 0) + 40.0
         return d
 
-    def _go(self, obs: Observation, a: Action, goal: str, speed: str | None = None):
+    def _go(self, obs: Observation, a: Action, goal: str, speed: str | None = None, avoid=()):
         replan = (goal != self.goal or obs.t - self.path_t > 4.0 or not self.path
                   or obs.me.room not in self.path)
         if replan:
@@ -1079,6 +1095,9 @@ class Brain:
             for r in self.route_avoid:
                 if r != goal and r != obs.me.room:
                     danger[r] = danger.get(r, 0) + ROUTE_AVOID
+            for r in avoid:
+                if r != goal and r != obs.me.room:
+                    danger[r] = danger.get(r, 0) + 3 * ROUTE_AVOID
             self.goal = goal
             self.path_t = obs.t
             self.path = self.L.path(obs.me.room, goal, self.team, obs.destroyed, reinforced,
@@ -1723,6 +1742,7 @@ class Brain:
         site = softmax_pick(self.team_rng, self.L.sites, [x * 3 for x in scores], temp)
         if found:
             site = next((s for s in self.L.sites if set(s["rooms"]) == set(found)), site)
+        site = self.squad.setdefault("site", site)      # die Ansage gilt fürs ganze Team
         self.site_known = bool(found)
         self.searched = set()
         self.lone = self.rng.random() < (1 - self.p.teamplay) * 0.35 + self.pers.lurk * 0.1
@@ -1743,15 +1763,38 @@ class Brain:
             self.strat = "rush" if self.plan.get("tempo") == "rush" else (
                 "split" if self.plan.get("split") else "default")
         else:
-            names, weights = self.team_strat_weights(ATTACK_STRATS)
-            self.strat = self._decide("atk_plan", names, weights, extra=(len(intel) / 5,), rng=self.team_rng)
+            if "atk_strat" in self.squad:
+                self.strat = self.squad["atk_strat"]
+            else:
+                names, weights = self.team_strat_weights(ATTACK_STRATS)
+                self.strat = self._decide("atk_plan", names, weights, extra=(len(intel) / 5,), rng=self.team_rng)
+                self.squad["atk_strat"] = self.strat
         split = self.plan.get("split", self.strat == "split" or (self.strat == "default" and self.p.teamplay > 0.5))
         if split and self.slot >= 3:
             spawn, self.target = pinch, pinch_room
+        # Angriffsplan: Gruppen und je Gruppe ein eigener Eingang (teamplan.py). Ganzes Team gleicher Zufall.
+        key = "lanes/" + "/".join(self.site)
+        if key not in self.squad:
+            prng = random.Random(f"lanes-{self.team_seed}-{'/'.join(self.site)}")
+            n = teamplan.n_groups(self.strat, self.skill, self.base.teamplay,
+                                  bool(self.plan.get("split", self.strat == "split")), prng.random())
+            self.squad[key] = teamplan.pick_lanes(self.L, self.site, n, self.skill, prng)
+        self.lanes = self.squad[key]
+        self.groups = teamplan.groups_for(len(self.lanes))
+        self.lane = None
+        if self.lanes and not self.lone:
+            g = next(i for i, grp in enumerate(self.groups) if self.slot in grp)
+            self.lane = self.lanes[g]
+            self.target = self.lane["room"]
+            stage = self.lane["stage"]
+            grng = random.Random(f"spawn-{self.team_seed}-{g}")
+            spawn = min(spawns, key=lambda sp: spawn_cost(sp, stage) + grng.random() * 2)
         if self.lone:
             spawn = self.rng.choice(spawns)
             self.target = self.rng.choice(self.site)
         self.entry = self.slot in (0, 3)
+        if self.lane:
+            self.entry = self.slot == min(next(g for g in self.groups if self.slot in g))
         self.trader = self.rng.random() < self.p.teamplay
         # Wie lange am Anfang draußen droht/wartet (gute Teams spielen langsamer)
         # Droning-Phase zu Beginn der Action-Phase: gute Teams ~15-25 s, schwache kaum
@@ -1822,6 +1865,101 @@ class Brain:
             note += f" | Idee: {self.idea}"
         return Action(spawn=spawn, note=note)
 
+    def _group_ready(self, obs: Observation) -> tuple[int, int]:
+        """Wie viele Gruppen (mit Lebenden) stehen an ihrem Eingang bereit oder sind schon drin?
+        Das sieht man über die Ansagen im Team (Positionen der Mitspieler)."""
+        ready = total = 0
+        mates = [m for m in obs.teammates if m.alive and not m.downed] + [obs.me]
+        for lane, grp in zip(self.lanes, self.groups):
+            ms = [m for m in mates if m.slot in grp]
+            if not ms:
+                continue
+            total += 1
+            if any(m.room == lane["stage"] or m.room in self.site for m in ms):
+                ready += 1
+        return ready, total
+
+    def _lane_play(self, obs: Observation, a: Action, goal: str) -> bool:
+        """Push von mehreren Seiten (teamplan.py): jede Gruppe geht zu ihrem Eingang, hält dort den
+        Winkel, drohnt den Raum dahinter und wartet, bis die anderen Gruppen auch bereit sind. Auf das
+        gemeinsame Kommando gehen alle gleichzeitig rein, der Entry-Spieler mit Flash vorweg, die
+        anderen ein, zwei Sekunden dahinter (Trade-Abstand). Gute Teams warten länger aufeinander,
+        schwache gehen los, sobald sie selbst da sind."""
+        lane = self.lane
+        me = obs.me
+        if (not lane or self.lone or obs.planted or goal not in self.site or me.room in self.site
+                or obs.time_left < 25):
+            return False
+        stage, room = lane["stage"], lane["room"]
+        if self.executed:
+            if me.room != stage:
+                return False
+            # durch den eigenen Eingang rein (eine Sprengwand von hier übernimmt der Breacher-Code)
+            if any(b[0] == stage and b[2] not in obs.destroyed for b in self.breach_plan) \
+                    and obs.gadgets.get("breach", 0) + obs.gadgets.get("hard_breach", 0) > 0:
+                return False
+            self.path, self.goal = [stage, room], room
+            a.move_to, a.path, a.via = room, self.path, lane["link"]
+            a.speed = "run" if obs.time_left < 40 else ("walk" if self.skill > 0.5 else "run")
+            a.note = "Execute von " + self.L.rooms[stage].name
+            return True
+        hops = self.L.hops(me.room, 12)
+        if hops.get(stage, 99) > 1 and me.room != stage:
+            # Weg zum eigenen Eingang, nicht quer durch die Site
+            self._go(obs, a, stage, None, avoid=self.site)
+            a.note = "geht in Position: " + self.L.rooms[stage].name
+            return True
+        if me.room != stage:
+            self._go(obs, a, stage, "walk", avoid=self.site)
+            a.note = "geht in Position: " + self.L.rooms[stage].name
+            return True
+        if self.stage_t is None:
+            self.stage_t = obs.t
+        ready, total = self._group_ready(obs)
+        time_ok = obs.time_left <= self.exec_left
+        if time_ok and self.ready_t is None:
+            self.ready_t = obs.t
+        if self._every("exec", obs.t, 1.0):
+            # wer sieht, dass das Team schon drin ist, geht mit
+            follow = any(m.alive and m.room in self.site for m in obs.teammates) \
+                and self.rng.random() < 0.3 + 0.7 * self.p.teamplay
+            sync = (2.0 + 4.0 * self.base.teamplay) if self.strat == "rush" else (4.0 + 14.0 * self.base.teamplay)
+            waited = obs.t - self.ready_t if self.ready_t is not None else 0.0
+            go = follow or obs.time_left <= 45 or (time_ok and (ready >= total or waited >= sync))
+            if go:
+                self.executed = True
+                if not self.entry:
+                    # Trade-Abstand: hinter dem Entry-Spieler der Gruppe
+                    self.pause_until = max(self.pause_until, obs.t + self.rng.uniform(0.6, 1.8))
+                if self.entry and not self.lane_util and room not in obs.smoked:
+                    self.lane_util = True
+                    for typ in ("flash", "frag"):
+                        chance = (0.25 + 0.6 * self.skill) * self.p.gadget_use / 0.55
+                        if obs.gadgets.get(typ) and self.rng.random() < chance:
+                            a.gadget = {"type": typ, "room": room}
+                            self.next_gadget_t = obs.t + 4
+                            self.pause_until = max(self.pause_until, obs.t + 1.0)   # erst platzen lassen
+                            a.hold = True
+                            a.watch = room
+                            a.note = f"Execute: wirft {typ} in {self.L.rooms[room].name}"
+                            return True
+                return self._lane_play(obs, a, goal)
+        # bereitstehen: Winkel auf den Eingang halten, vorher den Raum dahinter drohnen
+        a.hold = True
+        a.watch = room
+        a.note = f"wartet am Eingang auf Execute ({ready}/{total} Seiten bereit)"
+        if (not self.lane_droned and obs.gadgets.get("drone", 0) > 0 and obs.t >= self.next_gadget_t
+                and room not in self.droned_rooms):
+            self.lane_droned = True
+            if self.util_rng.random() < 0.25 + 0.7 * self.p.intel:
+                self.droned_rooms.add(room)
+                a.gadget = {"type": "drone", "room": room}
+                self.next_gadget_t = obs.t + self.rng.uniform(5, 8)
+                a.note += " | droht " + self.L.rooms[room].name + " vor dem Push"
+                return True
+        self._open_sightline(obs, a, toward=[room])
+        return True
+
     def _act_attack(self, obs: Observation, a: Action):
         me = obs.me
         if obs.site_rooms and set(obs.site_rooms) != set(self.site):
@@ -1860,7 +1998,10 @@ class Brain:
                                                and not self.L.rooms[n].outside]
                 if self.goal not in spots:
                     hops = self.L.hops(me.room, 6)
-                    self.goal = min(spots, key=lambda r: hops.get(r, 9) + self.rng.random())
+                    # Kreuzfeuer: lieber ein Winkel, den noch kein Mitspieler hält
+                    taken = {m.room for m in obs.teammates if m.alive and m.room != obs.mate_planting}
+                    self.goal = min(spots, key=lambda r: hops.get(r, 9) + self.rng.random()
+                                    + 3 * self.p.teamplay * (r in taken))
                 self._go(obs, a, self.goal, "run" if me.room not in spots else "walk")
                 a.note = "deckt Plant"
                 return
@@ -1874,7 +2015,11 @@ class Brain:
                 a.note = "jagt nach dem Plant"
                 return
             if self.goal not in spots:
-                self.goal = self.rng.choice(spots)
+                # Kreuzfeuer auf den Defuser: verschiedene Räume/Winkel statt alle im selben Raum
+                taken = {m.room for m in obs.teammates if m.alive}
+                free = [r for r in spots if r not in taken]
+                self.goal = self.rng.choice(free if free and self.rng.random() < 0.3 + 0.7 * self.p.teamplay
+                                            else spots)
             self._go(obs, a, self.goal, "walk")
             a.note = "post-plant"
             return
@@ -1962,6 +2107,8 @@ class Brain:
 
         if self._vertical(obs, a, goal):
             return
+        if self._lane_play(obs, a, goal):
+            return
         # Execute-Timing: gute Teams nehmen erst Map Control und gehen ~1:00 vor Schluss auf die Site,
         # schwache laufen sofort rein (Recherche 3.5 / 4: "spielen, als hätten sie 1 Minute statt 3")
         if (not self.lone and not self.executed and not obs.planted and goal in self.site
@@ -2022,5 +2169,5 @@ class Brain:
 
 def make_brain(layout: Layout, team: str, slot: int, profile: RankProfile, seed: int, team_seed: int,
                plan: dict | None = None, personality: Personality | None = None, policy=None,
-               explore: float = 0.0, log: bool = False) -> Brain:
-    return Brain(layout, team, slot, profile, seed, team_seed, plan, personality, policy, explore, log)
+               explore: float = 0.0, log: bool = False, squad: dict | None = None) -> Brain:
+    return Brain(layout, team, slot, profile, seed, team_seed, plan, personality, policy, explore, log, squad)

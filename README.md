@@ -20,6 +20,7 @@ python -m r6sim.league --minutes 90                     # Taktik-Netz per PPO-Se
 python -m r6data.train_motion replays/human             # Bewegungsnetz aus eigenen Replays lernen
 python -m r6sim.humanlike --compare                     # Bewegung der Bots gegen echte Runden messen
 python -m r6sim.impact                                  # Einfluss jeder Entscheidung auf die Siegquote
+python -m r6sim.teamplay --rounds 400                   # Teamtaktik messen: Push von mehreren Seiten, Execute-Timing
 python -m pytest -q
 ```
 
@@ -63,6 +64,12 @@ die eine Engine mit echtem Zielen als Vorgabe für ihren Aim-Controller nehmen k
   (Rotationslöcher). Gute Spieler setzen sie gezielt ein, schwache werfen auch mal ins Leere oder ins eigene Team.
 - **Taktiken:** Angriff rush / default / split / vertical / fake, Verteidigung default / stack / roam_heavy / retake,
   Häufigkeit je nach Rang. Dazu eigene Ideen einzelner Bots: Spawnpeek, Off-Angle, Lurk, Flankenwache.
+- **Push von mehreren Seiten:** Das Team hat einen Ansager (Platz 0), dessen Site und Taktik alle übernehmen.
+  Der Angriffsplan (`r6brain/teamplan.py`) teilt das Team in ein bis drei Gruppen, jede mit eigenem Eingang
+  in die Site (andere Richtung oder Etage). Jede Gruppe stellt sich dort auf, drohnt den Raum dahinter und
+  wartet, bis die anderen Seiten bereit sind; dann gehen alle zusammen rein, der Entry mit Flash vorweg, die
+  anderen mit Trade-Abstand. Nach dem Plant verteilen sie sich für ein Kreuzfeuer auf den Defuser. Gute Teams
+  teilen sich öfter auf und warten länger aufeinander, schwache gehen als Pulk durch eine Tür.
 - **Individualität:** Jeder Bot bekommt eine eigene Variante seines Rang-Profils.
 
 ### Gelernte Entscheidungen (Self-Play mit menschlichen Grenzen)
