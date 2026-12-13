@@ -17,6 +17,24 @@ unverändert (Ausnahme: Leitern, siehe unten).
 - **Treppen:** Unterplatte, einzelne Stufen (ca. 18 cm), Handläufe beidseitig, Geländer um das
   Treppenloch oben (außer an der Austrittsseite).
 - **Leitern:** Holme und Sprossen, steil (gut 70°), oben 1 m über die Kante.
+- **Begehbar ist, worauf man stehen kann** (`Builder.blocked`, `MapGeometry.nowalk`): Zellen über dem
+  Treppenloch, im Treppenkörper (zwischen Stufenhöhe 0,45 m und Kopfhöhe 2,25 m), unter der niedrigen
+  Rampe und im Graben der Einfahrt fallen aus den Laufwegen, gerade Wegstücke dürfen sie nicht queren.
+  Bleibt dabei ein Durchgang unerreichbar, nennt `MapGeometry.nav_issues` den Raum (Test: leer).
+  Hinter dem oberen Treppenende liegt ein Podest, Luken sitzen bündig im Boden, unter einem Überstand
+  läuft das Gelände bis an die Kellerwand, in der Tür über einer Rampe liegt eine Schwelle.
+- **Rampen:** Die Rampe hinauf zu einer Tür ist eine Brücke (man geht darunter durch, wo Kopfhöhe ist),
+  die Einfahrt hinunter ist ein Graben. Bots gehen eine Rampe von ihrem freien Ende aus entlang
+  (`portals[...]["ramp"]`, `Round._ramp_on`), nicht von der Seite. Wer oben auf ihr steht, verlässt sie
+  nur am freien Ende oder durch die Tür (`Round._ramp_keep`): beim Halten bleibt er stehen, ein Schritt zur
+  Seite endet an der Kante. Genauso die Treppe: von der halben Treppe geht niemand quer weg, auch nicht zum
+  Aufheben eines Mitspielers oder zum Verbarrikadieren (erst die Treppe zu Ende).
+- **Standhöhe der Bots** (`Round._floor_z`): Treppe und Rampe anteilig, die ersten Stufen auch von der
+  Seite, draußen die Höhe des Geländes. Durchs Fenster geht es vor der Wand hoch auf Brüstungshöhe,
+  gerade durch die Öffnung und drinnen hinunter (`Agent.arc`), der Standplatz liegt 0,55 m vor der
+  Wand. Nach jeder Bewegung rückt `MapGeometry.wall_push` den Körper von Wänden und Brüstungen ab.
+  Draußen führt der Weg auch über Gelände gleicher Höhe zwischen den Außenbereichen (ums Haus herum).
+  `tests/test_walk_model.py` lässt Runden laufen und prüft jede Position gegen die Quader des Modells.
 - **Außenverkleidung:** Außenwände tragen `exterior` und `out` (Seite nach außen), damit Viewer und
   Blender innen Putz und außen Holz zeigen können.
 
@@ -76,32 +94,53 @@ Prüf-Kameras: `CAM_Aussen_SO`, `CAM_Aussen_NW`, `CAM_Fassade`, `CAM_Innen`, `CA
 Für echte Fotoqualität später: CC0-Texturen von ambientCG oder Poly Haven als Bildtexturen statt der
 prozeduralen Muster, und Trim-Sheets für Zierleisten (Lizenz im Ordner vermerken).
 
-## Sculta (ohne Blender, in der Cloud)
+## Sculta: das Standardmodell (kein Teil steckt in einem anderen)
 
 [Sculta](https://github.com/wrong-nebula/sculta) (GPL-3.0, reines Rust, 3,5 MB) baut aus demselben Generator
 ein `.glb` der ganzen Map und Vorschaubilder, ohne GPU und ohne Blender. Es wird nur als externes Programm
 aufgerufen, nicht in dieses Repo kopiert.
 
+Die Quader des Generators überlappen sich an den Stößen (Wand steht im Boden, Ecken doppelt, Stufen auf der
+Laufplatte, Geländestücke 1 cm ineinander): im Chalet 3.056 Paare. Für das Modell schneidet Sculta jedes Teil an
+den wichtigeren ab, die es durchdringt (`r6sim/model.py`, Reihenfolge `PRIORITY`: Böden und Decken bleiben ganz,
+dann Wände, weiche Wände, Stufen, Treppen, Geländer, Möbel, Wege, Gelände). Danach wird **jedes** Paar mit
+überdeckten Hüllen nachgemessen (Schnittmenge in Sculta), nicht nur die ersten 4096 wie bei `sculta lint`.
+
 ```
 cargo install --git https://github.com/wrong-nebula/sculta sculta-cli   # oder ohne Rust: npx -y sculta-3d
-python tools/sculta_chalet.py maps/chalet_approx.json --out build/chalet
+python tools/sculta_chalet.py maps/chalet_approx.json --out build/chalet     # GLB + Vorschauen in build/
+python tools/sculta_chalet.py maps/chalet_approx.json --install              # dazu maps/models/chalet_approx.glb + .json
 ```
 
-Ergebnis in 0,4 s: `build/chalet.glb` (1288 Teile, Hierarchie Etage/Material/Objekt, PBR-Farben, Meter,
-lädt in three.js, Blender, Unity, Godot) und Vorschauen `build/chalet_{iso,top,quad,haus_so,haus_nw}.png`.
-`--bevel 0.015` fast Kanten an wie der Blender-Lookdev, `--lint` schreibt Sculta's Kontaktgraph.
-`tests/test_sculta_export.py` prüft die Umrechnung immer und baut das GLB, wenn `sculta` (oder `SCULTA_BIN`) da ist.
+Stand Chalet: 1.351 Teile, alle wasserdicht, 1.441 Schnitte an 565 Teilen, 7 Teile ganz verdeckt und weggelassen
+(Pfosten in der Wand), 1.363 Paare nachgemessen, keins steckt mehr ineinander (größter Rest 0,09 cm³, an
+Berührflächen bleibt höchstens ein Film von 0,15 mm aus der Rundung beim Schneiden).
+
+`maps/models/<Map>.glb` ist das **Standardmodell des 3D-Dashboards**. Der Server liest es mit reinem Python
+(`r6sim/model.py`, kein Sculta zur Laufzeit) und schickt mit `/api/geometry` für jeden beschnittenen Quader sein
+Netz mit; `tools/arena.js` zeichnet dann dieses Netz statt des Quaders, mit denselben Materialien, Lochshadern
+und derselben Zerstörung. Unter den Etagenknöpfen steht, was gezeichnet wird ("Modell: Sculta").
+Die Begleitdatei `.json` trägt eine Prüfsumme der Quader. Nach jeder Änderung an Map oder Generator
+`--install` neu ausführen: passt die Prüfsumme nicht, zeichnet das Dashboard wieder die Quader und sagt das
+("Modell: Quader (veraltet)"), und `tests/test_sculta_export.py` meldet es (mit Sculta als Fehler, ohne als
+übersprungen).
+
+`--bevel 0.015` fast Kanten an wie der Blender-Lookdev, `--no-trim` lässt die Quader unbeschnitten (wie der
+Blender-Blockout), `--lint` schreibt Sculta's Kontaktgraph.
 
 Was Sculta hier kann und was nicht:
 
 | Gut | Grenzen |
 |---|---|
-| GLB-Export und Prüfbilder ohne PC/Blender, auch in CI | keine Bildtexturen, kein Licht/Schatten-Setup: nur Farbe, Rauheit, Metall je Material |
-| jeder Quader wird als wasserdicht geprüft (`WT=ok NM=0`) | Vorschaubilder sind technische Ansichten mit Kantenlinien, keine Schönbilder |
-| echte Booleans/Fasen möglich (Türlöcher ausschneiden, Kanten brechen) | `--lint` meldet beim Blockout ~2000 gewollte Überlappungen (Boden in Wand usw.), als Fehlerprüfung zu laut |
+| GLB und Prüfbilder ohne PC/Blender, Modell ohne Durchdringungen mit vollständiger Nachmessung | keine Bildtexturen, kein Licht/Schatten-Setup: nur Farbe, Rauheit, Metall je Material |
+| jedes Teil wird als wasserdicht geprüft (`WT=ok NM=0`) | Vorschaubilder sind technische Ansichten mit Kantenlinien, keine Schönbilder |
+| echte Booleans/Fasen (Teile abschneiden, Kanten brechen) | der Kern ist bei manchen Schnitten empfindlich: schräge Treppe gegen Geländezelle schließt nicht (das Werkzeug schneidet dann umgekehrt), sehr ungleich große Teile lösen einen Absturz mit vollem Speicher aus |
 
-Das 3D-Dashboard (`tools/arena.js`) bleibt bei seinen eigenen Quadern: es braucht jedes Wandstück einzeln für
-Zerstörung und Löcher, und seine prozeduralen Texturen sind detaillierter als das, was Sculta exportiert.
+Das Lagerhaus hat deshalb noch kein Standardmodell: Sculta stürzt dort an mehreren Schnitten ab, der Bau dauert
+gut 9 Minuten, und ein Paar (Dach gegen Galeriewand) bleibt übrig. Das Werkzeug legt ein Modell nur ab, wenn die
+Nachmessung sauber ist, also zeichnet das Dashboard dort weiter die Quader.
+
+Die Texturen im Dashboard bleiben die prozeduralen aus `tools/arena.js` (detaillierter als die Farben im GLB).
 Für Schönbilder bleibt `tools/blender_lookdev.py` zuständig.
 
 ## Engine: Empfehlung

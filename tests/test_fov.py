@@ -4,6 +4,7 @@ import os
 
 from r6brain import Layout
 from r6brain.interface import Action, EnemyInfo
+from r6sim.crosshair import Placement
 from r6sim.sim import DT, FOV_EDGE, FOV_FULL, TURN_FLICK, Round
 
 L = Layout.load(os.path.join(os.path.dirname(__file__), "..", "maps", "lagerhaus.json"))
@@ -21,6 +22,19 @@ class Still:
     def act(self, obs):
         self.__dict__["obs"] = obs
         return Action(hold=True, still=True, face=self.face)
+
+
+class _Placed(Placement):
+    """Crosshair-Placement mit festem Verhalten: zielt immer (oder nie) auf Durchgänge vor."""
+    __slots__ = ("keep",)
+
+    def __init__(self, keep):
+        super().__init__()
+        self.keep = keep
+
+    def update(self, rng, t, q):
+        super().update(rng, t, q)
+        self.fix_wall = self.keep
 
 
 def _duo(seed=3, gap=4.0):
@@ -120,13 +134,23 @@ def test_action_face_turns_the_view():
         r.step()
     wx, wy = r.G.waypoints(d.room, other)[0]
     assert r._off_axis(d, wx, wy) < 10
-    # eigener Raum = umsehen: der Blick wandert einmal herum
+    # eigener Raum = umsehen: wer nicht auf Durchgänge vorzielt, dreht sich einmal im Kreis. (Ob ein Spieler
+    # vorzielt, wird alle paar Sekunden neu gewürfelt; hier festgehalten, sonst hängt der Test am Zufall.)
     d.brain.__dict__["face"] = d.room
+    d.xh = _Placed(False)
     seen = set()
     for _ in range(int(2 * math.pi / 2.2 / DT) + 4):
         r.step()
         seen.add(int(math.degrees(d.yaw) // 90))
     assert len(seen) == 4
+    # wer vorzielt, checkt stattdessen der Reihe nach die Durchgänge des Raums: der Blick springt von
+    # einem zum nächsten und bleibt dazwischen stehen
+    d.xh = _Placed(True)
+    yaws = []
+    for _ in range(int(4.5 / DT)):
+        r.step()
+        yaws.append(round(d.yaw, 2))
+    assert 2 <= len(set(yaws)) < len(yaws) / 2
 
 
 def test_brain_turns_toward_a_sound():

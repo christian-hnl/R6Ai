@@ -1,5 +1,7 @@
 // 3D-Arena für das Trainings-Dashboard (eine Instanz pro Viewer: Live und Replay) (three.js, Z zeigt nach oben wie in Blender).
-// Geometrie kommt vom Server (/api/geometry, gleicher Generator wie der Blender-Blockout),
+// Geometrie kommt vom Server (/api/geometry, gleicher Generator wie der Blender-Blockout). Standard ist das
+// Sculta-Modell der Map (r6sim/model.py): jeder Quader, der sonst in einem anderen steckte, kommt als
+// beschnittenes Netz mit. Fehlt das Modell oder passt es nicht mehr zur Map, werden die Quader gezeichnet.
 // Spielerpositionen aus den Replay-Frames der Featured-Runde.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -64,9 +66,9 @@ function worldUV(geo, mesh, mat) {
   const pos = geo.attributes.position, nor = geo.attributes.normal, uv = geo.attributes.uv;
   mesh.updateMatrixWorld(true);
   const tiles = new Float32Array(pos.count).fill(Array.isArray(mat) ? 1 : (mat.userData.tile || 1));
-  if (Array.isArray(mat) && geo.index) for (const gr of geo.groups) {
+  if (Array.isArray(mat)) for (const gr of geo.groups) {
     const t = mat[gr.materialIndex]?.userData.tile || 1;
-    for (let k = gr.start; k < gr.start + gr.count; k++) tiles[geo.index.getX(k)] = t;
+    for (let k = gr.start; k < gr.start + gr.count; k++) tiles[geo.index ? geo.index.getX(k) : k] = t;
   }
   const v = new THREE.Vector3(), nn = new THREE.Vector3(), nm = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
   for (let i = 0; i < pos.count; i++) {
@@ -79,6 +81,43 @@ function worldUV(geo, mesh, mat) {
     uv.setXY(i, u / tile, w / tile);
   }
   uv.needsUpdate = true;
+}
+// Teil aus dem Sculta-Modell: Dreiecke im eigenen System des Quaders (Mitte im Ursprung, ungedreht).
+// Jedes Dreieck bekommt seine Flächennormale (harte Kanten wie beim Quader) und die Materialgruppe der
+// Quaderseite, in deren Richtung es zeigt [+x, -x, +y, -y, +z, -z]. So passen Außenholz, Putz und Schnee
+// weiter zu den Seiten, und Lochshader, Kanten und Welt-UVs arbeiten wie auf dem Quader.
+function meshGeo(ms) {
+  const P = ms.p, I = ms.i, nt = I.length / 3;
+  const side = new Uint8Array(nt), nrm = new Float32Array(nt * 3), count = [0, 0, 0, 0, 0, 0];
+  for (let t = 0; t < nt; t++) {
+    const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+    const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+    nrm[t * 3] = nx; nrm[t * 3 + 1] = ny; nrm[t * 3 + 2] = nz;
+    const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+    side[t] = az >= ax && az >= ay ? (nz >= 0 ? 4 : 5) : ax >= ay ? (nx >= 0 ? 0 : 1) : (ny >= 0 ? 2 : 3);
+    count[side[t]]++;
+  }
+  const start = [0, 0, 0, 0, 0, 0];
+  for (let k = 1; k < 6; k++) start[k] = start[k - 1] + count[k - 1];
+  const at = start.slice();
+  const pos = new Float32Array(nt * 9), nor = new Float32Array(nt * 9);
+  for (let t = 0; t < nt; t++) {
+    const o = at[side[t]]++ * 9;
+    for (let k = 0; k < 3; k++) {
+      const v = I[t * 3 + k] * 3;
+      pos[o + k * 3] = P[v]; pos[o + k * 3 + 1] = P[v + 1]; pos[o + k * 3 + 2] = P[v + 2];
+      nor[o + k * 3] = nrm[t * 3]; nor[o + k * 3 + 1] = nrm[t * 3 + 1]; nor[o + k * 3 + 2] = nrm[t * 3 + 2];
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(nt * 6), 2));
+  for (let k = 0; k < 6; k++) if (count[k]) g.addGroup(start[k] * 3, count[k] * 3, k);
+  return g;
 }
 const MATS = {};
 function surf(name, opt = {}) {
@@ -177,7 +216,12 @@ function buildMap(data) {
     if (!mat) mat = mats[kind];
     // Loch-Shader nur auf eigenen Kopien dieser Arena (nicht auf geteilten Materialien wie dem Außenholz)
     if (kind === 'soft_wall' || kind === 'floor' || kind === 'hatch') mat = Array.isArray(mat) ? mat.map(holeMat) : holeMat(mat);
-    const g = new THREE.BoxGeometry(Math.max(b.size[0], 0.02), Math.max(b.size[1], 0.02), Math.max(b.size[2], 0.02));
+    if (b.gone) {   // im Sculta-Modell ganz von anderen Teilen verdeckt (Pfosten in der Wand): nichts zu zeichnen
+      if (pr.rooms) { const key = pairKey(...pr.rooms.split('|')); (idx.segs[key] = idx.segs[key] || []).push(b); }
+      continue;
+    }
+    const g = b.mesh ? meshGeo(b.mesh)
+      : new THREE.BoxGeometry(Math.max(b.size[0], 0.02), Math.max(b.size[1], 0.02), Math.max(b.size[2], 0.02));
     const m = new THREE.Mesh(g, mat);
     m.position.set(b.loc[0], -b.loc[1], b.loc[2]);
     m.rotation.set(0, b.tilt || 0, -(b.rot || 0), 'ZYX');
@@ -221,6 +265,7 @@ function buildMap(data) {
   grid.userData.floor = 0;
   world.add(grid); boxes.push(grid);
   floors = [...new Set(data.boxes.map(floorOf))].filter(f => f >= -1 && f <= 2).sort((a, b) => a - b);
+  hooks.onModel && hooks.onModel(data.model || null);
   hooks.onFloors && hooks.onFloors(floors);
   const s = sun.shadow.camera;
   s.left = s.bottom = -radius * 1.4; s.right = s.top = radius * 1.4; s.near = 1; s.far = 400;

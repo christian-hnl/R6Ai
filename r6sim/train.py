@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import random
 import signal
@@ -29,9 +28,7 @@ from r6brain import RANKS, Layout, StrategyLearner
 from r6brain.learn import arm_label
 from r6sim.sim import simulate_round
 
-import sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
-from blockout_geometry import build_boxes  # noqa: E402
+from r6sim import model
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DASHBOARD = os.path.join(ROOT, "tools", "dashboard.html")
@@ -251,13 +248,10 @@ class Trainer:
 
     # ------------------------------------------------------------ 3D-Geometrie
     def geometry(self, map_name: str) -> bytes:
-        """Quader für die 3D-Ansicht (gleicher Generator wie der Blender-Blockout)."""
+        """Geometrie für die 3D-Ansicht: die Quader des Generators (wie der Blender-Blockout), und als
+        Standard dazu das Sculta-Modell der Map (maps/models/), in dem kein Teil in einem anderen steckt."""
         if map_name not in self._geom:
-            with open(self.map_paths[map_name], encoding="utf-8") as f:
-                data = json.load(f)
-            _estimate_sizes(data)
-            boxes, _ = build_boxes(data)
-            self._geom[map_name] = json.dumps({"map": map_name, "boxes": boxes}).encode()
+            self._geom[map_name] = json.dumps(geometry_payload(map_name, self.map_paths[map_name])).encode()
         return self._geom[map_name]
 
     # --------------------------------------------------------------- State
@@ -318,16 +312,29 @@ def _highlights(res) -> list[str]:
     return tags
 
 
-def _estimate_sizes(data: dict):
-    """Maps ohne Raumgrößen (z. B. Lagerhaus) bekommen geschätzte Rechtecke."""
-    rooms = data["rooms"]
-    for r in rooms:
-        if "w" in r and "d" in r:
-            continue
-        near = [math.hypot(o["x"] - r["x"], o["y"] - r["y"]) for o in rooms
-                if o is not r and o["floor"] == r["floor"]]
-        size = min(max(min(near, default=10) * 0.9, 5.0), 16.0)
-        r["w"] = r["d"] = size
+def geometry_payload(map_name: str, path: str) -> dict:
+    """Was /api/geometry liefert. Passt das gespeicherte Sculta-Modell zur Map, bekommt jeder beschnittene
+    Quader sein Netz mit ("mesh": Punkte p und Dreiecke i im eigenen System des Quaders), ganz verdeckte
+    Teile "gone", und "model" nennt die Quelle. Sonst bleibt es bei den Quadern, mit dem Grund in "model"."""
+    _, boxes = model.map_boxes(path)
+    m = model.load(path, boxes)
+    if m is None:
+        glb = model.model_paths(path)[0]
+        why = "veraltet" if os.path.exists(glb) else "fehlt"
+        if why == "veraltet":
+            print(f"Sculta-Modell von {map_name} passt nicht mehr zur Map, die 3D-Ansicht zeichnet die Quader. "
+                  f"Neu bauen: python tools/sculta_chalet.py {path} --install", flush=True)
+        return {"map": map_name, "boxes": boxes, "model": {"source": "boxes", "why": why}}
+    boxes = model.solid(boxes)
+    for i, (pts, tris) in m["parts"].items():
+        boxes[i] = dict(boxes[i], mesh={"p": [round(v, 4) for p in pts for v in p],
+                                        "i": [v for t in tris for v in t]})
+    for i in m["gone"]:
+        boxes[i] = dict(boxes[i], gone=True)
+    meta = m["meta"]
+    return {"map": map_name, "boxes": boxes,
+            "model": {"source": "sculta", "parts": meta.get("parts"), "trimmed": len(m["parts"]),
+                      "checked_pairs": meta.get("checked_pairs"), "sculta": meta.get("sculta")}}
 
 
 def make_handler(trainer: Trainer):
