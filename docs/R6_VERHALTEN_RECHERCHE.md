@@ -448,6 +448,46 @@ die Messung aus 10.1 (87 % der Killer stehen oder gehen langsam) und sollte im K
 
 ---
 
+## 12. Teamtaktik: Push von mehreren Seiten (10.12.2026)
+
+Wunsch: Die Bots sollen als Team taktischer spielen, von mehreren Seiten pushen, Kreuzfeuer, Utility vor dem Push.
+
+**Gefundener Fehler:** Die fünf Angreifer haben Site und Taktik bisher jeder für sich gewürfelt (gleicher
+Team-Zufall, aber eigene Rang-Variante und Persönlichkeit). Ergebnis: im selben Team spielte einer `vertical`,
+der nächste `split`. Jetzt gibt es eine Absprache (`squad`, ein Dict je Team in `r6sim/sim.py`): Platz 0 ist der
+Ansager, seine Site, Taktik und sein Angriffsplan gelten für alle. Ohne `squad` plant jeder wie bisher für sich.
+
+**Angriffsplan** (`r6brain/teamplan.py`, `Brain._lane_play`) [B: Grundprinzip aus R6-Guides; S: Zahlen geschätzt]:
+- Eingänge in die Site (Tür, Fenster, offen, Treppe) mit Bereitstellungsraum davor, erreichbar ohne durch die
+  Site zu laufen, Laufzeit vom nächsten Spawn (inkl. Abseilen).
+- 1 bis 3 Gruppen: schwache Teams meist eine (Pulk durch eine Tür), gute meist zwei, bei `split` auch drei.
+  Der zweite Eingang liegt möglichst in anderer Richtung oder auf anderer Etage.
+- Jede Gruppe geht zu ihrem Eingang (Weg um die Site herum), hält den Winkel, drohnt den Raum dahinter und wartet,
+  bis alle Seiten bereit sind (sieht sie an den Positionen der Mitspieler). Gute Teams warten bis ~16 s aufeinander,
+  schwache ~5 s, beim Rush kürzer. Dann gehen alle zusammen rein: Entry mit Flash/Frag vorweg, die anderen
+  0,6-1,8 s dahinter (Trade-Abstand). Eine geplante Sprengwand am eigenen Eingang geht vor.
+- Im Execute laufen Angreifer draußen nicht mehr zu ihrem Platz am Gebäude zurück, wenn sie kurz anhalten
+  (Flash, Lauschen): das hat Gruppen vorher bis zu 25 s vor dem Fenster aufgehalten.
+- Nach dem Plant (und beim Decken des Planters) verteilen sie sich auf verschiedene Räume: Kreuzfeuer auf den Defuser.
+
+**Messung** (`python -m r6sim.teamplay --rounds 800`, gleiche Seeds, main vorher gegen neu):
+
+| Kennzahl | vorher | neu | Platin-Champion vorher | neu |
+|---|---|---|---|---|
+| Site von 2+ Seiten betreten | 41,8 % | 43,8 % | 36,0 % | 41,2 % |
+| Angriff gewinnt | 46,1 % | 49,0 % | 43,5 % | 49,0 % |
+| Drohne in der Site vor dem Betreten | 67,3 % | 66,1 % | 67,9 % | 67,4 % |
+| Kreuzfeuer bei Verteidiger-Tod | 55,3 % | 56,1 % | 51,9 % | 52,3 % |
+| Abstand 1. zu 2. Angreifer in der Site (Median) | 5,5 s | 6,0 s | 6,0 s | 5,8 s |
+
+Menschlichkeit (`python -m r6sim.humanlike --detail --rounds 160`): mittlerer Abstand 0,306 -> 0,310, weiterhin
+14 von 32 Kennzahlen innerhalb von 20 % (im Rauschen, keine Kennzahl kippt).
+
+**Offen:** Die Wirkung auf "mehrere Seiten" ist kleiner als der Plan (Platin+ plant in ~80 % der Runden zwei
+Seiten): Gruppen verlieren Spieler vor dem Execute, Einzelgänger (bis 1,75 pro Runde bei Copper) und Sprengwände
+verwischen das Bild. Verteidiger spielen noch ohne abgesprochenes Kreuzfeuer (nächster Schritt: zwei Anker
+halten denselben Eingang aus zwei Räumen).
+
 ## Quellen
 - Q1 Rangverteilung (R6 Tracker Nov. 2026, Ubisoft Nov. 2025): https://esportstales.com/rainbow-six-siege/seasonal-rank-distribution-and-percentage-of-players
 - Q2 Ubisoft Data Peek, Win Rates/Operatoren (2017): https://www.ubisoft.com/en-us/game/rainbow-six/siege/news-updates/7CPV8zY5aVur3RgQKhqIZj/blackbeard-op-analyzing-win-rates-of-operators-and-impact-of-balancing
