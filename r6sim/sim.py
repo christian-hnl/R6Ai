@@ -299,6 +299,7 @@ class Round:
         self.agents: list[Agent] = []
         self.ranks = {"attack": atk_rank, "defend": def_rank}
         tseed = {"attack": self.rng.randrange(1 << 30), "defend": self.rng.randrange(1 << 30)}
+        squads = {"attack": {}, "defend": {}}    # Absprache je Team (Site, Taktik, Angriffsplan)
         for team in ("defend", "attack"):
             base = rank_profile(self.ranks[team])
             for slot in range(5):
@@ -306,7 +307,8 @@ class Round:
                 aid = len(self.agents)
                 pers = (personalities or {}).get(aid) or sample_personality(pers_rng)
                 brain = make_brain(layout, team, slot, prof, self.rng.randrange(1 << 30), tseed[team],
-                                   (plans or {}).get(team), pers, (policies or {}).get(team), explore, log)
+                                   (plans or {}).get(team), pers, (policies or {}).get(team), explore, log,
+                                   squads[team])
                 off = (self.rng.uniform(-3, 3), self.rng.uniform(-3, 3))
                 ag = Agent(aid, team, slot, brain, "", 0, 0, 0, off)
                 ag.gadgets = self._loadout(team, slot, pers)
@@ -2564,6 +2566,11 @@ class Round:
                     # das Netz will Bewegung: kurz neben die Deckung (rausschauen), danach wieder dahinter
                     nx, ny = self._micro_spot(a, (tx, ty), v, look, 1.2)
                     self._walk(a, nx, ny, v * DT)
+        elif getattr(a.brain, "pushing", False) and r.outside:
+            # im Execute am eigenen Eingang nur kurz anhalten (Flash platzen lassen, Trade-Abstand, lauschen),
+            # nicht zurück zu einem Platz draußen am Gebäude laufen
+            a.cover = None
+            a.hold_spot, a.hold_room = (a.x, a.y), a.room
         elif a.still and self.t >= a.shift_until and not (a.team == "attack" and r.outside and not a.at_spawn and (
                 a.hold_room != a.room or a.hold_spot is None or self.t >= a.next_reposition
                 or math.hypot(a.hold_spot[0] - a.x, a.hold_spot[1] - a.y) > 2.0)):
