@@ -81,6 +81,8 @@ DOWN_OVERKILL = 30      # so viel Schaden über null hinaus: sofort tot statt am
 # auf FOV_RIM ab, dahinter sieht man nichts (Bildschirm rund 100 Grad breit, Rand nur beiläufig) [S]
 FOV_FULL, FOV_EDGE, FOV_RIM = 50.0, 80.0, 0.25
 FOCUS_DEG = 25.0        # bis so weit neben der Blickrichtung zählt ein Gegner als "mitten im Bild" (zentrales Sehen) [S]
+TRACK_KEEP = 1.5        # s: so lange nach einer kurzen Verdeckung hat man denselben Gegner sofort wieder [S]
+REACQUIRE = 0.1         # s: Nachziehen aufs wieder sichtbare Ziel, das man verfolgt hat [S]
 FOV_KEEP = 1.0          # so lange bleibt ein Kontakt bestehen, nachdem er aus dem Bild gewandert ist [S]
 TRANSIT_SPEED = 3.0     # so schnell geht es höchstens über Leiter, Seil oder Stufe (m/s im Grundriss) [S]
 TRANSIT_FLOOR = 1.2     # und so lange dauert jede Etage Höhenunterschied mindestens (s) [S]
@@ -147,6 +149,7 @@ class Agent:
     breach_how: str = ""        # charge | hard | melee
     still: bool = False         # steht bewusst still (Winkel halten, lauschen): keine Schritte, lautlos
     channel: float = 0.0
+    lost: dict = field(default_factory=dict)       # enemy_id -> (t, Kontakt): eben aus der Sichtlinie verschwunden
     contacts: dict = field(default_factory=dict)   # enemy_id -> {"react": t, "shots": n, "expected": bool}
     damaged_by: int | None = None
     heard: list = field(default_factory=list)
@@ -1582,6 +1585,7 @@ class Round:
                 continue
             if a.down:
                 a.contacts.clear()
+                a.lost.clear()
                 continue
             for e in self.enemies(a):
                 if self.t < e.arrive_at:
@@ -1599,6 +1603,20 @@ class Round:
                             a.contacts.pop(e.id)
                     elif fov <= 0.0:
                         pass        # freie Sichtlinie, aber hinter dem Rücken: nur noch zu hören
+                    elif (e.id in a.lost and self.t - a.lost[e.id][0] <= TRACK_KEEP and self.t >= a.blinded_until
+                          and e.room not in self.smoke and not a.observing):
+                        # eben erst kurz verdeckt (Säule, Kante, Lehnen): wer ihn verfolgt, hat ihn sofort
+                        # wieder und schießt nach kurzem Nachziehen weiter, ohne neu zu bemerken und zu reagieren
+                        lost_t, c = a.lost.pop(e.id)
+                        c.pop("aim", None)
+                        off = self._off_axis(a, e.x, e.y)
+                        # war die erste Reaktion noch nicht durch, läuft sie weiter (kein Abkürzen)
+                        reacted = c["react"] <= lost_t
+                        c.update(react=max(c["react"], self.t + self.rng.uniform(0.0, DT) + REACQUIRE
+                                           + math.radians(off) / TURN_FLICK),
+                                 expected=c["expected"] or reacted, seen=self.t,
+                                 flick=math.radians(off), pitch_off=0.0)
+                        a.contacts[e.id] = c
                     else:
                             known = a.brain.known.get(e.id)
                             # Pre-Aim: wer den Winkel hält, aus dem der Gegner kommt, ist schneller
@@ -1618,16 +1636,19 @@ class Round:
                             # auf Distanz (z. B. durchs Fenster ins dunkle Haus) sieht man schlechter
                             dist = math.dist((a.x, a.y), (e.x, e.y))
                             far = min(1.0, max(0.2, 1.3 - dist / 20.0))
-                            if self.L.rooms[a.room].outside != self.L.rooms[e.room].outside:
-                                far *= 0.5   # Hell/Dunkel-Kontrast und kleine Fensteröffnung [S]
-                            if a.observing:
-                                far *= 0.3   # Blick auf dem Kamerabild
+                            if self.L.rooms[a.room].outside and not self.L.rooms[e.room].outside:
+                                # von draußen ins dunkle Haus: Kontrast und kleine Fensteröffnung [S]. Umgekehrt
+                                # (von drinnen nach draußen) steht der Gegner hell vor dem Himmel und fällt auf
+                                far *= 0.5
+                            cam = 0.3 if a.observing else 1.0      # Blick auf dem Kamerabild
                             # wer genau hinschaut, wo er steht, sieht ihn schnell; aus dem Augenwinkel dauert es
-                            # (auf dem Kamerabild zählt der Körperblick nicht)
+                            # (auf dem Kamerabild zählt der Körperblick nicht). Entfernung und Licht machen das
+                            # Bemerken langsamer (Rate), deckeln es aber nicht: ein Gegner mitten im Bild fällt
+                            # auch auf 15 m nach kurzer Zeit auf
                             focus = 0.0 if a.observing else max(0.0, 1.0 - self._off_axis(a, e.x, e.y) / FOCUS_DEG)
-                            if self.rng.random() < far * fov * a.brain.human.spot_chance(
+                            if self.rng.random() < cam * fov * a.brain.human.spot_chance(
                                     DT, a.room == e.room, e.moving, expected, self._cover_h(e), e.stance, e.lean,
-                                    self.t < a.blinded_until, e.room in self.smoke, focus):
+                                    self.t < a.blinded_until, e.room in self.smoke, focus, scale=far):
                                 # Crosshair-Placement: stand das Fadenkreuz schon fast auf ihm (Kopfhöhe, Winkel),
                                 # ist das wie Vorzielen; zu tief/daneben kostet die Korrektur Zeit und Genauigkeit
                                 pitch_off = a.pitch - xh.pitch_to((a.x, a.y, self._eye_z(a)),
@@ -1645,7 +1666,9 @@ class Round:
                                                     "flick": math.radians(self._off_axis(a, e.x, e.y)),
                                                     "pitch_off": pitch_off}
                 else:
-                    a.contacts.pop(e.id, None)
+                    c = a.contacts.pop(e.id, None)
+                    if c is not None:
+                        a.lost[e.id] = (self.t, c)      # Sicht kurz weg: für TRACK_KEEP s gilt er als verfolgt
             for cid in list(a.contacts):
                 if not self.agents[cid].alive:
                     a.contacts.pop(cid)
@@ -1677,7 +1700,7 @@ class Round:
                 defuse_heard=self.defusing_room if a.team == "attack" else None,
                 mate_planting=self.planting_room if a.team == "attack" else None,
                 weapon=a.hand, weapon_class=a.gun().klass, ammo=a.ammo[a.hand], mag=a.gun().mag,
-                primary_ammo=a.ammo["primary"], reloading=a.reload_until is not None,
+                primary_ammo=a.ammo["primary"], secondary_ammo=a.ammo["secondary"], reloading=a.reload_until is not None,
                 cameras=sum(c["alive"] for c in self.cams) if a.team == "defend" else 0,
                 opened=self._opened(),
                 barricades=bar_all if a.team == "defend" else {k for k in bar_all if a.room in k[:2]},
@@ -1876,6 +1899,7 @@ class Round:
         e.hp = DOWN_HP
         e.bleed_until = self.t + BLEED_TIME
         e.contacts.clear()
+        e.lost.clear()
         e.reload_until = None
         e.breaching = None
         e.channel = 0.0

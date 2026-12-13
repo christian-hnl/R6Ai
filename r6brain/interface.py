@@ -66,6 +66,7 @@ class Observation:
     ammo: int = 30                                 # Schuss im Magazin der Waffe in der Hand
     mag: int = 30                                  # Magazingröße der Waffe in der Hand
     primary_ammo: int = 30                         # Schuss im Magazin der Hauptwaffe
+    secondary_ammo: int = 12                       # Schuss im Magazin der Zweitwaffe (Pistole)
     reloading: bool = False
     cameras: int = 0                               # Verteidiger: so viele eigene Kameras laufen noch
     opened: set = field(default_factory=set)       # Wände mit Loch (Link-Keys) und ("floor", Raum) für Bodenlöcher

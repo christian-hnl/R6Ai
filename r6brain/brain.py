@@ -61,6 +61,7 @@ CONTACT_SPEED = 2.0   # m/s: schneller geht niemand auf einen bekannten Gegner i
 WATCH_KEEP = (4.0, 9.0)   # s: so lange bleibt ein Haltewinkel ohne neue Info [S, an Replays geeicht]
 WATCH_INFO_GAP = 4.0      # s: frühestens so lange nach der letzten Wahl dreht fremde Info den Haltewinkel [S]
 OPEN_RUN = 0.9    # Anteil der Angreifer, die gleich zum Gebäude laufen statt am Spawn zu drohnen [S, an Replays geeicht]
+SWAP_BACK = 2.5   # s: so lange nach dem letzten Sichtkontakt bleibt die Zweitwaffe in der Hand [S]
 LISTEN_MAX = 4    # so oft pro Runde bleibt man höchstens stehen, um auf Schritte nebenan zu lauschen [S]
 LISTEN_KINDS = ("step", "crawl", "climb", "rappel", "barricade", "hole", "breach", "wire")
 PREP_LEAD = 4.0   # so viele Sekunden vor dem Reingehen am Eingang sein (Sichtloch, sammeln)
@@ -107,6 +108,7 @@ class Brain:
         self.sprint_roll = self.rng.random()
         self.watch_pick = (None, -1.0, None, -1.0)
         self.watch_t = -1e9
+        self.fight_seen = -1e9                   # zuletzt einen Gegner im Bild gehabt (Waffenwechsel)
         self.aim_choice: dict[int, str] = {}     # pro Gegner: auf Kopf oder Körper zielen
         self.hw_play: bool | None = None        # spielt diese Runde den harten Durchbruch im Team
         self.hw_wait = 25.0                      # so lange wartet man an der Wand aufeinander (s)
@@ -538,21 +540,33 @@ class Brain:
         nebenan noch jemand ist. Schrotflinte auf Distanz: Pistole."""
         tgt = min(obs.visible_enemies, key=lambda e: e.dist if e.dist is not None else 0.0, default=None)
         if tgt is not None:
+            self.fight_seen = obs.t
             far = tgt.dist is not None and tgt.dist > 9.0
+            # gewechselt wird nur auf eine Waffe mit Schuss im Magazin: sonst wechselten Schrotflinte (Gegner
+            # weit weg) und leere Pistole im Kampf hin und her, und der Bot schoss gar nicht mehr
             if obs.weapon == "primary":
                 if obs.ammo <= 0 and not obs.reloading:
                     if self.empty_swap is None:
                         self.empty_swap = self.rng.random() < 0.15 + 0.75 * self.skill
-                    if self.empty_swap:
+                    if self.empty_swap and obs.secondary_ammo > 0:
                         a.weapon = "secondary"
-                elif obs.weapon_class == "shotgun" and far and self.rng.random() < 0.5 + 0.5 * self.skill:
+                elif (obs.weapon_class == "shotgun" and far and obs.secondary_ammo > 0
+                      and self.rng.random() < 0.5 + 0.5 * self.skill):
                     a.weapon = "secondary"
             elif obs.ammo <= 0 and obs.primary_ammo > 0:
                 a.weapon = "primary"
             return
         self.empty_swap = None
         if obs.weapon == "secondary":
-            a.weapon = "primary"
+            # zurück zur Hauptwaffe erst, wenn das Gefecht wirklich vorbei ist: wer den Gegner eben noch gesehen
+            # hat (er ist nur kurz hinter eine Kante), behält die Waffe in der Hand, statt mitten im Duell zu wechseln
+            if obs.reloading:
+                return
+            if obs.ammo < obs.mag:
+                a.reload = True        # Pistole nach dem Gefecht nachladen, sonst bleibt sie leer
+                return
+            if obs.t - self.fight_seen >= SWAP_BACK:
+                a.weapon = "primary"
             return
         if obs.reloading or obs.ammo >= obs.mag:
             return
