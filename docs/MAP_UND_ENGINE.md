@@ -76,6 +76,34 @@ Prüf-Kameras: `CAM_Aussen_SO`, `CAM_Aussen_NW`, `CAM_Fassade`, `CAM_Innen`, `CA
 Für echte Fotoqualität später: CC0-Texturen von ambientCG oder Poly Haven als Bildtexturen statt der
 prozeduralen Muster, und Trim-Sheets für Zierleisten (Lizenz im Ordner vermerken).
 
+## Sculta (ohne Blender, in der Cloud)
+
+[Sculta](https://github.com/wrong-nebula/sculta) (GPL-3.0, reines Rust, 3,5 MB) baut aus demselben Generator
+ein `.glb` der ganzen Map und Vorschaubilder, ohne GPU und ohne Blender. Es wird nur als externes Programm
+aufgerufen, nicht in dieses Repo kopiert.
+
+```
+cargo install --git https://github.com/wrong-nebula/sculta sculta-cli   # oder ohne Rust: npx -y sculta-3d
+python tools/sculta_chalet.py maps/chalet_approx.json --out build/chalet
+```
+
+Ergebnis in 0,4 s: `build/chalet.glb` (1288 Teile, Hierarchie Etage/Material/Objekt, PBR-Farben, Meter,
+lädt in three.js, Blender, Unity, Godot) und Vorschauen `build/chalet_{iso,top,quad,haus_so,haus_nw}.png`.
+`--bevel 0.015` fast Kanten an wie der Blender-Lookdev, `--lint` schreibt Sculta's Kontaktgraph.
+`tests/test_sculta_export.py` prüft die Umrechnung immer und baut das GLB, wenn `sculta` (oder `SCULTA_BIN`) da ist.
+
+Was Sculta hier kann und was nicht:
+
+| Gut | Grenzen |
+|---|---|
+| GLB-Export und Prüfbilder ohne PC/Blender, auch in CI | keine Bildtexturen, kein Licht/Schatten-Setup: nur Farbe, Rauheit, Metall je Material |
+| jeder Quader wird als wasserdicht geprüft (`WT=ok NM=0`) | Vorschaubilder sind technische Ansichten mit Kantenlinien, keine Schönbilder |
+| echte Booleans/Fasen möglich (Türlöcher ausschneiden, Kanten brechen) | `--lint` meldet beim Blockout ~2000 gewollte Überlappungen (Boden in Wand usw.), als Fehlerprüfung zu laut |
+
+Das 3D-Dashboard (`tools/arena.js`) bleibt bei seinen eigenen Quadern: es braucht jedes Wandstück einzeln für
+Zerstörung und Löcher, und seine prozeduralen Texturen sind detaillierter als das, was Sculta exportiert.
+Für Schönbilder bleibt `tools/blender_lookdev.py` zuständig.
+
 ## Engine: Empfehlung
 
 **Für das Ziel dieses Repos (Bots trainieren) ist keine Engine nötig.** Simulator und three.js-Viewer
