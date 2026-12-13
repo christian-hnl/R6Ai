@@ -86,13 +86,14 @@ class HumanModel:
     def spot_chance(self, dt: float, same_room: bool, target_moving: bool, expected: bool,
                     target_cover: str | None = None, target_stance: str = "stand",
                     target_lean: int = 0, blinded: bool = False, smoke: bool = False,
-                    focus: float = 0.0) -> float:
+                    focus: float = 0.0, scale: float = 1.0) -> float:
         """focus: 0 am Rand des Sichtfelds .. 1 mitten im Bild. Wer genau dorthin schaut, wo der Gegner
-        steht, bemerkt ihn viel schneller als aus dem Augenwinkel (zentrales Sehen) [S]."""
+        steht, bemerkt ihn viel schneller als aus dem Augenwinkel (zentrales Sehen) [S].
+        scale: Sichtbedingungen (Entfernung, Licht), 1 = gut; verlangsamt das Bemerken."""
         if blinded:
             return 0.0
         rate = 1.8 * self.p.spot * (1.6 if same_room else 0.8)
-        rate *= 1.0 + FOCUS_GAIN * max(0.0, min(1.0, focus))
+        rate *= (1.0 + FOCUS_GAIN * max(0.0, min(1.0, focus))) * max(0.0, scale)
         if smoke:
             rate *= 0.2
         if target_stance == "crouch":
