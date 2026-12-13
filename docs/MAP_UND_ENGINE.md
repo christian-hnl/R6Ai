@@ -25,7 +25,10 @@ unverändert (Ausnahme: Leitern, siehe unten).
   läuft das Gelände bis an die Kellerwand, in der Tür über einer Rampe liegt eine Schwelle.
 - **Rampen:** Die Rampe hinauf zu einer Tür ist eine Brücke (man geht darunter durch, wo Kopfhöhe ist),
   die Einfahrt hinunter ist ein Graben. Bots gehen eine Rampe von ihrem freien Ende aus entlang
-  (`portals[...]["ramp"]`, `Round._ramp_on`), nicht von der Seite.
+  (`portals[...]["ramp"]`, `Round._ramp_on`), nicht von der Seite. Wer oben auf ihr steht, verlässt sie
+  nur am freien Ende oder durch die Tür (`Round._ramp_keep`): beim Halten bleibt er stehen, ein Schritt zur
+  Seite endet an der Kante. Genauso die Treppe: von der halben Treppe geht niemand quer weg, auch nicht zum
+  Aufheben eines Mitspielers oder zum Verbarrikadieren (erst die Treppe zu Ende).
 - **Standhöhe der Bots** (`Round._floor_z`): Treppe und Rampe anteilig, die ersten Stufen auch von der
   Seite, draußen die Höhe des Geländes. Durchs Fenster geht es vor der Wand hoch auf Brüstungshöhe,
   gerade durch die Öffnung und drinnen hinunter (`Agent.arc`), der Standplatz liegt 0,55 m vor der

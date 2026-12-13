@@ -187,3 +187,67 @@ def test_ramp_stairs_foot_and_window_heights(chalet):
     assert sx == pytest.approx(-0.05) and sy == pytest.approx(30.1)
     qa, qb = rd._window_cross(a, link, 0, (0.75, 30.25))
     assert qa[0] < 0.5 < qb[0] and 29.25 < qa[1] == qb[1] < 30.95
+
+
+def test_nobody_leaves_ramp_or_stairs_sideways(chalet):
+    """Von der Rampe über dem Seeufer und von der halben Treppe geht niemand seitlich hinunter (vorher
+    sprang die Höhe um bis zu eine Etage: beim Halten lief der Bot zu einem Platz neben der Rampe, und zum
+    Aufheben eines Mitspielers quer von der Außentreppe)."""
+    from r6brain.interface import Action
+    from r6sim.sim import DT
+    L, _ = chalet
+    rd = Round(L, "gold", "gold", 0, None, False)
+    a, m = [g for g in rd.agents if g.team == "attack"][:2]
+    for g in rd.agents:
+        g.arrive_at = g.busy_until = 0.0
+    key = ("great_room", "lakeside")
+    rp = rd.G.ramps[key]
+    (ox, oy), (dx, dy) = rp["outer"], rp["door"]
+    entry = (dx, dy - 3.0)
+
+    def on_ramp(u):
+        a.transit, a.stair, a.room, a.floor = None, None, "lakeside", -1
+        a.x, a.y = ox + (dx - ox) * u, oy + (dy - oy) * u
+        a.ramp, a.wp, a.wp_room, a.wp_switch = key, [rp["door"], entry], "great_room", 2
+
+    # wer oben auf der Rampe hält, bleibt dort stehen
+    on_ramp(0.5)
+    for _ in range(8):
+        rd._move(a, Action(hold=True))
+        rd.t += DT
+    assert (a.x, a.y) == (ox + (dx - ox) * 0.5, oy + (dy - oy) * 0.5)
+    assert rd._floor_z(a) == pytest.approx(-0.5, abs=0.01)
+    # ein Schritt zur Seite endet an der Kante der Platte, nicht 1,75 m tiefer daneben
+    high = rd._ramp_high(a)
+    assert high == key
+    a.x += 1.5
+    rd._ramp_keep(a, high)
+    assert abs(a.x - ox) <= rp["w"] / 2 and a.ramp == key
+    assert rd._floor_z(a) == pytest.approx(-0.5, abs=0.01)
+    # am freien Ende hinunter und weggegangen: die Rampe gilt nicht mehr als benutzt, der Weg zur Tür
+    # führt wieder über ihr freies Ende (nicht unter der Rampe durch und an der Tür nach oben)
+    on_ramp(0.0)
+    a.x, a.y = ox + 3.0, oy + 2.0
+    rd._ramp_keep(a, None)
+    assert a.ramp is None and a.wp[0] == rp["outer"] and len(a.wp) == a.wp_switch + 1
+    assert rd._floor_z(a) == pytest.approx(-1.0, abs=0.01)
+
+    # Außentreppe zum Lagerfeuer, halbe Höhe, schon im oberen Bereich gezählt: ein Mitspieler liegt oben
+    # neben der Treppe. Erst die Treppe zu Ende, dann hin (nicht quer von den Stufen)
+    ax, ay, ux, uy, run, rise = rd.G.stair_feet["ext_stairs"][0]
+    top = (ax + ux * run, ay + uy * run)
+    a.ramp, a.room, a.floor = None, "campfire", 0
+    a.x, a.y = ax + ux * run / 2, ay + uy * run / 2
+    a.stair, a.wp, a.wp_room, a.wp_switch = ((ax, ay, -1), (top[0], top[1], 0)), [top, (top[0] + 1.0, top[1])], "campfire", 3
+    m.room, m.floor, m.x, m.y, m.down = "campfire", 0, a.x + 2.5, a.y - 0.5, True
+    zs = [rd._floor_z(a)]
+    assert zs[0] == pytest.approx(-0.5, abs=0.01)
+    for _ in range(20):
+        on = bool(a.stair)
+        rd._move(a, Action(revive=m.id))
+        rd.t += DT
+        if on and a.stair:
+            assert abs(-(a.x - ax) * uy + (a.y - ay) * ux) < 0.05      # bleibt auf der Linie der Treppe
+        zs.append(rd._floor_z(a))
+    assert zs == sorted(zs) and max(q - p for p, q in zip(zs, zs[1:])) < 0.3 and zs[-1] == 0
+    assert a.stair is None and math.hypot(a.x - m.x, a.y - m.y) <= 1.3

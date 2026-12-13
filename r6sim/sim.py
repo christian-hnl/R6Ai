@@ -1737,7 +1737,9 @@ class Round:
         self.planting_room = self.defusing_room = None
         for a in alive:
             self._hands(a, actions[a.id])
+            high = self._ramp_high(a)
             self._move(a, actions[a.id])
+            self._ramp_keep(a, high)
             self._off_walls(a)
         if not self.planted:
             if self.planting_room:
@@ -2003,14 +2005,17 @@ class Round:
         if self.t < a.busy_until:
             return
         a.reviving = None
-        if act.revive is not None and act.engage is None and self._revive(a, self.agents[act.revive]):
+        # mitten auf der Treppe: erst die Treppe zu Ende gehen (unten), dann aufheben, verbarrikadieren oder
+        # die Wand öffnen. Sonst lief man von der halben Treppe seitlich hinunter und die Höhe sprang.
+        mid = bool(a.stair and a.wp_switch == 3 and a.wp_room and len(a.wp) in (2, 3) and self._on_stair(a))
+        if not mid and act.revive is not None and act.engage is None and self._revive(a, self.agents[act.revive]):
             return
         a.revive_t = 0.0
-        if act.barricade and not act.plant and not act.defuse and act.engage is None \
+        if not mid and act.barricade and not act.plant and not act.defuse and act.engage is None \
                 and self._build_barricade(a, act.barricade):
             a.move = "open"
             return
-        if act.open_wall and not act.plant and not act.defuse and self._open_wall(a, act.open_wall):
+        if not mid and act.open_wall and not act.plant and not act.defuse and self._open_wall(a, act.open_wall):
             a.move = "open"
             return
         # Plant / Defuse
@@ -2029,7 +2034,7 @@ class Round:
                 self.defused = True
             return
         a.channel = 0.0
-        if a.stair and a.wp_switch == 3 and a.wp_room and len(a.wp) in (2, 3) and self._on_stair(a):
+        if mid:
             # mitten auf der Treppe: wer hält, bleibt auf den Stufen stehen; wer woandershin will, geht die
             # Treppe erst zu Ende (vorher lief man von der halben Treppe quer in den Raum und die Höhe sprang)
             if act.hold:
@@ -2517,6 +2522,38 @@ class Round:
                 return key, round(z / FLOOR_H, 2)
         return None
 
+    def _ramp_high(self, a: Agent):
+        """Die Rampe, auf der a mehr als eine Stufe über bzw. unter dem Gelände steht (sonst None)."""
+        on = self._ramp_on(a)
+        if on is None or abs(on[1] * FLOOR_H - self.G.ramps[on[0]]["z_outer"]) <= Builder.STEP_OVER:
+            return None
+        return on[0]
+
+    def _ramp_keep(self, a: Agent, high):
+        """Nach der Bewegung: von der Rampe geht niemand seitlich hinunter (1 bis 3,5 m Kante) und niemand
+        steigt von der Seite auf. Wer oben auf ihr stand, bleibt auf ihrer Platte und verlässt sie nur am
+        freien Ende oder durch die Tür. Wer sie verlassen hat, benutzt sie nicht mehr: der Weg zur Tür führt
+        dann wieder über ihr freies Ende."""
+        if not a.alive or a.transit:
+            return
+        if high is not None and a.room == self.G.ramps[high]["room"]:
+            rp = self.G.ramps[high]
+            (ox, oy), (dx, dy) = rp["outer"], rp["door"]
+            n = math.hypot(dx - ox, dy - oy) or 1.0
+            ux, uy = (dx - ox) / n, (dy - oy) / n
+            sv = (a.x - ox) * ux + (a.y - oy) * uy
+            lat = -(a.x - ox) * uy + (a.y - oy) * ux
+            half = rp["w"] / 2 - 0.05
+            if abs(lat) > half or sv > n:
+                sv, lat = min(sv, n), max(-half, min(half, lat))
+                a.x, a.y = ox + ux * sv - uy * lat, oy + uy * sv + ux * lat
+        if a.ramp is not None and self._ramp_on(a) is None:
+            key, a.ramp = a.ramp, None
+            rp = self.G.ramps[key]
+            if a.room == rp["room"] and a.wp and a.wp_room in key and a.wp_room != a.room \
+                    and len(a.wp) == a.wp_switch and a.wp[0] != rp["outer"]:
+                a.wp.insert(0, rp["outer"])
+
     def _on_stair(self, a: Agent) -> bool:
         """Steht der Agent wirklich auf dem Treppenlauf (zwischen den Enden, nicht daneben)?"""
         (x0, y0, _), (x1, y1, _) = a.stair
@@ -2719,6 +2756,9 @@ class Round:
         v = Tempo aus dem Bewegungsnetz (m/s): 0 heißt wirklich still stehen, sonst bewegt sich der Bot in
         diesem Tempo ein Stück (Winkel wechseln). Ohne v: festes Gehtempo und ständiges leichtes Zappeln."""
         if a.down:
+            return
+        if self._ramp_high(a) is not None:
+            a.cover = None      # oben auf der Rampe: stehen bleiben, nicht zu einem Platz daneben laufen
             return
         r = self.L.rooms[a.room]
         a.relocating = False

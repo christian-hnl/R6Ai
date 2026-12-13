@@ -231,12 +231,17 @@ def test_see_between_floors_through_stairwell():
     assert len(stairs) >= 40
     hatch = {(math.floor(p["x"] / CELL), math.floor(p["y"] / CELL)) for p in g.portals.values() if p["kind"] == "hatch"}
     assert not (hatch & {c for cs in g.open_floor.values() for c in cs})
-    # oben im Flur, unten 7,5 m vom Treppenfuß: nur durch das Loch zu sehen
-    up, low = ((0.75, 25.25), "f2_west_hall", 1), ((9.25, 25.25), "gaming_hall", 0)
+    # West-Treppe: Antritt unten im Osten (x = 5,25), Austritt oben im Westen (x = 1,75), Loch darüber.
+    # Oben am Treppenkopf, unten 3,5 m hinter dem Antritt (8 m auseinander): nur durch das Loch zu sehen
+    up, low = ((0.75, 25.25), "f2_west_hall", 1), ((8.75, 25.25), "gaming_hall", 0)
     assert g.see_open_floor(*up, *low, set())
     assert g.los(*up, *low, set()) and g.los(*low, *up, set())
-    # der Treppenlauf selbst verdeckt: oben vor dem Loch, unten hinter dem Treppenkopf
-    assert not g.see_open_floor(*up, (5.75, 25.25), "gaming_hall", 0, set())
+    # weiter hinten verdeckt die Decke des Erdgeschosses (Kante des Lochs)
+    far = ((12.75, 25.25), "gaming_hall", 0)
+    assert not g.see_open_floor(*up, *far, set()) and not g.los(*up, *far, set())
+    # von der anderen Seite des Lochs (oben im Osten) sieht man nur auf den Lauf, nicht in den Raum darunter
+    assert not any(g.see_open_floor((6.75, 25.25), "f2_west_hall", 1, (x, 25.25), "gaming_hall", 0, set())
+                   for x in (5.25, 6.25, 8.25))
     # Räume ohne Loch dazwischen sehen sich nie
     a, b = "dining", "b_hall"
     assert not any(g.los(p, a, 0, q, b, -1, set()) for p in g.cells[a][::2] for q in g.cells[b][::2])
